@@ -115,13 +115,7 @@ class MatrixMake:
                        if ((int(firstcol) >= (self.stop - self.overlap)) or (int(firstcol) >= self.final_start)):
                             self.increase_current_char_counts = False
                        if eval(MatrixMake.logged):
-                            # >=1 assumed raw integer read counts. ICE-balanced
-                            # values (count * weight1 * weight2) are almost
-                            # always <1, so that threshold silently zeroed out
-                            # nearly every balanced edge. >0 is a no-op for raw
-                            # (counts are already integers >=1) and lets
-                            # balanced fractions log-transform correctly.
-                            if float(values[2]) > 0:
+                            if float(values[2]) >= 1:
                                  self.Heatmap[bin1][bin2] = np.log2(float(values[2]))
                                  self.Heatmap[bin2][bin1] = np.log2(float(values[2]))
                             else:

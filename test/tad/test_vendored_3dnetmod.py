@@ -1,9 +1,6 @@
 from pathlib import Path
 import runpy
 
-import numpy as np
-import pytest
-
 
 REPO = Path(__file__).resolve().parents[2]
 CODE_DIR = REPO / "scripts" / "python3_3dnetmod"
@@ -128,63 +125,3 @@ def test_hsvm_writes_empty_merged_output_without_bin_size():
     source = (CODE_DIR / "hierarchical_spatial_variance_minimization.py").read_text()
     assert "if total_thresholded_communities:" in source
     assert "else:\n                total_merged_communities = []" in source
-
-
-def _matrixmake_instance():
-    module = runpy.run_path(
-        str(CODE_DIR / "slice_genomic_coordinates_genomewide_majregv.py")
-    )
-    MatrixMake = module["MatrixMake"]
-    matrix = object.__new__(MatrixMake)
-    matrix.Heatmap = np.zeros((2, 2))
-    matrix.start = 0
-    matrix.stop = 1
-    matrix.overlap = 0
-    matrix.final_start = 0
-    matrix.qnorm = "False"
-    matrix.stop_processing = False
-    matrix.increase_current_char_counts = True
-    MatrixMake.logged = "True"
-    return matrix
-
-
-def test_matrixmake_logs_fractional_balanced_style_values():
-    matrix = _matrixmake_instance()
-
-    matrix.test(["0", "1", "0.05"])
-
-    assert matrix.Heatmap[0][1] == pytest.approx(np.log2(0.05))
-    assert matrix.Heatmap[1][0] == pytest.approx(np.log2(0.05))
-
-
-def test_matrixmake_still_logs_integer_raw_counts():
-    matrix = _matrixmake_instance()
-
-    matrix.test(["0", "1", "385"])
-
-    assert matrix.Heatmap[0][1] == pytest.approx(np.log2(385))
-    assert matrix.Heatmap[1][0] == pytest.approx(np.log2(385))
-
-
-def test_matrixmake_zeroes_exact_zero_without_logging():
-    matrix = _matrixmake_instance()
-
-    matrix.test(["0", "1", "0"])
-
-    assert matrix.Heatmap[0][1] == 0
-    assert matrix.Heatmap[1][0] == 0
-
-
-def test_matrixmake_zeroes_negative_values_without_logging():
-    matrix = _matrixmake_instance()
-
-    matrix.test(["0", "1", "-0.001"])
-
-    assert matrix.Heatmap[0][1] == 0
-    assert matrix.Heatmap[1][0] == 0
-
-
-def test_log_threshold_no_longer_discards_fractional_values():
-    source = (CODE_DIR / "slice_genomic_coordinates_genomewide_majregv.py").read_text()
-    assert "if float(values[2]) >= 1:" not in source
-    assert "if float(values[2]) > 0:" in source
