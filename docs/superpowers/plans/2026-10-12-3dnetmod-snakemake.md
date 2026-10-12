@@ -392,7 +392,7 @@ content = header + "\n# properties = " + metadata + "\n" + body
 
 ## Task 7: 科学验收后执行两类性能实验
 
-**Files:** Modify `scripts/benchmark_3dnetmod_staged.py`、`scripts/run_tad_staged_benchmark.sh`；Create `scripts/observe_tad_resources.py`、`scripts/report_tad_resources.py`、`test/tad/test_tad_resource_observer.py`、`docs/performance/3dnetmod-staged-performance.md`（仅填真实测量）。独立观测/补充报告优先不修改已冻结的科学入口；必须修改执行 wrapper 时建立新试验身份并重新科学验证。
+**Files:** Modify `scripts/benchmark_3dnetmod_staged.py`、`scripts/run_tad_staged_benchmark.sh`、`scripts/run_3dnetmod_staged.py`（校验事务复用）；Create `scripts/observe_tad_resources.py`、`scripts/report_tad_resources.py`、`test/tad/test_tad_resource_observer.py`、`docs/performance/3dnetmod-staged-performance.md`（仅填真实测量）。独立观测/补充报告优先不修改已冻结的科学入口；必须修改执行 wrapper 时建立新试验身份并重新科学验证。
 
 **Consumes:** 冻结 R/N、共同小型 mcool、通过检查的 DAG；**Produces:** 科学对照报告、三轮原始计时、CPU/内存/队列时间线、正式性能报告。
 
@@ -405,6 +405,8 @@ content = header + "\n# properties = " + metadata + "\n" + body
 - [ ] 首次完整科学预检按 20 核以内、初始 30–120 分钟估计规划；这是待实际版本审核的估计，不是耗时结论或缩减工作量的理由。报告实际脚本、输入及唯一输出/日志，核查 djob 中同名/同输入工作，再由 Codex 审核并 dsub。读取 old Python 时把 XDG_CACHE_HOME、MPLCONFIGDIR、TMPDIR 指向本次新账户目录。
 - [ ] `verify` 从共同输入完整运行 R/N，先比较预处理，随后 good/bad/chaos、gamma、seed/分区、HSVM、TAD/BEDPE/边界。任何缺失或未归因差异立即停止进入正式计时，定位最早分歧；保存失败证据，不覆盖后“重试直到成功”。
 - [ ] 运行完整 `python -m pytest test/tad -q`，由计算节点执行；旧测试的精确要求保留，新测试按第 1 节独立分类。报告真实通过/失败/跳过数量，不能照搬历史 196 项。
+- [ ] 冻结解除后，针对已由源码确认的共享上游重复递归校验，复用现有 `_checks`：阶段入口内共用一次检查上下文，发布时建立全新的上下文；不得跨科学执行、独立重启或写入复用旧哈希。逐条核对期望哈希，保留循环、缺失、冲突、变更和路径替换检测；无法保证事务内无写入的对象保留新鲜检查。科学参数、具体恢复 target 和产物覆盖不变，不引入持久通用缓存。
+- [ ] 用小型共享祖先 DAG 在计算节点记录普通非追踪路径的实际哈希调用/字节及清单访问次数；注入入口与发布之间及两次重启之间的变更，确认仍拒绝不一致产物。重跑受影响的恢复与科学对照后，再测普通运行的开销。详细追踪验收的耗时不能代替生产瓶颈证据；每条规则重算整个原 mcool 哈希的说法须以实际调用链核实。
 - [ ] 通过后同一节点同一 20 核分配，按 `R1,N1,N2,R2,R3,N3` 顺序运行三对；每次独立空输出目录，R/N 同期不争抢 CPU。记录节点、启动结束、各阶段、CPU 秒、进程树内存和文件读写；计时工具与科学输出规则对两臂一致。
 - [ ] cold 仅指没有该次算法缓存；不清共享系统页缓存。额外追踪、哈希、共同 mcool 抽取和报告生成单列，不计入某一臂独有开销；从共同输入读取到最终 4 kb 边界的完整工作路径都计时。
 - [ ] 区分共有的额外实验检查和正常工作流完整性检查。N 的必要 `resume-check` 保留在主要端到端时间内，同时报告 `preflight_seconds`；不能静默减去它后宣称整条流程变快。修改计时边界或执行 wrapper 属于新试验身份，不能编辑旧清单哈希跳过重新验证。
@@ -472,6 +474,7 @@ prepare_tad_staged.py manifest --config config/config-yjwang25.yaml
 - [ ] 正式 balanced 从完整 mcool 计算原 keep 集合及全局 `sum(count)/sum(count*w1*w2)`，包含有效 trans，然后各 chromosome 只读 cis。第一版保持原 NumPy 归约方式；只计算一次并固定因子，不把各 chromosome 的部分和重新求和冒充逐位一致。
 - [ ] scale 的独立规则记录输入分辨率、weight、keep 规则与源码身份，CPU/内存按实际需要申请。索引读取改变数据范围前，先应用原全局 scale；保持六位文本舍入和 log2 guard。缺 weight 必须报错，不隐式 rebalance。
 - [ ] 每个完整源文件身份及分辨率只有一个全局因子，所有 chromosome/batch 共用；先验证 `scale_artifact` 的路径/哈希、源身份、分辨率、`bins/weight`、factor 的 float/hex 一致性，再把数值交给读入模块。排除染色体发生在原导出之后，不能把 exclusions 从全局求和中删掉。scale receipt 和生成器源码须进入 prepare/resume 依赖。
+- [ ] 在计算节点准备/预检中建立可信的源内容凭证，绑定完整 mcool 的 SHA256、实际文件身份、URI/weight 和 scale 来源。只按大小/mtime 判断不能覆盖同大小且恢复 mtime 的内容变更；没有可核验的不可变生命周期时，独立重启必须重新检查内容。不能仅凭含旧哈希的 JSON 宣称原文件不可变，也不能为补足来源合同而在每个 worker 重读全文件。保留 raw 无 weight 的行为，增加同元数据内容变更及 scale 凭证篡改的实际回归。
 - [ ] 用带 trans 且 cis/全局缩放明显不同的小型测试证明不会意外改成局部 scale；再验证完整原 mcool 中 A06/A07 的中间数值和结果。明确全基因组 scale 阶段仍可能有内存/读取成本。
 - [ ] 先在计算节点读取完整源的 bins/nnz 等元数据，按原全数组归约估算内存并审核资源；不能为降低内存改成分块求和。分别计算 4/8/20 kb 三个全局 factor，记录实际内存及耗时，再进入完整 A06/A07 对照。
 - [ ] 使用完整 H1394 mcool，在 R/N 相同 settings 中选择整条 A06/A07；扩展 4/8/20 kb × raw/balanced 共六种配置，即十二次双染色体科学执行。先完成一种，再依次扩展；中间数值、分区、最终 TAD/BEDPE/边界及覆盖均验收。按实际进度逐次审核，不一次启动全样本生产。
