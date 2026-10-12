@@ -20,7 +20,7 @@
 - 登录节点只做文本编辑、语法和小型静态检查。矩阵提取、科学测试、Snakemake 运行和基准全部到计算节点。
 - 按最新授权，Codex 报告任务名、命令、arm 架构/队列、CPU/内存、预计时长、输入/输出/日志后自行审核并提交；核查重复排队/运行，不再等待普通资源申请的单独用户批准。
 - `legacy`、旧环境及原 mcool 只读；所有新缓存、临时文件、结果和日志写入新账户。不得自动下载、安装或修改旧环境。
-- 本文规定实施顺序和验收条件，复选框不因代码存在而自动完成；执行证据单独保存。本次文档整理不修改正在验证的源码、输入或参数，也不新增计算提交。
+- 本文规定实施顺序和验收条件，复选框不因代码存在而自动完成；执行证据单独保存。文档更新不改变任何冻结试验的源码、输入或参数；后续计算仍逐次执行上述提交审核。
 
 ---
 
@@ -80,6 +80,7 @@ NaN 位置必须相同、正负无穷必须相同、shape/dtype 必须相同；�
 | 新 `config/dsub_submit_tad.sh` | TAD 专用 Donau 提交，明确 cwd/CPU/日志/环境；复用现有状态查询 |
 | 新 `scripts/submit_tad_job.py`、`scripts/tad_staged_cluster.py` | 原子提交登记、同输出去重、集群控制与资源时间线；保持 wrapper 元数据 |
 | 新 `scripts/run_tad_staged_benchmark.sh` | 计算节点入口，选择预检、控制实验或集群实验，缓存隔离 |
+| 任务 9 新 `scripts/prepare_tad_staged.py` | 独立生产 scale/manifest 生成器；复用现有科学设置和全局因子算法，不依赖 Git 或基准工具 |
 | 有限修改 vendored 阶段入口及窗口读取模块 | 提取可复用函数；默认旧入口继续工作，科学循环不重写 |
 | 新 `test/tad/test_tad_staged.py`、`test/tad/test_tad_window_inputs.py`、`test/tad/test_tad_staged_comparison.py` | 阶段/恢复、数值输入、比较器与调度验证 |
 | 新 `test/tad/test_tad_staged_workflow_recovery.py` | 实际 Snakemake 重启的产物发现与最小依赖链修复，补足直接调用阶段测试 |
@@ -365,13 +366,13 @@ resource_scopes:
 - [ ] TAD 专用提交器接收 `CPU RULENAME JOBSCRIPT`，验证正整数 CPU；显式使用项目根作为 cwd，生成唯一 wrapper，内部导出 `PYTHONDONTWRITEBYTECODE=1`、`OMP_NUM_THREADS=1`、`MKL_NUM_THREADS=1`、`OPENBLAS_NUM_THREADS=1`、`NUMEXPR_NUM_THREADS=1`。不要仅在提交端 export 后假定计算节点一定继承。
 - [ ] 提交前记录文件内真实命令；wrapper 可执行，使用 `dsub -q arm -aa -R 'cpu=N' -o '<unique>_%J.out' -s <wrapper>`，不指定节点。内存与运行时长根据预检、队列真实限制和阶段记录确定；如果内存需要提高 CPU，则同时提高 `threads/tad_cpu` 并保持总预算，而不是绕过配额。现有未传 mem_mb 的适配器不能当作已落实内存请求。
 - [ ] 实现假 dsub 记录器测试，不实际提交：捕获 CPU、cwd、输入脚本和日志，拒绝重复任务身份和输出冲突；验证区分返回的作业 ID 与工具日志。状态查询复用 `config/dsub_status.sh`，遇到未知状态不可擅自判成功。
-- [ ] 集群环境 wrapper 必须保留已经检查的 Snakemake properties。`submit_worker -> config/dsub_submit_tad.sh -> submit_tad_job.submit` 整条链使用相同的非空输出集合和资源身份；不能因 wrapper 丢掉元数据而退回“脚本内容哈希就是任务 ID”。在 `submit_worker` 已解析并验证 `properties` 后，构造 wrapper 的具体方式如下：
+- [ ] 集群环境 wrapper 必须保留已经检查的 Snakemake properties。`submit_worker -> config/dsub_submit_tad.sh -> submit_tad_job.submit` 整条链使用相同的非空输出集合和资源身份；不能因 wrapper 丢掉元数据而退回“脚本内容哈希就是任务 ID”。同一次字节读取用于元数据解析和脚本哈希，创建独占、只读的 `jobscript_<sha256>.sh` 快照；wrapper 只执行该快照，不能指向提交后可能修改的原文件。在 `submit_worker` 已验证 `properties`、安全路径并固定 `frozen_source` 后，构造 wrapper 的具体方式如下：
 
 ```python
 outputs = properties.get("output")
 if not isinstance(outputs, list) or not outputs:
     raise ValueError("worker requires a nonempty declared output list")
-content = shell_script(["bash", str(source)], env)
+content = shell_script(["bash", str(frozen_source)], env)
 header, body = content.split("\n", 1)
 metadata = json.dumps(properties, sort_keys=True, separators=(",", ":"))
 content = header + "\n# properties = " + metadata + "\n" + body
@@ -381,7 +382,7 @@ content = header + "\n# properties = " + metadata + "\n" + body
 - [ ] 在计算节点对固定小型清单 dry-run；检查两个 chromosome 的 QC/gamma/HSVM 可并行、HSVM 必需汇总依赖存在、所有 batch 只执行一次。测试控制器及任务的并发申请之和不超过 20；`jobs=20` 不能替代这个断言。
 - [ ] 必需科学产物必须参与调度恢复。`all` 除完成清单外，还要求稳定的 `collect/tads.bed`、`collect/tads.bedpe`、`collect/boundaries.bed`；collect 原子发布这些小型结果，规则显式声明三个输出。prepare 显式依赖科学 settings、seed 和对应源码身份，不能只依赖一个未变化的外层 JSON。
 - [ ] 批次中动态产物在计算节点执行恢复预检，使用现有 `verify_manifest` 及当前输入/参数/源码身份检查，记录损坏产物的所属阶段。新增 `run_3dnetmod_staged.plan_resume(manifest: Path, run_root: Path) -> dict`，只读返回 `force_targets: list[str]`、`reasons: list[dict]` 和本次检查身份；每个 target 是具体的生产者清单路径，不是整个 rule 名称。launcher 在启动 Snakemake 前执行它，并用 `--forcerun` 传入这些路径；由 DAG 重跑必要的下游。每次启动只检查一次，重用已检查上游，避免对每个下游递归重算所有哈希。不删除输入、旧 attempts 或成功的无关批次。
-- [ ] 所有支持的执行入口都必须执行上述恢复预检；直接调用 Snakefile 时若存在历史产物而没有本次匹配的预检凭证，应明确失败并提示使用阶段 launcher，不能报告“无需运行”后留下缺失 TAD。登录节点 dry-run 不读取或哈希大科学文件；只显示必要的计算节点预检。预检花费单列，首次运行的正常输入读取仍计入实际流程。
+- [ ] 所有支持的执行入口都必须执行上述恢复预检；直接执行 Snakefile 而没有本次匹配的预检凭证，应明确失败并提示使用阶段 launcher，不能报告“无需运行”后留下缺失 TAD。允许全新普通 dry-run 只展示 DAG，不启动科学工作；历史产物及 `--no-hooks` 路径不能绕过预检。阶段 CLI、worker CLI 和直接阶段函数在读取科学输入前拒绝登录节点。登录节点 dry-run 不读取或哈希大科学文件；只显示必要的计算节点预检。预检花费单列，首次运行的正常输入读取仍计入实际流程。
 - [ ] 在计算节点对真实小型 Snakemake DAG 做恢复集成测试：分别删除最终边界、一个 batch 的 paired 文件、一个完成清单，以及修改 settings。普通重启须重建准确的生产者与受影响下游，并确认无关成功 batch 的内容、完成清单身份与修改时间均不变；完整结果重新通过科学比较。再用无变化的重启验证科学步骤不重算。仅测 `run_stage` 直接调用能够检测文件缺失，不算通过此项。
 - [ ] 单独改变 CPU 数不得改变科学任务身份；改变科学参数必须使有关任务失效。验证完成后运行 `python -m pytest test/tad/test_tad_staged_submit.py test/tad/test_tad_staged_cluster.py test/tad/test_tad_staged_workflow_recovery.py -q`，并保留实际 DAG、假调度提交次数和真实恢复记录。
 - [ ] 独立审查资源与路径后提交；不在此时替换现有生产入口。
@@ -400,7 +401,7 @@ content = header + "\n# properties = " + metadata + "\n" + body
 `report`（整理已有清单，不触发计算）。prepare 另接收 `--config PATH`。
 其输出根从配置和唯一 run-id 构造，拒绝向 `legacy`、源 mcool 或旧环境写入。
 
-- [ ] 首次预检预计按 20 核以内、30 分钟预算规划；这只是待审核预算，不是耗时结论。报告实际脚本、输入及唯一输出/日志，核查 djob 中同名/同输入工作，再由 Codex 审核并 dsub。读取 old Python 时把 XDG_CACHE_HOME、MPLCONFIGDIR、TMPDIR 指向本次新账户目录。
+- [ ] 首次完整科学预检按 20 核以内、初始 30–120 分钟估计规划；这是待实际版本审核的估计，不是耗时结论或缩减工作量的理由。报告实际脚本、输入及唯一输出/日志，核查 djob 中同名/同输入工作，再由 Codex 审核并 dsub。读取 old Python 时把 XDG_CACHE_HOME、MPLCONFIGDIR、TMPDIR 指向本次新账户目录。
 - [ ] `verify` 从共同输入完整运行 R/N，先比较预处理，随后 good/bad/chaos、gamma、seed/分区、HSVM、TAD/BEDPE/边界。任何缺失或未归因差异立即停止进入正式计时，定位最早分歧；保存失败证据，不覆盖后“重试直到成功”。
 - [ ] 运行完整 `python -m pytest test/tad -q`，由计算节点执行；旧测试的精确要求保留，新测试按第 1 节独立分类。报告真实通过/失败/跳过数量，不能照搬历史 196 项。
 - [ ] 通过后同一节点同一 20 核分配，按 `R1,N1,N2,R2,R3,N3` 顺序运行三对；每次独立空输出目录，R/N 同期不争抢 CPU。记录节点、启动结束、各阶段、CPU 秒、进程树内存和文件读写；计时工具与科学输出规则对两臂一致。
@@ -441,17 +442,51 @@ def elapsed_seconds(run):
 
 ## Task 9: 完整 mcool、balanced 与正式接入
 
-**Files:** Modify `scripts/tad_from_mcool.py`（提取可复用全局 scale，不改原行为）、`rules/tad_staged.smk`、`Snakefile`、`rules/tad.smk`、`README.md`；Create `docs/adr/0003-3dnetmod-staged-workflow.md`；Tests 复用上述测试及现有 raw/balanced 测试。
+**Files:** Create `scripts/prepare_tad_staged.py`、`test/tad/test_prepare_tad_staged.py`、`docs/adr/0003-3dnetmod-staged-workflow.md`；Modify `scripts/tad_from_mcool.py`（复用精确全局 scale，不改原行为）、`scripts/run_3dnetmod_staged.py`、`scripts/tad_staged_cluster.py`、`scripts/tad_config.py`、`rules/tad_staged.smk`、`Snakefile`、`rules/tad.smk`、`README.md`；Tests 同时复用上述恢复测试及现有 raw/balanced 测试。
 
 **Consumes:** 通过试点验收的新流程；**Produces:** 完整输入兼容证据、采用决定和可恢复生产入口。
 
+生产准备接口与基准实验分开。新增生成器提供两个计算节点子命令，入口固定如下：
+
+```text
+prepare_tad_staged.py scale --mcool ORIGINAL.mcool --sample SAMPLE
+    --resolution 4000|8000|20000 --output SCALE.json
+prepare_tad_staged.py manifest --config config/config-yjwang25.yaml
+    --mcool ORIGINAL.mcool --sample SAMPLE --signal raw|balanced
+    --resolution 4000|8000|20000 [--scale-artifact SCALE.json]
+    --run-root UNIQUE_ROOT --output INPUT.json --settings-output SETTINGS.txt
+```
+
+`manifest` 输出的 `purpose="production"` 明确区别于科学验证清单；生产不需要
+参考源码目录、Git 导出、裁剪文件或计时工具。验证模式继续要求完整参考身份，
+不能用“没有参考目录”静默跳过科学比较。生产 collect 调用原收集器，不设置
+`TAD_BENCHMARK_TIMING` 来规避基准依赖。沿用单一阶段入口，不复制科学算法。
+
+- [ ] 先写生产生成器失败测试：raw 在没有 weight 时仍可准备且不读全局 scale；balanced 缺 factor、错分辨率、错源文件、改过的 scale receipt 都失败；默认 chromosome 顺序等于源顺序去掉配置 exclusions；没有参考目录的 production 可运行，verification 缺参考仍失败。使用原导出代码快照作为 oracle，不以新 helper 校验自己。
+- [ ] 用 `effective_d_config`、`render_settings` 和现有 tag 生成函数发布科学设置；绑定实际 seed/bad-region 文件及源码身份。生产支持完整染色体或显式的整染色体子集；未经实现的部分坐标要拒绝，不能仅写入 `regions` 元数据后声称已裁剪。校验 URI 内分辨率与请求一致。所有产物先原子发布，再写成功清单；无变化重启复用，失败的旧 attempts 保留。
+
 - [ ] 正式 balanced 从完整 mcool 计算原 keep 集合及全局 `sum(count)/sum(count*w1*w2)`，包含有效 trans，然后各 chromosome 只读 cis。第一版保持原 NumPy 归约方式；只计算一次并固定因子，不把各 chromosome 的部分和重新求和冒充逐位一致。
 - [ ] scale 的独立规则记录输入分辨率、weight、keep 规则与源码身份，CPU/内存按实际需要申请。索引读取改变数据范围前，先应用原全局 scale；保持六位文本舍入和 log2 guard。缺 weight 必须报错，不隐式 rebalance。
+- [ ] 每个完整源文件身份及分辨率只有一个全局因子，所有 chromosome/batch 共用；先验证 `scale_artifact` 的路径/哈希、源身份、分辨率、`bins/weight`、factor 的 float/hex 一致性，再把数值交给读入模块。排除染色体发生在原导出之后，不能把 exclusions 从全局求和中删掉。scale receipt 和生成器源码须进入 prepare/resume 依赖。
 - [ ] 用带 trans 且 cis/全局缩放明显不同的小型测试证明不会意外改成局部 scale；再验证完整原 mcool 中 A06/A07 的中间数值和结果。明确全基因组 scale 阶段仍可能有内存/读取成本。
-- [ ] 扩展整条 A06/A07、4/8/20 kb、raw/balanced、空染色体/坏区域、失败恢复、已有结果复用的测试；仍 R/N 对照。按计算任务范围逐次审核预算并报告，不因为先前 10 Mb 成功就一次启动全样本生产。
+- [ ] 先在计算节点读取完整源的 bins/nnz 等元数据，按原全数组归约估算内存并审核资源；不能为降低内存改成分块求和。分别计算 4/8/20 kb 三个全局 factor，记录实际内存及耗时，再进入完整 A06/A07 对照。
+- [ ] 使用完整 H1394 mcool，在 R/N 相同 settings 中选择整条 A06/A07；扩展 4/8/20 kb × raw/balanced 共六种配置，即十二次双染色体科学执行。先完成一种，再依次扩展；中间数值、分区、最终 TAD/BEDPE/边界及覆盖均验收。按实际进度逐次审核，不一次启动全样本生产。
+- [ ] 分别以原始版检查全空互作、零 bin、极短染色体、首/中/末空染色体、末端空组、QC 全部拒绝、header-only 社区、坏区域和排除染色体。原导出全空时的 `TAD_EMPTY_INTERACTIONS` 失败不能改成成功空文件；scale 为零或非有限的病例先比较原始完整链，未经验证不得标成支持或等价，也不能替换成 1 或局部因子。NaN/Inf/极小值不在缩放后增加原算法没有的过滤。
+- [ ] 在有效真实结果及小型 DAG 上验证部分 scale/settings 写入、缺失 batch/最终文件、seed/weight/source 改变的恢复。公共输出损坏也必须触发其生产者；正常重启不重复生成合法 scale 或 settings，不使所有上游无故失效。
 - [ ] 完整验收前独立入口保持显式选择；现有生产方法默认不变。通过后才更新主 Snakefile 的规则选择和配置，最终产物路径/格式兼容，避免两套规则同时争抢相同输出。
+- [ ] 主入口增加显式 `tad.method` 选择，每次只启用一种 TAD 生产者。当前单 manifest Snakefile 有自己的 `all` 和全局路径，不能直接 include 后声称已支持多样本。最小主流程接入在其已有 20 核计算作业内本地执行阶段 DAG；不再嵌套提交额外 19 核子作业。独立集群入口才采用 controller 1 + workers≤19，报告中分别记账。
+- [ ] 保持公共路径 `tads/{sample}.{4kb|8kb|20kb}.{raw|balanced}.3dnetmod.bed/.bedpe`、`tad_boundaries/{sample}.{resolution_label}.{signal}.boundaries.bed` 及同信号 multires 文件，复用现有 boundary/merge 规则。实际主 DAG 测试已经完成的 legacy 输出能正常复用，不能仅为了补新账本重算或伪造 staged 来源；不完整输出按明确恢复规则处理。
 - [ ] ADR-0003 记录采用范围、证据、最终容差/随机处理政策、资源默认值与回退入口。ADR-0002 的历史测试结果不重写；若新方案使用了数值容差，明确区别于旧方案的逐位声明。
 - [ ] 独立审查整个范围并运行必要集成检查；只提交本重构相关文件，生产推广报告真实限制。
+
+生成器测试在经审核的计算节点执行：
+
+```bash
+python -m pytest test/tad/test_prepare_tad_staged.py test/tad/test_tad_staged_scale.py test/tad/test_tad_staged_workflow_recovery.py -q
+```
+
+预期：上述具体 source-oracle、factor 来源、无参考生产、空输入和恢复检查均通过；
+仍需另外完成六种真实配置及主 DAG 科学对照，测试通过不能替代它们。
 
 **Done:** 完整 mcool 的 balanced 语义与原始版结果有直接证据，才将新流程设为正式方法。
 
@@ -482,3 +517,4 @@ R/N 三轮时间线、失败/恢复记录和简明性能报告。任务 9 才交
 - [Snakemake 官方规则、资源作用域及 benchmark](https://snakemake.readthedocs.io/en/stable/snakefiles/rules.html)。实际安装版本须在计算节点核实；文档版本不是当前环境已经验证的版本。
 - [Snakemake 指定生产者重跑与默认失效条件](https://snakemake.readthedocs.io/en/stable/executing/cli.html#execution)：`--forcerun` 可指定文件；不能把 `--rerun-incomplete` 当成已删除隐藏产物的自动发现机制。
 - 本次补强依据：[独立集成审查](../../../.superpowers/3dnetmod-staged/reviews/integration-review.md)。该报告确认提交链元数据丢失与 manifest-only DAG 两项问题；它不构成实际科学一致性或性能通过证据。任务 6 必须修复并验收这些问题后才进入真实分阶段集群实验。
+- 任务 9 的具体边界依据：[生产路径只读审计](../../../.superpowers/3dnetmod-staged/task9-production-path-audit.md)。该审计是源码证据与待实施范围，不是完整输入/科学/性能的通过记录；执行状态以[任务台账](../../../.superpowers/3dnetmod-staged/progress.md)为准。
