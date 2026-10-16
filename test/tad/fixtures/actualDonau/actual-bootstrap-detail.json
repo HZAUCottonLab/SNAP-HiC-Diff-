@@ -1,0 +1,242 @@
+{
+  "data": {
+    "successData": [
+      {
+        "jobId": "40530215",
+        "jobName": "task9_ctrl_lifecycle_bootstrap_20261013_v2",
+        "description": "",
+        "priority": 1,
+        "exclusive": false,
+        "interactionMode": "DEFAULT",
+        "state": "SUCCEEDED",
+        "currentOperation": "EMPTY",
+        "createTime": "2026-10-13T04:53:19Z",
+        "startTime": "2026-10-13T04:53:22Z",
+        "lastModifiedTime": "-",
+        "endTime": "2026-10-13T04:53:37Z",
+        "queue": "arm",
+        "account": "default",
+        "reserveRes": "-",
+        "backfillRes": "-",
+        "backfilledRes": "-",
+        "startTimeEstimated": "-",
+        "jobType": "COSCHED",
+        "mpiType": "DEFAULT",
+        "assistJob": "DEFAULT",
+        "pmiType": "OTHER",
+        "scheduledTime": "-",
+        "jobWallClockLimit": 0,
+        "retryPolicy": {
+          "maxRetryCnt": 0,
+          "currentRetryTimes": 0
+        },
+        "user": "yjwang25",
+        "execPath": "/share/home/yjwang25/project/SNAP-HiC-Diff/tmp/3dnetmod-staged/task9-controller-actual-lifecycle-20261013-v2/project",
+        "submitNode": "cli-ARM-01",
+        "dep": "(40530200=ENDED)&&((40529767=ENDED)&&(40529616=ENDED))",
+        "depInfo": {
+          "originalCondition": "40530200=ENDED&&40529767=ENDED&&40529616=ENDED",
+          "parsingCondition": "(40530200=ENDED)&&((40529767=ENDED)&&(40529616=ENDED))",
+          "depSatisfied": true,
+          "logicalRelations": "AND",
+          "depJobList": [
+            "40530200",
+            "40529767",
+            "40529616"
+          ],
+          "children": [
+            {
+              "originalCondition": "40530200=ENDED",
+              "parsingCondition": "40530200=ENDED",
+              "expectedState": "ENDED",
+              "depSatisfied": true,
+              "depJobList": [
+                "40530200"
+              ],
+              "children": []
+            },
+            {
+              "originalCondition": "40529767=ENDED&&40529616=ENDED",
+              "parsingCondition": "(40529767=ENDED)&&(40529616=ENDED)",
+              "depSatisfied": true,
+              "logicalRelations": "AND",
+              "depJobList": [
+                "40529767",
+                "40529616"
+              ],
+              "children": [
+                {
+                  "originalCondition": "40529767=ENDED",
+                  "parsingCondition": "40529767=ENDED",
+                  "expectedState": "ENDED",
+                  "depSatisfied": true,
+                  "depJobList": [
+                    "40529767"
+                  ],
+                  "children": []
+                },
+                {
+                  "originalCondition": "40529616=ENDED",
+                  "parsingCondition": "40529616=ENDED",
+                  "expectedState": "ENDED",
+                  "depSatisfied": true,
+                  "depJobList": [
+                    "40529616"
+                  ],
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        "depGroupId": 15494,
+        "previousJobs": [
+          "40530200",
+          "40529767",
+          "40529616"
+        ],
+        "depSatisfied": true,
+        "traceMessages": [
+          "2026-10-13T04:53:19Z   :    [JOB_ADD] Job 40530215 is submitted by yjwang25, job state is WAITING.",
+          "2026-10-13T04:53:22Z   :    [JOB_READY] Job 40530215 state is from WAITING to PENDING.",
+          "2026-10-13T04:53:22Z   :    [JOB_START] Job 40530215 start message has been sent.",
+          "2026-10-13T04:53:22Z   :    [JOB_START_ACK] Job 40530215 start message has been received by agent agent-ARM-35.",
+          "2026-10-13T04:53:22Z   :    [JOB_EXECUTION] Job 40530215 state is from PENDING to RUNNING, execution path: /share/home/yjwang25/project/SNAP-HiC-Diff/tmp/3dnetmod-staged/task9-controller-actual-lifecycle-20261013-v2/project.",
+          "2026-10-13T04:53:37Z   :    [JOB_FINISH] Job 40530215 state is from RUNNING to SUCCEEDED."
+        ],
+        "resGroups": [
+          {
+            "taskGroupName": "rg0",
+            "minReplica": 1,
+            "replica": 1,
+            "preferNodes": "-",
+            "nodeSelectPolicyReq": "-",
+            "nodeSelectPolicyEff": "SEQUENCE",
+            "taskLabels": "",
+            "resReq": {
+              "cpu": 1,
+              "mem": 128,
+              "gpu": {
+                "amount": 0,
+                "type": "nvidia"
+              },
+              "npu": {
+                "count": 0,
+                "name": "npu"
+              },
+              "license": {}
+            },
+            "resLimit": {
+              "cpu": 0,
+              "mem": 5120,
+              "gpu": {
+                "amount": 0,
+                "type": "nvidia"
+              },
+              "npu": {
+                "count": 0,
+                "name": "npu"
+              },
+              "license": {}
+            },
+            "resAlloc": {
+              "cpu": 1,
+              "mem": 128,
+              "gpu": {
+                "amount": 0,
+                "type": "nvidia"
+              },
+              "npu": {
+                "count": 0,
+                "name": "npu"
+              },
+              "sdrReqs": {},
+              "license": {}
+            },
+            "nodeResUsages": [
+              {
+                "tPreCheckRunTime": 0,
+                "execNode": "agent-ARM-35",
+                "resIndex": "0/1",
+                "userCpuTime": 1,
+                "systemCpuTime": 1,
+                "memswMax": 102,
+                "memMax": 102,
+                "memAvg": 0,
+                "memReal": 0,
+                "rss": 0,
+                "cache": 0,
+                "preHookRunTime": 0,
+                "postHookRunTime": 0,
+                "swap": 0,
+                "swapMax": 0,
+                "wallclockDuration": 15,
+                "sstoppedTime": 0,
+                "cpuUtilAvg": 16,
+                "cpuUtilRecent": 16,
+                "gpuUtilAvg": [],
+                "gpuUtilRecent": [],
+                "npuUtilRecent": [],
+                "pids": "-",
+                "hwThreads": "-",
+                "gpuIds": "-",
+                "npuIds": "-"
+              }
+            ]
+          }
+        ],
+        "adminPriority": -1,
+        "taskExecNodes": "agent-ARM-35",
+        "taskExecNodesCount": 1,
+        "totalResUsage": {
+          "userCpuTimeTotal": 1,
+          "systemCpuTimeTotal": 1,
+          "memswMaxTotal": 0,
+          "memMaxTotal": 0,
+          "wallclockDurationTotal": 15,
+          "sstoppedTimeTotal": 0,
+          "preHookRunTime": 0,
+          "postHookRunTime": 0,
+          "coreHours": 15
+        },
+        "jobResReq": {
+          "license": {}
+        },
+        "jobResAlloc": {
+          "license": {}
+        },
+        "transferInfo": {
+          "transferType": "LOCAL",
+          "forwardTime": "-",
+          "recallTime": "-"
+        },
+        "logRedirectPath": {
+          "stderrRedirectPath": "",
+          "stdoutRedirectPath": "/share/home/yjwang25/project/SNAP-HiC-Diff/tmp/3dnetmod-staged/task9-controller-actual-lifecycle-20261013-v2/project/logs/bootstrap/bootstrap_%J.out",
+          "stderrRedirectType": "append",
+          "stdoutRedirectType": "append"
+        },
+        "cmd": "/share/home/yjwang25/project/SNAP-HiC-Diff/tmp/3dnetmod-staged/task9-controller-actual-lifecycle-20261013-v2/bootstrap.sh",
+        "preHook": {},
+        "postHook": {},
+        "exitCode": 0,
+        "exitMessage": "Job execution succeeded",
+        "jobExitCode": 0,
+        "isX11ForwardEnabled": false,
+        "logRedirectOutputPath": {
+          "stderrRedirectOutputPath": "",
+          "stdoutRedirectOutputPath": "/share/home/yjwang25/project/SNAP-HiC-Diff/tmp/3dnetmod-staged/task9-controller-actual-lifecycle-20261013-v2/project/logs/bootstrap/bootstrap_40530215.out"
+        },
+        "isAutoResizable": false,
+        "resizeNotifyCmd": ""
+      }
+    ],
+    "errorData": {}
+  },
+  "message": "List job detail infos successfully.",
+  "code": "success",
+  "requestId": "req-27d92aff-78be-4041-bd35-72eb84ac564f",
+  "totalElements": 1,
+  "pageNumber": 1,
+  "pageSize": 1
+}

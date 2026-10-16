@@ -1,0 +1,39 @@
+# Shared R/N pilot; scientific D settings come from the isolated production config.
+base_config: config/config-yjwang25.yaml
+current_snapshot: .superpowers/3dnetmod-staged/base-current
+sample: H1394
+source_uri: /share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/All_samples/H1394.mcool::/resolutions/4000
+signal: raw
+resolution: 4000
+regions:
+  - [HC04_A06, 0, 10000000]
+  - [HC04_A07, 0, 10000000]
+total_cpus: 20
+controller_cpus: 1
+batch_cpus: 4
+batch_size: 4
+output_root: results/3dnetmod-snakemake-10mb
+log_root: logs/3dnetmod-snakemake-10mb
+tmp_root: tmp/3dnetmod-snakemake-10mb
+python: /share/home/yjwang25/project/SNAP-HiC-Diff/.snakemake/tad-staged-validation-20261012/bin/python
+science_python: /share/home/yjwang25/project/SNAP-HiC-Diff/.snakemake/tad-staged-validation-20261012/bin/python
+workflow_python: /share/home/yjwang25/project/SNAP-HiC-Diff/.snakemake/tad-staged-workflow-20261012/bin/python
+# Identical reviewed scientific launcher across verify, paired and cluster.
+candidate_command:
+  - /share/home/yjwang25/project/SNAP-HiC-Diff/scripts/run_tad_staged_benchmark.sh
+  - "{mode}"
+  - "{manifest}"
+  - "{output}"
+cluster_command:
+  - /share/home/yjwang25/project/SNAP-HiC-Diff/scripts/run_tad_staged_benchmark.sh
+  - "{mode}"
+  - "{manifest}"
+  - "{output}"
+reference_cluster_command:
+  - "{science_python}"
+  - "{project}/scripts/benchmark_3dnetmod_staged.py"
+  - reference
+  - --experiment
+  - "{manifest}"
+  - --output-dir
+  - "{output}"

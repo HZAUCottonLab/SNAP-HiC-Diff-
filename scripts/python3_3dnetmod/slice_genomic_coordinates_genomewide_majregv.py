@@ -1,3 +1,11 @@
+# 项目脚本说明
+# 项目作者: xianhuihuang
+# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 依据区域坐标切分全基因组互作矩阵。
+# 项目维护者: xianhuihuang
+# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
+
 import os
 import sys
 import re
@@ -25,7 +33,7 @@ class MatrixMake:
       Minimum = 100000
       logged = False
 
-      def __init__(self, filename,filename2,start,stop,first,last,number,region,logged,stride,overlap,qnorm,find_char_counts,final_start):
+      def __init__(self, filename,filename2,start,stop,first,last,number,region,logged,stride,overlap,qnorm,find_char_counts,final_start,pixels=None,bed_rows=None):
            self.filename = filename  #input counts
            self.filename2 = filename2
            self.start = int(start)
@@ -55,14 +63,17 @@ class MatrixMake:
 
            self.Heatmap = np.zeros(((self.stop-self.start)+1,(self.stop-self.start)+1))
            self.region = region
-           self.readfile()
+           if pixels is None:
+                self.readfile()
+           else:
+                self.readmemory(pixels, bed_rows)
            self.fillemptydiags()
            self.pCountMake()
 
 
       def readfile(self):
 
-           f = open(self.filename,"r+")
+           f = open(self.filename,"r")
            f.seek(self.find_char_counts)
            counter = 0
            testing_start = True
@@ -88,7 +99,7 @@ class MatrixMake:
            if counter >= 0:  #end
                 self.end = 1
 
-           f = open(self.filename2,"r+")
+           f = open(self.filename2,"r")
            processing = 1
            for lines in f.readlines():
                lines = lines.strip('\n')
@@ -96,6 +107,23 @@ class MatrixMake:
                values = [i.strip(' ') for i in values]
                self.test2(values,processing)
            f.close()
+
+      def readmemory(self, pixels, bed_rows):
+           """Feed indexed local pixels through the unchanged scientific parser."""
+           bin1, bin2, values = pixels
+           left = int(np.searchsorted(bin1, self.start, side="left"))
+           right = int(np.searchsorted(bin1, self.stop, side="right"))
+           for index in range(left, right):
+                # parallelchr writes %f before MatrixMake reads its chromosome file.
+                first = str(int(bin1[index]))
+                second = str(int(bin2[index]))
+                if eval(self.qnorm):
+                     first = "input_BIN_" + first
+                     second = "input_BIN_" + second
+                self.test([first, second, "%f" % float(values[index])])
+           for row in bed_rows[max(0, self.start - 1):self.stop]:
+                self.test2(row, 1)
+           self.end = int(right == len(bin1))
 
       def test(self,values):
            #test to see if input line from counts is suitable for storage
@@ -192,16 +220,80 @@ class MatrixMake:
 
                np.savetxt("input/" + fileName, self.Heatmap, delimiter=',',fmt='%f')
 
-               f = open("input/" + fileName2,"w") # pCount
-               f.write('\n'.join('\t'.join('{:1}'.format(item) for item in row) for row in self.pcount))
-               f.write('\n')
-               f.close();
+               with open("input/" + fileName2,"w") as counts, open("input/" + fileName3,"w") as bed:
+                    self.write_pair(counts, bed)
 
-               f = open("input/" + fileName3,"w") # Bed
-               f.write('\n'.join('\t'.join('{:1}'.format(item) for item in row) for row in self.list_of_regions))
-               f.write('\n')
-               f.close();
+      def write_pair(self, counts, bed):
+           """Append exactly one legacy window, including its trailing newline."""
+           counts.write('\n'.join('\t'.join('{:1}'.format(item) for item in row) for row in self.pcount))
+           counts.write('\n')
+           bed.write('\n'.join('\t'.join('{:1}'.format(item) for item in row) for row in self.list_of_regions))
+           bed.write('\n')
 
+
+
+def window_plan(chrom, size, overlap, stride, logged, qnorm):
+     """Original process4 constructor sequence, including its terminal group."""
+     copies = int(np.floor((size-(overlap +1))/stride))
+     extension = (size - (overlap+1)) % stride
+     if eval(qnorm):
+          begin = 0
+          start = 0
+     else:
+          begin = 1
+          start = 1
+     last = size
+     stop = start + stride
+     if overlap > stride:
+          if eval(qnorm):
+               begin = overlap
+               start = overlap
+          else:
+               begin = 1 + overlap
+               start = 1 + overlap
+          stop = start + stride
+          copies = int(np.floor((size-(overlap + 1))/stride))
+     maj_region_size = 3
+     if copies >= maj_region_size:
+          remainder = copies % maj_region_size
+          number_maj_regions = int((copies - remainder)/maj_region_size)
+     else:
+          maj_region_size = 1
+          number_maj_regions = copies
+          remainder = 0
+     if eval(qnorm):
+          final_start = stride*copies
+          final_end = size - 1
+     else:
+          final_start = stride*copies + 1
+          final_end = size
+     groups = {}
+     rep = 1
+     for majreg in range(1, number_maj_regions + 2):
+          identifier = str(chrom) + "." + str(majreg)
+          groups[identifier] = {"id": identifier, "chrom": str(chrom), "windows": []}
+     # The original can name a negative terminal group on very short inputs.
+     def add_window(majreg, window_start, window_stop):
+          identifier = str(chrom) + "." + str(majreg)
+          target = groups.setdefault(identifier, {"id": identifier, "chrom": str(chrom), "windows": []})
+          target["windows"].append(dict(start=window_start, stop=window_stop, first=begin,
+               last=last, number=rep, region="HiC" + str(chrom), logged=logged,
+               stride=stride, overlap=overlap, qnorm=qnorm, final_start=final_start))
+     for i in range(0, number_maj_regions):
+          for j in range(0, maj_region_size):
+               add_window(i + 1, start, stop)
+               start = stop - overlap
+               stop = stop + stride
+               rep = rep + 1
+     majreg = number_maj_regions + 1
+     for j in range(0, remainder):
+          add_window(majreg, start, stop)
+          start = stop - overlap
+          stop = stop + stride
+          rep = rep + 1
+     if extension > 0:
+          add_window(majreg, final_start, final_end)
+     return list(groups.values()), number_maj_regions + 1
 
 
 def process4(element):
@@ -217,10 +309,6 @@ def process4(element):
      size = int(element[7])
      qnorm = element[8]
      tag = element[9]
-     copies = int(np.floor((size-(overlap +1))/stride))
-     extension = (size - (overlap+1)) % stride
-
-     name='HiC'+ str(chr) # region name shared across replicates, appended to bin inside output counts and bed file
      file=str(chr) + "_" + tag + "_" + str(sample)# Update 'NAME' to be incorporated into output file name
      if eval(qnorm):
          counts_file='input/' + str(sample) + str(chr) + '_' + tag + '_qnormed.counts' #Update 'COUNTS' to the file path of specific chromosome counts file
@@ -228,86 +316,18 @@ def process4(element):
          counts_file='input/' + str(chr) + '_' + tag + "_" + str(counts)
      bed_file='input/' + str(chr) + "_" + tag + "_" + bed #Update 'BED' to the .bed file path of specific bed counts file
 
-     if eval(qnorm):
-          begin = 0  #5C format
-          start = 0 #5C format
-     else:
-          begin = 1 #HiC format (starts at 1)
-          start = 1  #HiC format
-
-     last = size
-     end = True
-     stop = start + stride
-     rep = 1
-
-     if overlap > stride:
-          if eval(qnorm):
-               begin = overlap #5C format
-               start = overlap #5C format
-          else:
-               begin = 1 + overlap #HiC format
-               start = 1 + overlap #HiC format
-          stop = start + stride
-          copies = int(np.floor((size-(overlap + 1))/stride))
-
-     #number_maj_regions = 30
-     maj_region_size = 3
-     if copies >= maj_region_size:
-          remainder = copies % maj_region_size
-          #maj_region_size = int((copies - remainder)/number_maj_regions)
-          number_maj_regions = int((copies - remainder)/maj_region_size)
-     else:
-          maj_region_size = 1
-          number_maj_regions = copies
-          remainder = 0
-
-
-
-     if eval(qnorm):
-          #final_start = size-((stride+overlap)+1)
-          #final_end = size-1 #final bin value for 5C (starts at 0)
-          final_start = (stride*copies)
-          final_end = size - 1
-     else:
-          #final_start = size - (stride+overlap)
-          final_start = stride*copies + 1
-          final_end = size #final bin value for HiC (starts at 1)
-
-     majreg = 1
-
+     groups, number_superregions = window_plan(chr, size, overlap, stride, logged, qnorm)
      seek = 0
-     rep = 1
-     for i in range(0,number_maj_regions):
-          for j in range(0,maj_region_size):
-               file=str(chr) + '.' + str(majreg) + "_" + tag + "_" + str(sample)
-               data = MatrixMake(counts_file,bed_file,start,stop,begin,last,rep,name,logged,stride,overlap,qnorm,seek,final_start)
-               data.save(file + str(rep).zfill(5) + "_heatmap.csv",file + str(rep).zfill(5) + "_pvalues.counts",file + str(rep).zfill(5) +".bed")
-               start = stop - overlap
-               stop = stop + stride
-               rep = rep+1
+     for group in groups:
+          for window in group["windows"]:
+               file = group["id"] + "_" + tag + "_" + str(sample)
+               data = MatrixMake(counts_file, bed_file, find_char_counts=seek, **window)
+               rep = window["number"]
+               data.save(file + str(rep).zfill(5) + "_heatmap.csv", file + str(rep).zfill(5) + "_pvalues.counts", file + str(rep).zfill(5) + ".bed")
                seek = data.current_char_counts
                print(seek)
-          majreg = majreg + 1
+     return chr, number_superregions
 
-     majreg = number_maj_regions + 1
-
-     for j in range(0,remainder):  #last super region is remainder plus left over after copy #
-          file=str(chr) + '.' + str(majreg) + "_" + tag + "_" + str(sample)
-          data = MatrixMake(counts_file,bed_file,start,stop,begin,last,rep,name,logged,stride,overlap,qnorm,seek,final_start)
-          data.save(file + str(rep).zfill(5) + "_heatmap.csv",file + str(rep).zfill(5) + "_pvalues.counts",file + str(rep).zfill(5) +".bed")
-          start = stop - overlap
-          stop = stop + stride
-          rep = rep+1
-          seek = data.current_char_counts
-          print(seek)
-
-     if extension > 0:  #remainder after dividing into copies
-          file=str(chr) + '.' + str(majreg) + "_" + tag + "_" + str(sample)
-          data = MatrixMake(counts_file,bed_file,final_start,final_end,begin,last,rep,name,logged,stride,overlap,qnorm,seek,final_start)
-          data.save(file + str(rep).zfill(5) + "_heatmap.csv",file + str(rep).zfill(5) + "_pvalues.counts",file + str(rep).zfill(5) +".bed")
-
-     #number of super regions equals copy number plus (remainder + leftover)
-     return (chr,number_maj_regions+1)  #return number of super regions per chromosome
 
 if __name__ == "__main__":
      process4()

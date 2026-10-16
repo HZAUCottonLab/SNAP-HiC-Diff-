@@ -1,3 +1,11 @@
+# 项目脚本说明
+# 项目作者: xianhuihuang
+# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 筛除混乱社区划分。
+# 项目维护者: xianhuihuang
+# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
+
 from read_settings import read_settings
 from outdir_helper import OUTDIR
 from create_tags import create_tags
@@ -9,7 +17,7 @@ from load_intervals import load_stripped_intervals
 from check_intersect import check_intersect
 from get_overlap import get_overlap
 
-def remove_chaos_communities(settings, tag_GPS, tag_HSVM):
+def remove_chaos_communities(settings, tag_GPS, tag_HSVM, community_files=None, chaos_inputs=None):
         print('in module')
         final_communities = []
         buff = 4 # number of bins buffer for removing communities due to chaos
@@ -21,7 +29,8 @@ def remove_chaos_communities(settings, tag_GPS, tag_HSVM):
                         samples.append(settings[sample_inst])
         samples = sorted(samples)
         for sample in samples:
-                files = glob.glob(OUTDIR + '/HSVM/variance_thresholded_communities/merged/Merged_' + 'Communities_*' + sample  + '_' + tag_HSVM + '.txt')
+                files = (list(community_files) if community_files is not None else
+                         glob.glob(OUTDIR + '/HSVM/variance_thresholded_communities/merged/Merged_' + 'Communities_*' + sample  + '_' + tag_HSVM + '.txt'))
                 print('HSVM files:')
                 print(files)
                 print('looking for: ', OUTDIR + '/HSVM/variance_thresholded_communities/merged/Merged_' + 'Communities_*' + sample  + '_' + tag_HSVM + '.txt')
@@ -39,8 +48,9 @@ def remove_chaos_communities(settings, tag_GPS, tag_HSVM):
                         chr = rest.split(sample)[0].rstrip('_')
                         community_list = load_intervals(file)
                         print('chr: ', chr)
-                        chaos_files = glob.glob(OUTDIR + '/GPS/chaos_regions/' + chr + '*' + sample +  tag_GPS + '.txt')
-                        if len(chaos_files) < 1:
+                        chaos_files = (list(chaos_inputs) if chaos_inputs is not None else
+                                       glob.glob(OUTDIR + '/GPS/chaos_regions/' + chr + '*' + sample + tag_GPS + '.txt'))
+                        if chaos_inputs is None and len(chaos_files) < 1:
                                 if settings['scale'] == 'genomewide':
                                         pre_threshold_file = OUTDIR + '/GPS/chaos_regions/' + chr + '*' + sample +  tag_GPS + '.txt'
                                         pre_threshold_file = pre_threshold_file.replace('_' + 'genomewide', '_' + str(chr))
