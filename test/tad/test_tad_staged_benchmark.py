@@ -677,10 +677,93 @@ def test_prepare_does_not_assume_a_genome_size(tmp_path, monkeypatch):
     import tad_staged_cluster as cluster
     monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
     monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
-    # No regions, no expected_bins: chromosome count and bin count are input facts.
-    manifest = bench.prepare_manifest_only(whole_genome_config(tmp_path))
-    assert "regions" not in manifest or manifest.get("regions") is None
-    assert "expected_bins" not in manifest
+    # Two chromosomes of an arbitrary size and naming: the shape comes from the
+    # mcool, not from any config key, and no region list is written.
+    source = tiny_mcool(tmp_path, order=("scaffold_1", "scaffold_2"))
+    manifest = bench.prepare_manifest_only(whole_genome_config(tmp_path, source_uri=source))
+    assert manifest["chrom_order"] == ["scaffold_1", "scaffold_2"]
+    assert manifest["input_identity"]["n_chroms"] == 2
+    assert "regions" not in manifest
+
+
+def test_prepare_rejects_batch_cpus_above_the_worker_budget(tmp_path, monkeypatch):
+    import benchmark_3dnetmod_staged as bench
+    import tad_staged_cluster as cluster
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    # 37 workers would over-subscribe the 36 the budget leaves for the R arm.
+    with pytest.raises(ValueError) as error:
+        bench.prepare_manifest_only(whole_genome_config(tmp_path, batch_cpus=37))
+    message = str(error.value)
+    assert "batch_cpus=37" in message and "36-CPU" in message
+    with pytest.raises(ValueError, match="batch_cpus=0"):
+        bench.prepare_manifest_only(whole_genome_config(tmp_path, batch_cpus=0))
+
+
+# ---------------------------------------------------------------------------
+# Task 4: the R arm runs the frozen original sources in STAGES order, on the
+# configured processor count, with no crop anywhere in the whole-genome path.
+# ---------------------------------------------------------------------------
+def reference_manifest(tmp_path):
+    return {"schema_version": 1, "whole_genome": True, "sample": "X", "signal": "raw",
+            "resolution": 4000, "chrom_order": ["scaffold_1"],
+            "code_dir": str(tmp_path / "cand"), "reference_code_dir": str(tmp_path / "ref"),
+            "settings_path": str(tmp_path / "s.txt"), "science_python": "/usr/bin/python3",
+            "batch_cpus": 36, "batch_size": 10**6,
+            "input_uri": "unused::/resolutions/4000",
+            "settings": {"bed_file": "X.bed", "counts_file_1": "X.raw.interactions"}}
+
+
+def test_reference_stage_commands_are_pure_and_ordered(tmp_path):
+    import benchmark_3dnetmod_staged as bench
+    settings = tmp_path / "settings.txt"
+    commands = bench.reference_stage_commands(reference_manifest(tmp_path), settings)
+    # No cooler, no output directory and no compute node were needed.
+    assert [Path(command[1]).name for command in commands] == list(bench.STAGES)
+    assert all(command[1].startswith(str(tmp_path / "ref")) for command in commands)
+    assert all(command[2] == str(settings) for command in commands)
+    assert [command[0] for command in commands] == ["/usr/bin/python3"] * 3
+
+
+def test_reference_runs_frozen_original_with_configured_processors(tmp_path, monkeypatch):
+    import benchmark_3dnetmod_staged as bench
+    calls = []
+    monkeypatch.setattr(bench, "require_compute_node", lambda: None)
+    monkeypatch.setattr(bench, "_run_command",
+                        lambda command, cwd, env, log, **kw: calls.append(command))
+    # The final-output helpers are imported inside run_reference, so patch the
+    # modules they come from; the module-level inventory call is patched here.
+    import run_3dnetmod
+    import tad_boundaries
+    monkeypatch.setattr(bench, "publish_scientific_inventory", lambda *_, **__: None)
+    monkeypatch.setattr(run_3dnetmod, "collect_final_calls", lambda *_, **__: None)
+    monkeypatch.setattr(tad_boundaries, "read_tads", lambda *_, **__: [])
+    monkeypatch.setattr(tad_boundaries, "boundaries_from_tads", lambda *_, **__: [])
+    monkeypatch.setattr(tad_boundaries, "merge_intervals", lambda *_, **__: [])
+    monkeypatch.setattr(tad_boundaries, "write_resolution_boundaries", lambda *_, **__: None)
+
+    class FakeCooler:
+        chromsizes = pd.Series({"scaffold_1": 16000})
+
+        def extent(self, chrom):
+            return (0, 16000)
+
+    monkeypatch.setattr(cooler, "Cooler", lambda *_, **__: FakeCooler())
+    monkeypatch.setattr("tad_from_mcool.write_bed_from_bins", lambda *_, **__: 0)
+    monkeypatch.setattr("tad_from_mcool.write_interactions", lambda *_, **__: None)
+    monkeypatch.setattr("tad_from_mcool.iter_pixels_as_triples", lambda *_, **__: [])
+
+    manifest = reference_manifest(tmp_path)
+    (tmp_path / "s.txt").write_text("processors\t36\n")
+    bench.run_reference(manifest, tmp_path / "out")
+
+    stages = [Path(call[1]).name for call in calls]
+    assert stages == ["3DNetMod_preprocess.py", "3DNetMod_GPS_MMCP.py", "3DNetMod_HSVM.py"]
+    assert all(call[1].startswith(str(tmp_path / "ref")) for call in calls)
+    # run_reference delegates to the helper, so the two cannot silently diverge.
+    assert calls == bench.reference_stage_commands(manifest, tmp_path / "out" / "settings.txt")
+    # The settings file is copied verbatim: the R arm sees the configured count.
+    assert (tmp_path / "out" / "settings.txt").read_text() == "processors\t36\n"
 
 
 def test_prepare_still_rejects_a_config_outside_the_cpu_budget(tmp_path, monkeypatch):

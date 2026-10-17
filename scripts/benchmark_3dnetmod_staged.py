@@ -443,6 +443,12 @@ def prepare_manifest_only(config, experiment=None):
     if (cfg["signal"] != "raw" or cfg["resolution"] != 4000
             or cfg["total_cpus"] != cluster.TOTAL_CPU_BUDGET or cfg["controller_cpus"] != cluster.CONTROLLER_CPUS):
         raise ValueError(f"experiment config total_cpus/controller_cpus must match the {cluster.TOTAL_CPU_BUDGET}-CPU budget")
+    worker_cpus = cluster.worker_budget("cluster")
+    if not 1 <= cfg["batch_cpus"] <= worker_cpus:
+        raise ValueError(
+            f"batch_cpus={cfg['batch_cpus']} must be within the {worker_cpus}-CPU worker budget "
+            f"(total_cpus={cluster.TOTAL_CPU_BUDGET} minus controller_cpus={cluster.CONTROLLER_CPUS}); "
+            "the settings file and the R arm both take their processor count from batch_cpus")
     if effective_d_config(tad["d"], 4000)["num_part"] != 20:
         raise ValueError("pilot must retain num_part=20")
     whole_genome = bool(cfg.get("whole_genome"))
@@ -491,14 +497,16 @@ def prepare(config, experiment):
         raise FileExistsError(f"experiment directory is not empty: {root}")
     manifest = prepare_manifest_only(config, experiment)
     cfg = yaml.safe_load(Path(manifest["config_path"]).read_text())
+    # Reject an unreadable source before any directory exists, so a failed
+    # attempt cannot trip the "experiment directory is not empty" guard next time.
+    if manifest.get("whole_genome") and "input_identity" not in manifest:
+        raise ValueError(f"whole-genome source is not readable: {cfg['source_uri']}")
     tad = yaml.safe_load((REPO / cfg["base_config"]).read_text())["tad"]
     root.mkdir(parents=True, exist_ok=True)
     snapshots = export_sources(root / "sources", current_root=REPO / cfg.get("current_snapshot", "."))
     if manifest.get("whole_genome"):
-        # The source is the input: identity comes from stat, never from hashing it.
-        if "input_identity" not in manifest:
-            raise ValueError(f"whole-genome source is not readable: {cfg['source_uri']}")
-        input_hashes = {"mcool": None, "identity": manifest["input_identity"]}
+        # The source is the input: identity is the manifest's stat record, never a content hash.
+        input_hashes = {"mcool": None}
         provenance = None
     else:
         started = time.monotonic()
@@ -1198,6 +1206,27 @@ def publish_scientific_inventory(run_root, manifest, *, stage_manifests=None, fi
     return run_root / "scientific.json"
 
 
+def reference_stage_commands(manifest, settings, output_dir=None, instrumentation=False):
+    """The R arm's stage commands, always built from the frozen original sources.
+
+    Pure: no cooler, no filesystem access and no compute node, so the command
+    contract is testable on a login node. Paths come from
+    ``manifest["reference_code_dir"]`` and never from ``manifest["code_dir"]``,
+    and the order is ``STAGES`` order.
+    """
+    code = Path(manifest["reference_code_dir"])
+    commands = []
+    for stage in STAGES:
+        if instrumentation:
+            command = [manifest["science_python"], str(Path(__file__)), "trace-driver",
+                       "--experiment", manifest["experiment_path"], "--driver", stage,
+                       "--output-dir", str(output_dir)]
+        else:
+            command = [manifest["science_python"], str(code / stage), str(settings)]
+        commands.append(command)
+    return commands
+
+
 def _run_command(command, cwd, env, log):
     with Path(log).open("xb") as handle:
         subprocess.run([str(arg) for arg in command], cwd=cwd, env=env,
@@ -1225,11 +1254,7 @@ def run_reference(manifest, output_dir, instrumentation=False):
     write_interactions(input_dir / manifest["settings"]["counts_file_1"],
         iter_pixels_as_triples(clr, manifest["signal"]), sample=manifest["sample"],
         signal=manifest["signal"], resolution=manifest["resolution"])
-    for stage in STAGES:
-        command = [manifest["science_python"], code / stage, settings]
-        if instrumentation:
-            command = [manifest["science_python"], Path(__file__), "trace-driver", "--experiment", 
-                       manifest["experiment_path"], "--driver", stage, "--output-dir", output_dir]
+    for stage, command in zip(STAGES, reference_stage_commands(manifest, settings, output_dir, instrumentation)):
         _run_command(command, output_dir, env, output_dir / f"{stage}.log")
     final = output_dir / "final"
     final.mkdir()

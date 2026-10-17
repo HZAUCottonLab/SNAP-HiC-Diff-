@@ -323,7 +323,7 @@ def manifest(config, mcool, sample, signal, resolution, run_root, output, settin
                  settings=settings, tags=tags, chrom_order=chroms,
                  regions=[[name, 0, lengths[name]] for name in chroms],
                  total_cpus=cluster.TOTAL_CPU_BUDGET, controller_cpus=cluster.CONTROLLER_CPUS,
-                 batch_cpus=4, batch_size=10**6,
+                 batch_cpus=cluster.worker_budget("cluster"), batch_size=10**6,
                  producer_inputs=producer_inputs(), source_hashes=source_records(code, production=True),
                  settings_inputs=[artifact(settings_output), artifact(config),
                                   artifact(code / settings.get("seed_file", "gen_louvain_100_seeds.txt"))])
