@@ -114,7 +114,8 @@ def scientific_fingerprint(value):
     def clean(item):
         if isinstance(item, dict):
             return {key: clean(val) for key, val in item.items()
-                    if key not in ("processors", "threads", "cpus", "total_cpus", "controller_cpus", "environment")}
+                    if key not in ("processors", "threads", "cpus", "batch_cpus", "total_cpus",
+                                   "controller_cpus", "environment")}
         if isinstance(item, list):
             return [clean(val) for val in item]
         return item

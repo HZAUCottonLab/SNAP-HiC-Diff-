@@ -14,10 +14,10 @@ from benchmark_3dnetmod_staged import (allocated_core_hours, crop_mcool,
 
 
 def tiny_mcool(tmp_path, order=("HC04_A06", "HC04_A07")):
-    bins = pd.DataFrame({"chrom": [order[0]] * 4 + [order[1]] * 4,
-                         "start": [0, 4000, 8000, 12000] * 2,
-                         "end": [4000, 8000, 12000, 16000] * 2,
-                         "weight": np.arange(1., 9.)})
+    bins = pd.DataFrame({"chrom": [chrom for chrom in order for _ in range(4)],
+                         "start": [0, 4000, 8000, 12000] * len(order),
+                         "end": [4000, 8000, 12000, 16000] * len(order),
+                         "weight": np.arange(1., 4. * len(order) + 1.)})
     # Selected bins 0,1,4,5; bin1 and bin5 have no stored contacts.
     pixels = pd.DataFrame({"bin1_id": [0, 0, 0, 3, 4, 4],
                            "bin2_id": [0, 3, 4, 7, 4, 7],
@@ -677,27 +677,42 @@ def test_prepare_does_not_assume_a_genome_size(tmp_path, monkeypatch):
     import tad_staged_cluster as cluster
     monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
     monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
-    # Two chromosomes of an arbitrary size and naming: the shape comes from the
-    # mcool, not from any config key, and no region list is written.
-    source = tiny_mcool(tmp_path, order=("scaffold_1", "scaffold_2"))
+    # Three chromosomes of an arbitrary size and naming: the shape comes from
+    # the mcool, not from any config key, and no region list is written. The
+    # count is 3 rather than the fixture's old 2, so a hardcoded value cannot pass.
+    source = tiny_mcool(tmp_path, order=("scaffold_1", "scaffold_2", "scaffold_3"))
     manifest = bench.prepare_manifest_only(whole_genome_config(tmp_path, source_uri=source))
-    assert manifest["chrom_order"] == ["scaffold_1", "scaffold_2"]
-    assert manifest["input_identity"]["n_chroms"] == 2
+    assert manifest["chrom_order"] == ["scaffold_1", "scaffold_2", "scaffold_3"]
+    assert manifest["input_identity"]["n_chroms"] == 3
     assert "regions" not in manifest
 
 
-def test_prepare_rejects_batch_cpus_above_the_worker_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize("branch", ["region", "whole_genome"])
+def test_prepare_rejects_batch_cpus_outside_the_worker_budget(tmp_path, monkeypatch, branch):
     import benchmark_3dnetmod_staged as bench
     import tad_staged_cluster as cluster
+    import yaml
     monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
     monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    base = {"base_config": "config/config-yjwang25.yaml",
+            "sample": "X", "signal": "raw", "resolution": 4000,
+            "total_cpus": 37, "controller_cpus": 1, "batch_size": 10**6}
+    if branch == "region":
+        base["regions"] = [["scaffold_1", 0, 16000]]
+    else:
+        base.update(whole_genome=True, source_uri="PLACEHOLDER::/resolutions/4000")
     # 37 workers would over-subscribe the 36 the budget leaves for the R arm.
-    with pytest.raises(ValueError) as error:
-        bench.prepare_manifest_only(whole_genome_config(tmp_path, batch_cpus=37))
-    message = str(error.value)
-    assert "batch_cpus=37" in message and "36-CPU" in message
-    with pytest.raises(ValueError, match="batch_cpus=0"):
-        bench.prepare_manifest_only(whole_genome_config(tmp_path, batch_cpus=0))
+    for value, expected in ((37, "batch_cpus=37"), (0, "batch_cpus=0")):
+        cfg = tmp_path / f"{branch}-{value}.yaml"
+        cfg.write_text(yaml.safe_dump(dict(base, batch_cpus=value)))
+        with pytest.raises(ValueError) as error:
+            bench.prepare_manifest_only(cfg)
+        assert expected in str(error.value)
+    # A quoted YAML string must keep the useful message, not raise TypeError.
+    cfg = tmp_path / f"{branch}-quoted.yaml"
+    cfg.write_text(yaml.safe_dump(dict(base, batch_cpus="36")))
+    with pytest.raises(ValueError, match="batch_cpus='36' must be an integer"):
+        bench.prepare_manifest_only(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -727,10 +742,22 @@ def test_reference_stage_commands_are_pure_and_ordered(tmp_path):
 
 def test_reference_runs_frozen_original_with_configured_processors(tmp_path, monkeypatch):
     import benchmark_3dnetmod_staged as bench
-    calls = []
+    executed = []
     monkeypatch.setattr(bench, "require_compute_node", lambda: None)
     monkeypatch.setattr(bench, "_run_command",
-                        lambda command, cwd, env, log, **kw: calls.append(command))
+                        lambda command, cwd, env, log, **kw: executed.append((command, log)))
+
+    # A spy, not an equality re-check: re-deriving the expectation from the same
+    # helper would pass even if run_reference kept its own inline copy of the
+    # commands. Only a call through the helper proves delegation.
+    delegations = []
+    real_commands = bench.reference_stage_commands
+
+    def spy_then_delegate(*args, **kwargs):
+        delegations.append(args)
+        return real_commands(*args, **kwargs)
+
+    monkeypatch.setattr(bench, "reference_stage_commands", spy_then_delegate)
     # The final-output helpers are imported inside run_reference, so patch the
     # modules they come from; the module-level inventory call is patched here.
     import run_3dnetmod
@@ -753,17 +780,34 @@ def test_reference_runs_frozen_original_with_configured_processors(tmp_path, mon
     monkeypatch.setattr("tad_from_mcool.write_interactions", lambda *_, **__: None)
     monkeypatch.setattr("tad_from_mcool.iter_pixels_as_triples", lambda *_, **__: [])
 
+    names = ["3DNetMod_preprocess.py.log", "3DNetMod_GPS_MMCP.py.log", "3DNetMod_HSVM.py.log"]
     manifest = reference_manifest(tmp_path)
+    out = tmp_path / "out"
     (tmp_path / "s.txt").write_text("processors\t36\n")
-    bench.run_reference(manifest, tmp_path / "out")
+    bench.run_reference(manifest, out)
 
-    stages = [Path(call[1]).name for call in calls]
+    # Exactly one delegation, with the arguments run_reference actually has.
+    assert delegations == [(manifest, out / "settings.txt", out, False)]
+    commands = [command for command, _ in executed]
+    stages = [Path(command[1]).name for command in commands]
     assert stages == ["3DNetMod_preprocess.py", "3DNetMod_GPS_MMCP.py", "3DNetMod_HSVM.py"]
-    assert all(call[1].startswith(str(tmp_path / "ref")) for call in calls)
-    # run_reference delegates to the helper, so the two cannot silently diverge.
-    assert calls == bench.reference_stage_commands(manifest, tmp_path / "out" / "settings.txt")
+    assert all(command[1].startswith(str(tmp_path / "ref")) for command in commands)
+    assert [Path(log).name for _, log in executed] == names
     # The settings file is copied verbatim: the R arm sees the configured count.
-    assert (tmp_path / "out" / "settings.txt").read_text() == "processors\t36\n"
+    assert (out / "settings.txt").read_text() == "processors\t36\n"
+
+    # Instrumentation is where the log name stops coinciding with the command
+    # path: every driver is this runner file, so a log derived from command[1]
+    # would collapse three logs into one name. Stage-derived names keep them
+    # distinct, in STAGES order.
+    executed.clear()
+    delegations.clear()
+    traced = tmp_path / "traced"
+    bench.run_reference(dict(manifest, experiment_path=str(tmp_path / "exp")), traced, instrumentation=True)
+    assert delegations == [(dict(manifest, experiment_path=str(tmp_path / "exp")),
+                            traced / "settings.txt", traced, True)]
+    assert [Path(log).name for _, log in executed] == names
+    assert [Path(command[1]).name for command, _ in executed] == [Path(bench.__file__).name] * 3
 
 
 def test_prepare_still_rejects_a_config_outside_the_cpu_budget(tmp_path, monkeypatch):

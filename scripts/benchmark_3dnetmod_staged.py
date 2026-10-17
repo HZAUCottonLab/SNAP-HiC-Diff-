@@ -444,6 +444,9 @@ def prepare_manifest_only(config, experiment=None):
             or cfg["total_cpus"] != cluster.TOTAL_CPU_BUDGET or cfg["controller_cpus"] != cluster.CONTROLLER_CPUS):
         raise ValueError(f"experiment config total_cpus/controller_cpus must match the {cluster.TOTAL_CPU_BUDGET}-CPU budget")
     worker_cpus = cluster.worker_budget("cluster")
+    if isinstance(cfg["batch_cpus"], bool) or not isinstance(cfg["batch_cpus"], int):
+        raise ValueError(f"batch_cpus={cfg['batch_cpus']!r} must be an integer within the "
+                         f"{worker_cpus}-CPU worker budget, not {type(cfg['batch_cpus']).__name__}")
     if not 1 <= cfg["batch_cpus"] <= worker_cpus:
         raise ValueError(
             f"batch_cpus={cfg['batch_cpus']} must be within the {worker_cpus}-CPU worker budget "
@@ -1224,6 +1227,8 @@ def reference_stage_commands(manifest, settings, output_dir=None, instrumentatio
         else:
             command = [manifest["science_python"], str(code / stage), str(settings)]
         commands.append(command)
+    if len(commands) != len(STAGES):
+        raise ValueError(f"stage commands ({len(commands)}) must match STAGES ({len(STAGES)})")
     return commands
 
 
@@ -1254,7 +1259,9 @@ def run_reference(manifest, output_dir, instrumentation=False):
     write_interactions(input_dir / manifest["settings"]["counts_file_1"],
         iter_pixels_as_triples(clr, manifest["signal"]), sample=manifest["sample"],
         signal=manifest["signal"], resolution=manifest["resolution"])
-    for stage, command in zip(STAGES, reference_stage_commands(manifest, settings, output_dir, instrumentation)):
+    # strict=True: a helper that ever returns a different count must fail loudly,
+    # not silently run a truncated prefix of the stages.
+    for stage, command in zip(STAGES, reference_stage_commands(manifest, settings, output_dir, instrumentation), strict=True):
         _run_command(command, output_dir, env, output_dir / f"{stage}.log")
     final = output_dir / "final"
     final.mkdir()
