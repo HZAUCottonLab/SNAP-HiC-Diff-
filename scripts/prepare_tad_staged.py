@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import uuid
 
+import tad_staged_cluster as cluster
 from run_3dnetmod_staged import artifact, require_compute_node, sha256, write_json
 
 SCRIPT = Path(__file__).resolve()
@@ -321,7 +322,8 @@ def manifest(config, mcool, sample, signal, resolution, run_root, output, settin
                  run_root=str(root), code_dir=str(code), settings_path=str(settings_output),
                  settings=settings, tags=tags, chrom_order=chroms,
                  regions=[[name, 0, lengths[name]] for name in chroms],
-                 total_cpus=20, controller_cpus=1, batch_cpus=4, batch_size=4,
+                 total_cpus=cluster.TOTAL_CPU_BUDGET, controller_cpus=cluster.CONTROLLER_CPUS,
+                 batch_cpus=4, batch_size=10**6,
                  producer_inputs=producer_inputs(), source_hashes=source_records(code, production=True),
                  settings_inputs=[artifact(settings_output), artifact(config),
                                   artifact(code / settings.get("seed_file", "gen_louvain_100_seeds.txt"))])

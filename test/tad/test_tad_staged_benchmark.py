@@ -640,3 +640,53 @@ def test_login_cluster_stops_before_next_arm_when_science_proof_is_missing(tmp_p
     assert [cpus for command, cpus in submitted] == [1, 20, 1]
     assert (experiment.parent / "cluster/R1/resources.json").is_file()
     assert not (experiment.parent / "cluster/N1").exists()
+
+
+# ---------------------------------------------------------------------------
+# Task 3: the manifest is built from configuration alone, so a whole-genome
+# input needs no crop and no genome shape is assumed anywhere in code.
+# ---------------------------------------------------------------------------
+def whole_genome_config(tmp_path, **overrides):
+    import yaml
+    value = {"base_config": "config/config-yjwang25.yaml",
+             "sample": "X", "signal": "raw", "resolution": 4000, "whole_genome": True,
+             "source_uri": "PLACEHOLDER::/resolutions/4000",
+             "total_cpus": 37, "controller_cpus": 1, "batch_cpus": 36, "batch_size": 10**6}
+    value.update(overrides)
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(yaml.safe_dump(value))
+    return cfg
+
+
+def test_prepare_accepts_whole_genome_without_crop(tmp_path, monkeypatch):
+    import benchmark_3dnetmod_staged as bench
+    import tad_staged_cluster as cluster
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    manifest = bench.prepare_manifest_only(whole_genome_config(tmp_path))
+    # The source URI is consumed verbatim: nothing was cropped or written.
+    assert manifest["input_uri"] == "PLACEHOLDER::/resolutions/4000"
+    assert "input_provenance" not in manifest or manifest["input_provenance"] is None
+    assert manifest["whole_genome"] is True
+    assert manifest["batch_cpus"] == 36 and manifest["batch_size"] == 10**6
+    assert not (tmp_path / "inputs").exists()
+
+
+def test_prepare_does_not_assume_a_genome_size(tmp_path, monkeypatch):
+    import benchmark_3dnetmod_staged as bench
+    import tad_staged_cluster as cluster
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    # No regions, no expected_bins: chromosome count and bin count are input facts.
+    manifest = bench.prepare_manifest_only(whole_genome_config(tmp_path))
+    assert "regions" not in manifest or manifest.get("regions") is None
+    assert "expected_bins" not in manifest
+
+
+def test_prepare_still_rejects_a_config_outside_the_cpu_budget(tmp_path, monkeypatch):
+    import benchmark_3dnetmod_staged as bench
+    import tad_staged_cluster as cluster
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 20)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    with pytest.raises(ValueError, match="must match the 20-CPU budget"):
+        bench.prepare_manifest_only(whole_genome_config(tmp_path))

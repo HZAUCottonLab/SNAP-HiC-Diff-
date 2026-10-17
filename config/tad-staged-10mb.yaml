@@ -11,7 +11,8 @@ regions:
 total_cpus: 20
 controller_cpus: 1
 batch_cpus: 4
-batch_size: 4
+# One chromosome must form one batch; each pilot chromosome has 16 superregions.
+batch_size: 16
 output_root: results/3dnetmod-snakemake-10mb
 log_root: logs/3dnetmod-snakemake-10mb
 tmp_root: tmp/3dnetmod-snakemake-10mb

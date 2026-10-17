@@ -398,17 +398,46 @@ def original_window_plan(code_dir, chrom, n_bins, settings):
         groups.setdefault(identifier, {"id": identifier, "chrom": chrom, "windows": []})
     return sorted(groups.values(), key=lambda row: int(row["id"].rsplit(".", 1)[1]))
 
-def prepare(config, experiment):
-    require_compute_node()
+
+def source_mcool_path(uri):
+    """The on-disk file behind a cooler URI; never the resolution group itself."""
+    return Path(str(uri).split("::", 1)[0])
+
+
+def mcool_identity(uri):
+    """Cheap source identity: stat plus the chromosome table, never a content read.
+
+    The input mcool is tens of gigabytes. Only its file metadata and the small
+    ``chroms``/``length`` arrays are touched, so this stays usable on the login
+    node and cannot be mistaken for a content hash.
+    """
+    import cooler
+    path = source_mcool_path(uri).resolve()
+    stat = path.stat()
+    lengths = {str(name): int(length) for name, length in cooler.Cooler(str(uri)).chromsizes.items()}
+    normalized = "".join(f"{name}\t{length}\n" for name, length in lengths.items())
+    identity = {"path": str(path), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                "n_chroms": len(lengths),
+                "chrom_sizes_sha256": hashlib.sha256(normalized.encode()).hexdigest()}
+    return identity, list(lengths)
+
+
+def crop_path(root, cfg):
+    """Cropped-input location for a region-limited experiment; sample derived."""
+    return Path(root) / "inputs" / f"{cfg['sample']}.{cfg['resolution']}.crop.mcool"
+
+
+def prepare_manifest_only(config, experiment=None):
+    """Build the experiment manifest from configuration alone.
+
+    No file is written, no mcool is cropped, no source is exported and no
+    compute node is required. Side effects belong to ``prepare``; this function
+    exists so the manifest contract for any genome can be tested on a login node.
+    """
     import yaml
-    from tad_from_mcool import render_settings, effective_d_config
+    from tad_from_mcool import effective_d_config
     config = Path(config).resolve()
     cfg = yaml.safe_load(config.read_text())
-    experiment = safe_output(experiment)
-    root = experiment.parent
-    if experiment.exists() or root.exists() and any(root.iterdir()):
-        raise FileExistsError(f"experiment directory is not empty: {root}")
-    root.mkdir(parents=True, exist_ok=True)
     base_cfg = yaml.safe_load((REPO / cfg["base_config"]).read_text())
     tad = base_cfg["tad"]
     if (cfg["signal"] != "raw" or cfg["resolution"] != 4000
@@ -416,39 +445,91 @@ def prepare(config, experiment):
         raise ValueError(f"experiment config total_cpus/controller_cpus must match the {cluster.TOTAL_CPU_BUDGET}-CPU budget")
     if effective_d_config(tad["d"], 4000)["num_part"] != 20:
         raise ValueError("pilot must retain num_part=20")
+    whole_genome = bool(cfg.get("whole_genome"))
+    manifest = {"schema_version": 1, "sample": cfg["sample"], "signal": cfg["signal"],
+        "resolution": cfg["resolution"], "reference_commit": REFERENCE_COMMIT,
+        "total_cpus": cluster.TOTAL_CPU_BUDGET, "controller_cpus": cluster.CONTROLLER_CPUS,
+        "numeric_atol": ATOL, "numeric_rtol": RTOL, "d_config": tad["d"],
+        "batch_cpus": cfg["batch_cpus"], "batch_size": cfg["batch_size"],
+        "config_path": str(config), "config_sha256": sha256(config),
+        "science_python": cfg.get("science_python", cfg.get("python", sys.executable)),
+        "workflow_python": cfg.get("workflow_python", sys.executable)}
+    if whole_genome:
+        # Consume the source mcool as-is. Downstream derives chromosome order,
+        # lengths and superregions from it, so no region list is written here.
+        manifest["whole_genome"] = True
+        manifest["input_uri"] = cfg["source_uri"]
+        if source_mcool_path(cfg["source_uri"]).is_file():
+            identity, chrom_order = mcool_identity(cfg["source_uri"])
+            manifest["input_identity"] = identity
+            manifest["chrom_order"] = chrom_order
+    else:
+        manifest["regions"] = cfg["regions"]
+        manifest["chrom_order"] = [region[0] for region in cfg["regions"]]
+        if experiment is not None:
+            manifest["input_uri"] = f"{crop_path(Path(experiment).parent, cfg)}::/resolutions/{cfg['resolution']}"
+    if experiment is not None:
+        manifest["experiment_path"] = str(experiment)
+        manifest["run_root"] = str(Path(experiment).parent / "N/stages")
+        manifest["settings_path"] = str(Path(experiment).parent / f"settings_{cfg['sample']}.{cfg['signal']}.txt")
+        manifest["code_dir"] = str(Path(experiment).parent / "sources/current")
+        manifest["development_base_dir"] = str(Path(experiment).parent / "sources/current")
+    for key in ("candidate_command", "cluster_command", "reference_cluster_command", "scheduling_only_args"):
+        if key in cfg:
+            manifest[key] = cfg[key]
+    return manifest
+
+
+def prepare(config, experiment):
+    """Materialize the manifest and its frozen inputs; the only side-effect path."""
+    require_compute_node()
+    import yaml
+    from tad_from_mcool import render_settings
+    experiment = safe_output(experiment)
+    root = experiment.parent
+    if experiment.exists() or root.exists() and any(root.iterdir()):
+        raise FileExistsError(f"experiment directory is not empty: {root}")
+    manifest = prepare_manifest_only(config, experiment)
+    cfg = yaml.safe_load(Path(manifest["config_path"]).read_text())
+    tad = yaml.safe_load((REPO / cfg["base_config"]).read_text())["tad"]
+    root.mkdir(parents=True, exist_ok=True)
     snapshots = export_sources(root / "sources", current_root=REPO / cfg.get("current_snapshot", "."))
-    started = time.monotonic()
-    cropped = crop_mcool(cfg["source_uri"], root / "inputs/H1394.A06-A07.10mb.mcool", cfg["regions"], cfg["resolution"])
-    cropped["preparation_wall_seconds"] = time.monotonic() - started
-    if cropped["n_bins"] != 5000:
-        raise ValueError("the 10 Mb pilot must contain exactly 5000 bins")
-    settings_path = root / "settings_H1394.raw.txt"
+    if manifest.get("whole_genome"):
+        # The source is the input: identity comes from stat, never from hashing it.
+        if "input_identity" not in manifest:
+            raise ValueError(f"whole-genome source is not readable: {cfg['source_uri']}")
+        input_hashes = {"mcool": None, "identity": manifest["input_identity"]}
+        provenance = None
+    else:
+        started = time.monotonic()
+        cropped = crop_mcool(cfg["source_uri"], crop_path(root, cfg), cfg["regions"], cfg["resolution"])
+        cropped["preparation_wall_seconds"] = time.monotonic() - started
+        if "expected_bins" in cfg and cropped["n_bins"] != int(cfg["expected_bins"]):
+            raise ValueError(f"cropped input must contain exactly {cfg['expected_bins']} bins")
+        manifest["input_uri"] = cropped["input_uri"]
+        manifest["chrom_order"] = [region[0] for region in cropped["regions"]]
+        input_hashes = {"mcool": cropped["sha256"]}
+        provenance = cropped
+    settings_path = root / f"settings_{cfg['sample']}.{cfg['signal']}.txt"
     render_settings(settings_path, sample=cfg["sample"], resolution=cfg["resolution"], d_config=tad["d"],
         bad_region_bed="None", badregionfilter=tad["badregionfilter"], excluded_chromosomes=tad["excluded_chromosomes"],
-        processors=20, bed_file="H1394.bed", counts_file="H1394.raw.interactions")
+        processors=manifest["batch_cpus"], bed_file=f"{cfg['sample']}.bed",
+        counts_file=f"{cfg['sample']}.{cfg['signal']}.interactions")
     settings = dict(line.split("\t", 1) for line in settings_path.read_text().splitlines())
     # This tiny source module has no science imports. Execute from frozen R.
     namespace = {"__name__": "frozen_create_tags"}
     exec(compile((Path(snapshots["reference"]["path"]) / "create_tags.py").read_text(), "create_tags.py", "exec"), namespace)
     tags = list(namespace["create_tags"](str(settings_path)))[:4]
-    manifest = {"schema_version": 1, "experiment_path": str(experiment), "sample": cfg["sample"], "signal": cfg["signal"],
-        "resolution": cfg["resolution"], "regions": cfg["regions"], "reference_commit": REFERENCE_COMMIT,
-        "total_cpus": cluster.TOTAL_CPU_BUDGET, "controller_cpus": cluster.CONTROLLER_CPUS, "numeric_atol": ATOL, "numeric_rtol": RTOL,
-        "input_uri": cropped["input_uri"], "input_hashes": {"mcool": cropped["sha256"]},
-        "input_provenance": cropped, "settings": settings, "settings_path": str(settings_path),
-        "settings_sha256": sha256(settings_path),
-        "tags": tags, "chrom_order": [region[0] for region in cropped["regions"]],
-        "code_dir": str(root / "sources/current"), "reference_code_dir": snapshots["reference"]["path"],
+    manifest.update({"settings": settings, "settings_path": str(settings_path),
+        "settings_sha256": sha256(settings_path), "tags": tags,
+        "input_hashes": input_hashes, "input_provenance": provenance,
+        "reference_code_dir": snapshots["reference"]["path"],
         "development_base_dir": snapshots["current"]["path"], "source_hashes": snapshots,
-        "environment": environment_info(), "d_config": tad["d"], "run_root": str(root / "N/stages"),
-        "science_python": cfg.get("science_python", cfg.get("python", sys.executable)),
-        "workflow_python": cfg.get("workflow_python", sys.executable),
+        "environment": environment_info(),
         "seed_file_hash": snapshots["reference"]["sha256"]["gen_louvain_100_seeds.txt"],
         "wrapper_hashes": {name: sha256(REPO / "scripts" / name) for name in
             ("benchmark_3dnetmod_staged.py", "tad_from_mcool.py", "run_3dnetmod.py", "tad_boundaries.py")},
-        "created_utc": datetime.now(timezone.utc).isoformat(),
-        "batch_cpus": cfg["batch_cpus"], "batch_size": cfg["batch_size"],
-        "config_path": str(config), "config_sha256": sha256(config)}
+        "created_utc": datetime.now(timezone.utc).isoformat()})
     # Candidate uses the optimized implementation including the new stage entries.
     # Preserve the pre-change snapshot separately; freeze the actual N for execution.
     candidate = root / "sources/candidate"
@@ -475,9 +556,6 @@ def prepare(config, experiment):
             int(crop.extent(chrom)[1] - crop.extent(chrom)[0]), settings)]
     if not any(item["windows"] for item in manifest["superregions"]):
         raise ValueError("original plan contains no scientific windows")
-    for key in ("candidate_command", "cluster_command", "reference_cluster_command", "scheduling_only_args"):
-        if key in cfg:
-            manifest[key] = cfg[key]
     manifest["runtimes"] = {"science": runtime_info(manifest["science_python"], science=True),
                              "workflow": runtime_info(manifest["workflow_python"])}
     write_json(experiment, manifest)
@@ -1111,7 +1189,7 @@ def publish_scientific_inventory(run_root, manifest, *, stage_manifests=None, fi
             raise ValueError(f"missing final scientific output: {path}")
         records.append({"task": name, "kind": "exact", "path": str(path), "format": "bytes", "sha256": sha256(path)})
     records.append({"task": "coverage", "kind": "exact", "value": {
-        "chrom_order": manifest["chrom_order"], "regions": manifest["regions"],
+        "chrom_order": manifest["chrom_order"], "regions": manifest.get("regions"),
         "resolution": manifest["resolution"], "signal": manifest["signal"]}})
     coverage = scientific_coverage(records, manifest) if manifest.get("validation_trace", False) else None
     write_json(run_root / "scientific.json", {"schema_version": 2, "records": records,
@@ -1262,7 +1340,14 @@ def verify_frozen_sources(manifest):
             raise ValueError(f"candidate execution source changed after prepare: {name}")
     if sha256(manifest["settings_path"]) != manifest["settings_sha256"]:
         raise ValueError("frozen scientific settings changed")
-    if sha256(Path(manifest["input_uri"].split("::", 1)[0])) != manifest["input_hashes"]["mcool"]:
+    digest = manifest["input_hashes"]["mcool"]
+    if digest is None:
+        # Whole-genome input is identified by stat, not a full content hash.
+        identity = manifest["input_identity"]
+        stat = Path(identity["path"]).stat()
+        if [stat.st_size, stat.st_mtime_ns] != [identity["size"], identity["mtime_ns"]]:
+            raise ValueError("frozen common input changed")
+    elif sha256(Path(manifest["input_uri"].split("::", 1)[0])) != digest:
         raise ValueError("frozen common input changed")
     if sha256(manifest["config_path"]) != manifest["config_sha256"]:
         raise ValueError("reviewed experiment configuration changed")
