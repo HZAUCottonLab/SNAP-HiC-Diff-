@@ -127,8 +127,8 @@ def audit(launch, runner=cluster.run_text):
         rows[job_id] = job
     live = {key: row for key, row in rows.items() if row["state"] in cluster.LIVE}
     total = sum(ids[key] for key in live)
-    if total > 20:
-        raise ValueError("actual live controller + worker allocations exceed 20")
+    if total > cluster.TOTAL_CPU_BUDGET:
+        raise ValueError(f"actual live controller + worker allocations exceed {cluster.TOTAL_CPU_BUDGET}")
     return dict(jobs=rows, live=live, reserved_cpus=total, unresolved=unknown, orphans=orphans)
 
 
@@ -283,7 +283,7 @@ def worker(args, snapshot, properties, source_hash, logs, env):
         if intent.exists():
             raise RuntimeError("unknown prior worker outcome; no retry")
         state = audit(launch)
-        if state["unresolved"] or state["reserved_cpus"] + args.cpus > 20:
+        if state["unresolved"] or state["reserved_cpus"] + args.cpus > cluster.TOTAL_CPU_BUDGET:
             raise RuntimeError("unknown intent or live allocations prohibit worker submission")
         controller = cluster.read_json(Path(launch["directory"]) / "controller/job.json")
         if controller["job_id"] not in state["live"]:

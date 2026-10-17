@@ -675,15 +675,23 @@ def supervise_child(handle, command, *, cwd, context, interval_seconds=.5, inclu
     return 128 - rc if rc < 0 else rc
 
 
+def reference_cpus():
+    """R runs alone, so its reviewed allocation is the whole global budget."""
+    from tad_staged_cluster import reference_cpus as budget
+    return budget()
+
+
 def validate_descriptor(descriptor, command):
     if descriptor.get("schema_version") != 2 or descriptor.get("arm") not in {"R", "N"} or descriptor.get("repeat") not in {1, 2, 3}:
         raise ValueError("invalid cluster descriptor identity")
     cpus = descriptor["requested_cpus"]
+    # Lazy import: this module is imported by launchers that must not read the
+    # budget environment until a descriptor is actually validated.
     from tad_staged_cluster import TOTAL_CPU_BUDGET, worker_budget
-    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= max(TOTAL_CPU_BUDGET, 20):
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= TOTAL_CPU_BUDGET:
         raise ValueError("invalid reviewed CPU allocation")
     if descriptor["role"] not in {"reference", "controller", "stage-controller"} or (
-        descriptor["role"] == "reference" and (descriptor["arm"] != "R" or cpus != 20)) or (
+        descriptor["role"] == "reference" and (descriptor["arm"] != "R" or cpus != reference_cpus())) or (
         descriptor["role"] == "controller" and (descriptor["arm"] != "N" or cpus != 1)) or (
         descriptor["role"] == "stage-controller" and (descriptor["arm"] != "N" or cpus > worker_budget("cluster"))):
         raise ValueError("reviewed role/allocation conflict")

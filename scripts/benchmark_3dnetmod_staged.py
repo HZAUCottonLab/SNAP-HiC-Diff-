@@ -1279,7 +1279,7 @@ def command_template(manifest, override=None):
 
 def candidate_command(template, *, manifest, output, mode):
     settings = read_json(manifest)
-    return [str(item).format(manifest=manifest, output=output, threads=20,
+    return [str(item).format(manifest=manifest, output=output, threads=cluster.worker_budget("cluster"),
             mode=mode, science_python=settings["science_python"],
             workflow_python=settings["workflow_python"], project=REPO)
             for item in command_template(settings, template)]
@@ -1290,7 +1290,7 @@ def reference_command_template(manifest):
                  "--experiment", "{manifest}", "--output-dir", "{output}"]
     template = manifest.get("reference_cluster_command") or canonical
     values = dict(science_python=manifest["science_python"], workflow_python=manifest["workflow_python"],
-                  project=REPO, manifest="MANIFEST", output="OUTPUT", mode="cluster", threads=20)
+                  project=REPO, manifest="MANIFEST", output="OUTPUT", mode="cluster", threads=cluster.worker_budget("cluster"))
     if [str(arg).format(**values) for arg in template] != [arg.format(**values) for arg in canonical]:
         raise ValueError("reference cluster launcher must use the verified canonical original science interpreter/wrapper")
     return list(template)
@@ -1319,7 +1319,7 @@ def execution_identity(manifest, template):
                        str(Path(__file__).resolve()): sha256(Path(__file__).resolve())}
     launcher_files = {}
     expanded = [str(arg).format(science_python=manifest["science_python"], workflow_python=manifest["workflow_python"],
-                project=REPO, manifest="MANIFEST", output="OUTPUT", mode="MODE", threads=20) for arg in template]
+                project=REPO, manifest="MANIFEST", output="OUTPUT", mode="MODE", threads=cluster.worker_budget("cluster")) for arg in template]
     first = Path(expanded[0]).expanduser()
     if not first.is_file():
         found = shutil.which(expanded[0])

@@ -45,6 +45,11 @@ def accepts_worker_cpus(cpus):
     return 1 <= int(cpus) <= worker_budget("cluster")
 
 
+def reference_cpus():
+    """R runs alone, so it may take the whole budget rather than one core less."""
+    return TOTAL_CPU_BUDGET
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -91,10 +96,15 @@ def shell_script(command, env):
     lines = ["#!/usr/bin/env bash", "set -euo pipefail", "cd -- " + shlex.quote(str(REPO))]
     keys = ("PATH", "LD_LIBRARY_PATH", "TAD_RUNTIME_LD_LIBRARY_PATH", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "OMP_NUM_THREADS",
             "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
-            "TMPDIR", "XDG_CACHE_HOME", "MPLCONFIGDIR", "TAD_CLUSTER_LOG_DIR", "TAD_BENCHMARK_TIMING", "TAD_RESUME_NONCE", "TAD_LAUNCH_NONCE", "TAD_PRODUCTION_LAUNCH")
+            "TMPDIR", "XDG_CACHE_HOME", "MPLCONFIGDIR", "TAD_CLUSTER_LOG_DIR", "TAD_BENCHMARK_TIMING", "TAD_RESUME_NONCE", "TAD_LAUNCH_NONCE", "TAD_PRODUCTION_LAUNCH",
+            "TAD_TOTAL_CPU_BUDGET", "TAD_CONTROLLER_CPUS")
     for key in keys:
         if key in env:
-            lines.append("export " + key + "=" + shlex.quote(env[key]))
+            lines.append("export " + key + "=" + shlex.quote(str(env[key])))
+    # The child re-imports this module; without these it silently falls back to
+    # the pilot default and rejects every worker sized for the current budget.
+    lines.append(f"export TAD_TOTAL_CPU_BUDGET={shlex.quote(str(TOTAL_CPU_BUDGET))}")
+    lines.append(f"export TAD_CONTROLLER_CPUS={shlex.quote(str(CONTROLLER_CPUS))}")
     lines.append("exec " + shlex.join(list(map(str, command))))
     return "\n".join(lines) + "\n"
 
@@ -196,7 +206,8 @@ def resource_record(job, *, parent_job_id=None, role="worker", expected_cpus=Non
         "raw_coreHours_uninterpreted": usage.get("coreHours")}
 
 
-def concurrency_timeline(jobs, cap=20):
+def concurrency_timeline(jobs, cap=None):
+    cap = TOTAL_CPU_BUDGET if cap is None else cap
     events = []
     for job in jobs:
         if job["end"] == job["start"]:
@@ -250,8 +261,8 @@ def acquire_submit_lock(lock, *, timeout=30, monotonic=time.monotonic, sleep=tim
 def submit_job(command, cpus, control, logs, *, runner=run_text, env=None, lock_timeout=30):
     """Submit/reuse one durable job identity. Lost replies cannot cause resubmit."""
     control, logs = owned_output(control), owned_output(logs)
-    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= 20:
-        raise ValueError("CPU request must be an integer in 1..20")
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= TOTAL_CPU_BUDGET:
+        raise ValueError(f"CPU request must be an integer in 1..{TOTAL_CPU_BUDGET}")
     control.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
     env = env or runtime_env(control / "runtime")
@@ -665,7 +676,7 @@ def require_pair_status(comparison_path, experiment_hash, identity, repeat):
 
 
 def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep=time.sleep):
-    jobs = [resource_record(root_job, role="reference" if arm == "R" else "controller", expected_cpus=20 if arm == "R" else 1)]
+    jobs = [resource_record(root_job, role="reference" if arm == "R" else "controller", expected_cpus=reference_cpus() if arm == "R" else 1)]
     observations = [read_json(Path(logs) / ("root-index-" + str(root_job["jobId"]) + ".json"))]
     if arm == "N":
         submissions = Path(logs) / "submissions.tsv"
@@ -731,7 +742,7 @@ def cluster_arm_command(manifest, clone_path, output, arm):
         "R": ["{science_python}", "{project}/scripts/benchmark_3dnetmod_staged.py", "reference", "--experiment", "{manifest}", "--output-dir", "{output}"],
         "N": [str(REPO / "scripts/run_tad_staged_benchmark.sh"), "{mode}", "{manifest}", "{output}"]}
     values = dict(science_python=manifest["science_python"], workflow_python=manifest["workflow_python"],
-                  project=REPO, mode="cluster", manifest=clone_path, output=output, threads=20)
+                  project=REPO, mode="cluster", manifest=clone_path, output=output, threads=worker_budget("cluster"))
     expected = [arg.format(**values) for arg in defaults[arm]]
     template = manifest.get("reference_cluster_command" if arm == "R" else "candidate_command", defaults[arm])
     actual = [arg.format(**values) for arg in template]
@@ -762,7 +773,7 @@ def observe_prior_jobs(control_root, *, interval=15, timeout=86400):
         if name.startswith("preflight-"):
             role, cpus = "preflight", 1
         elif re.fullmatch(r"R[123]", name):
-            role, cpus = "reference", 20
+            role, cpus = "reference", reference_cpus()
         elif re.fullmatch(r"N[123]", name):
             role, cpus = "controller", 1
         elif re.fullmatch(r"[RN][123]-check", name):
@@ -858,8 +869,8 @@ def publish_cluster_indices(control_root, all_jobs, arms, controlled_report, con
 
 def orchestrate(args):
     if not platform.node().lower().startswith(("cli-", "login")):
-        raise RuntimeError("use unallocated login orchestration; a compute orchestrator plus R20 would exceed the cap")
-    # Fresh preflights cannot run concurrently with another controller's R20.
+        raise RuntimeError(f"use unallocated login orchestration; a compute orchestrator plus R{TOTAL_CPU_BUDGET} would exceed the cap")
+    # Fresh preflights cannot run concurrently with another controller's R arm.
     # Hold one nonblocking project orchestration lock for the whole sequence.
     lock_root = owned_output(REPO / "logs/3dnetmod-snakemake-10mb/control")
     lock_root.mkdir(parents=True, exist_ok=True)
@@ -870,7 +881,7 @@ def orchestrate(args):
 
 def _orchestrate_locked(args):
     if not platform.node().lower().startswith(("cli-", "login")):
-        raise RuntimeError("use unallocated login orchestration; a compute orchestrator plus R20 would exceed the cap")
+        raise RuntimeError(f"use unallocated login orchestration; a compute orchestrator plus R{TOTAL_CPU_BUDGET} would exceed the cap")
     experiment = owned_output(args.experiment)
     manifest = read_json(experiment)
     from report_tad_resources import require_controlled_receipt
@@ -926,9 +937,10 @@ def _orchestrate_locked(args):
         all_jobs = merge_job_records(all_jobs, [preflight_record])
         concurrency_timeline(all_jobs)
         command = cluster_arm_command(manifest, clone_path, output, arm)
-        supervised, root_entry = prepare_root_observation(experiment, clone_path, arm, repeat, 20 if arm == "R" else 1,
+        arm_cpus = reference_cpus() if arm == "R" else 1
+        supervised, root_entry = prepare_root_observation(experiment, clone_path, arm, repeat, arm_cpus,
             command, control_root / output.name, arm_logs, arm_env)
-        job_id = submit_job(supervised, 20 if arm == "R" else 1, control_root / output.name, arm_logs, env=arm_env)
+        job_id = submit_job(supervised, arm_cpus, control_root / output.name, arm_logs, env=arm_env)
         bind_observation(root_entry, job_id)
         from observe_tad_resources import immutable_json
         immutable_json(arm_logs / ("root-index-" + job_id + ".json"), dict(root_entry, job_id=job_id))

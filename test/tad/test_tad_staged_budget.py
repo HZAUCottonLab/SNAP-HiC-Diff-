@@ -4,10 +4,12 @@ The budget is a runtime quantity: `TAD_TOTAL_CPU_BUDGET`/`TAD_CONTROLLER_CPUS`
 (environment) or the experiment config feed it. Nothing here may hardcode a
 chromosome count, a batch count, or the 19-core pilot ceiling.
 """
+import json
 from pathlib import Path
 import sys
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -39,13 +41,49 @@ def test_worker_cpu_cap_is_budget_not_literal_19(monkeypatch):
 
 
 def test_whole_genome_config_is_genome_agnostic():
-    yaml = pytest.importorskip("yaml")
     cfg = yaml.safe_load((REPO / "config/tad-whole-genome-l128.yaml").read_text())
     # The chromosome set comes from the input mcool at runtime, never the config.
     assert "regions" not in cfg or not cfg["regions"]
     assert "max_superregions_per_chromosome" not in cfg
     assert "expected_bins" not in cfg
     # batch_size degrades to one batch per chromosome for any genome size.
+    assert cfg["signal"] == "raw"
+    assert cfg["resolution"] == 4000
     assert cfg["batch_size"] >= 10**6
     # batch_cpus must fit inside the worker budget implied by the same config.
     assert cfg["total_cpus"] - cfg["controller_cpus"] >= cfg["batch_cpus"]
+
+
+def test_candidate_argv_uses_a_non_default_budget(monkeypatch, tmp_path):
+    # The pilot test pins the default, which is exactly what hid the propagation
+    # bug; this asserts the derived argv for a whole-genome budget.
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    manifest = tmp_path / "input.json"
+    output = tmp_path / "N1"
+    manifest.write_text(json.dumps({"run_root": str(output), "workflow_python": "/owned/workflow/python",
+                                    "science_python": "/owned/science/python"}))
+    command = cluster.candidate_argv(manifest, output, "cluster")
+    assert command[command.index("--cores") + 1] == "36"
+    assert command[command.index("--resources") + 1] == "tad_cpu=36"
+    assert command[command.index("--jobs") + 1] == "36"
+    assert command[command.index("--local-cores") + 1] == "1"
+
+
+def test_generated_script_carries_the_budget_into_children(monkeypatch):
+    # Cluster scripts are executed by a fresh interpreter that re-imports this
+    # module; without these exports every worker silently reverts to 20/1.
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 37)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
+    script = cluster.shell_script(["true"], {})
+    assert "export TAD_TOTAL_CPU_BUDGET=37" in script
+    assert "export TAD_CONTROLLER_CPUS=1" in script
+
+
+def test_generated_script_exports_budget_even_from_a_bare_env(monkeypatch):
+    # A caller that passes no environment at all must still propagate the budget.
+    monkeypatch.setattr(cluster, "TOTAL_CPU_BUDGET", 64)
+    monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 4)
+    script = cluster.shell_script(["true"], {"PATH": "/usr/bin"})
+    assert "export TAD_TOTAL_CPU_BUDGET=64" in script
+    assert "export TAD_CONTROLLER_CPUS=4" in script

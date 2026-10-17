@@ -19,7 +19,7 @@ from pathlib import Path
 import statistics
 
 from observe_tad_resources import (IO_KEYS, MAX_LINE, MAX_PROCESSES, allocation_identity,
-    digest, open_new_output, read_json, scheduler_job, validate_descriptor, CONTEXT_KEYS)
+    digest, open_new_output, read_json, scheduler_job, validate_descriptor, CONTEXT_KEYS, reference_cpus)
 
 PASS = {"EXACT_PASS", "NUMERIC_TOLERANCE_PASS"}
 EXPECTED = {(arm, repeat) for arm in ("R", "N") for repeat in (1, 2, 3)}
@@ -141,7 +141,7 @@ def utc_seconds(value):
 
 def scheduler_record(payload, job_id, host):
     job = scheduler_job(payload, job_id)
-    identity = allocation_identity(job, host, job_id, completed=True)
+    identity = allocation_identity(job, host, job_id, reference_cpus(), completed=True)
     submitted, start, end = [utc_seconds(job[key]) for key in ("createTime", "startTime", "endTime")]
     if not submitted <= start <= end:
         raise ValueError("invalid scheduler lifecycle")

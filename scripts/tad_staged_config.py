@@ -9,7 +9,13 @@ import json
 import os
 from pathlib import Path
 
-import tad_staged_cluster as cluster
+
+# Imported lazily: this module is used while a Snakefile parses, and the cluster
+# module reads the CPU-budget environment at import time.
+def budget():
+    import tad_staged_cluster
+    return tad_staged_cluster
+
 
 STAGE_DIRS = ("prepare", "build", "qc", "max-gamma", "gps-mmcp", "hsvm-order", "hsvm", "collect")
 
@@ -61,8 +67,8 @@ def check_controller(section, project):
     value = json.loads(Path(lease["receipt"]).read_text())
     if (value.get("nonce") != lease.get("nonce") or value.get("nonce") != nonce
             or value.get("project") != str(Path(project).resolve()) or value.get("state") != "active"
-            or value.get("controller_cpus") != cluster.CONTROLLER_CPUS
-            or value.get("worker_cpus") != cluster.worker_budget("cluster")):
+            or value.get("controller_cpus") != budget().CONTROLLER_CPUS
+            or value.get("worker_cpus") != budget().worker_budget("cluster")):
         raise ValueError("production controller lease/budget mismatch")
     with Path(lease["lock"]).open("r") as handle:
         try:
@@ -85,7 +91,7 @@ def force_targets_applied(receipt, argv):
 
 
 def check_worker_budget(argv):
-    expected = f"tad_cpu={cluster.worker_budget('cluster')}"
+    expected = f"tad_cpu={budget().worker_budget('cluster')}"
     if "--resources" not in argv:
         raise ValueError(f"production DAG requires --resources {expected}")
     tokens = []
@@ -94,7 +100,7 @@ def check_worker_budget(argv):
             break
         tokens.append(value)
     if expected not in tokens or any(value.startswith("tad_cpu=") and value != expected for value in tokens):
-        raise ValueError(f"production DAG requires one shared {cluster.worker_budget('cluster')}-CPU worker budget")
+        raise ValueError(f"production DAG requires one shared {budget().worker_budget('cluster')}-CPU worker budget")
 
 
 def source_key(path):
