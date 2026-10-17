@@ -675,6 +675,36 @@ def require_pair_status(comparison_path, experiment_hash, identity, repeat):
     return receipt
 
 
+def observed_wall_seconds(job):
+    """Wall clock from an observed record, then scheduler timestamps, then the raw usage field."""
+    if "wall_seconds" in job:
+        return float(job["wall_seconds"])
+    if "start" in job and "end" in job:
+        return float(job["end"]) - float(job["start"])
+    return float(job.get("scheduler_wallclock_seconds", 0.))
+
+
+def summarize_costs(jobs):
+    """Split CPU, wall and queue cost by role.
+
+    `cpu_seconds` keeps its historical meaning for existing readers: the worker
+    sum only. `controller_cpu_seconds` carries the orchestration job separately.
+    """
+    by_role, controller_cpu, worker_cpu = {}, 0., 0.
+    for job in jobs:
+        role = job.get("role", "worker")
+        seconds = float(job.get("cpu_seconds", 0.))
+        by_role[role] = by_role.get(role, 0.) + seconds
+        if role == "controller":
+            controller_cpu += seconds
+        else:
+            worker_cpu += seconds
+    return {"controller_cpu_seconds": controller_cpu, "worker_cpu_seconds": worker_cpu,
+        "cpu_seconds": worker_cpu, "cpu_seconds_by_role": by_role,
+        "controller_wall_seconds": sum(observed_wall_seconds(job) for job in jobs if job.get("role") == "controller"),
+        "queue_seconds_total": sum(float(job.get("queue_seconds", 0.)) for job in jobs)}
+
+
 def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep=time.sleep):
     jobs = [resource_record(root_job, role="reference" if arm == "R" else "controller", expected_cpus=reference_cpus() if arm == "R" else 1)]
     observations = [read_json(Path(logs) / ("root-index-" + str(root_job["jobId"]) + ".json"))]
@@ -703,14 +733,15 @@ def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep
     write_json(root_evidence, root_job)
     jobs[0]["scheduler_evidence"] = str(root_evidence)
     timeline = concurrency_timeline(jobs)
-    return {"schema_version": 1, "arm": arm, "repeat": repeat, "root_job_id": str(root_job["jobId"]),
+    summary = {"schema_version": 1, "arm": arm, "repeat": repeat, "root_job_id": str(root_job["jobId"]),
         "controller_location": "unallocated login orchestration; N scheduler controller is separately allocated and included",
         "jobs": jobs, "observations": observations,
         "submission_ledger": str(Path(logs) / "submissions.tsv") if arm == "N" else None,
         "timeline": timeline, "first_submission": min(job["submitted"] for job in jobs),
         "all_targets_finished": max(job["end"] for job in jobs),
-        "cpu_seconds": sum(job["cpu_seconds"] for job in jobs), "mem_unit": "MB",
-        "peak_job_mem_max_mb": max(job["mem_max_mb"] for job in jobs)}
+        "mem_unit": "MB", "peak_job_mem_max_mb": max(job["mem_max_mb"] for job in jobs)}
+    summary.update(summarize_costs(jobs))
+    return summary
 
 
 def static_preflight(manifest):

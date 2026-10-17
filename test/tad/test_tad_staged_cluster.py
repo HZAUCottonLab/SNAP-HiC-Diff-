@@ -514,3 +514,71 @@ def test_actual_donau_live_terminal_packet_stream_is_complete_and_fail_closed(pr
     assert len(recovered) == 1 and recovered[0]["job_id"] == "40531225"
     assert recovered[0]["raw_scheduler"] == expected[2]
     assert cluster.read_json(intent.parent / "job.json")["job_id"] == "40531225"
+
+
+def cost_record(role, cpu_seconds, wall_seconds=0.0, queue_seconds=0.0):
+    return {"role": role, "cpu_seconds": cpu_seconds, "wall_seconds": wall_seconds, "queue_seconds": queue_seconds}
+
+
+def test_controller_cpu_is_reported_separately_from_worker_cpu():
+    jobs = [
+        {"role": "controller", "cpu_seconds": 12.0, "wall_seconds": 100.0, "queue_seconds": 5.0},
+        {"role": "gps-mmcp", "cpu_seconds": 300.0, "wall_seconds": 50.0, "queue_seconds": 1.0},
+    ]
+    summary = cluster.summarize_costs(jobs)
+    assert summary["controller_cpu_seconds"] == 12.0
+    assert summary["worker_cpu_seconds"] == 300.0
+    assert summary["cpu_seconds"] == 300.0
+    assert summary["queue_seconds_total"] == 6.0
+
+
+def test_cpu_seconds_excludes_the_controller():
+    # Existing readers use `cpu_seconds`; it must stay the worker sum, not the total.
+    jobs = [cost_record("controller", 1000.), cost_record("reference", 7.),
+            cost_record("preflight", 2.), cost_record("validation", 3.)]
+    summary = cluster.summarize_costs(jobs)
+    assert summary["cpu_seconds"] == 12.
+    assert summary["cpu_seconds"] != sum(job["cpu_seconds"] for job in jobs)
+    assert summary["cpu_seconds_by_role"] == {"controller": 1000., "reference": 7., "preflight": 2., "validation": 3.}
+
+
+def test_queue_seconds_total_sums_across_roles():
+    jobs = [cost_record("controller", 1., queue_seconds=4.5), cost_record("hsvm", 1., queue_seconds=0.5),
+            cost_record("collect", 1., queue_seconds=10.)]
+    assert cluster.summarize_costs(jobs)["queue_seconds_total"] == 15.
+
+
+def test_empty_or_controller_only_cost_summary_does_not_raise():
+    empty = cluster.summarize_costs([])
+    assert empty["cpu_seconds"] == empty["worker_cpu_seconds"] == empty["controller_cpu_seconds"] == 0.
+    assert empty["controller_wall_seconds"] == empty["queue_seconds_total"] == 0.
+    only = cluster.summarize_costs([cost_record("controller", 12., wall_seconds=100.)])
+    assert only["controller_cpu_seconds"] == 12. and only["worker_cpu_seconds"] == 0. and only["cpu_seconds"] == 0.
+    assert only["controller_wall_seconds"] == 100.
+
+
+def test_collect_arm_resources_summary_splits_controller_without_touching_siblings(tmp_path, monkeypatch):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    wrapper = tmp_path / "wrapper-700.sh"
+    wrapper.write_text("true\n")
+    (logs / "submissions.tsv").write_text(f"700\t2\tgps-mmcp\t{wrapper}\n")
+    root = cluster.resource_record(job("600", 1), role="controller", expected_cpus=1)
+    worker = cluster.resource_record(job("700", 2), parent_job_id="600", role="gps-mmcp", expected_cpus=2)
+    entry = {"job_id": "700", "descriptor": str(tmp_path / "d.json"), "binding": str(tmp_path / "b.json")}
+    cluster.write_json(logs / "root-index-600.json", entry)
+    cluster.write_json(logs / "worker-index-700.json", entry)
+    cluster.write_json(entry["descriptor"], {"requested_cpus": 2, "rule": "gps-mmcp", "inputs": []})
+    cluster.write_json(entry["binding"], {"submitted_wrapper": str(wrapper),
+                                          "submitted_wrapper_sha256": cluster.digest(wrapper)})
+    monkeypatch.setattr(cluster, "wait_for_job", lambda identifier, **kwargs: worker["raw_scheduler"])
+    resources = cluster.collect_arm_resources("N", 1, root["raw_scheduler"], logs)
+    assert resources["controller_cpu_seconds"] == root["cpu_seconds"] == 12
+    assert resources["worker_cpu_seconds"] == worker["cpu_seconds"] == 12
+    assert resources["cpu_seconds"] == worker["cpu_seconds"]
+    assert resources["controller_wall_seconds"] == root["end"] - root["start"]
+    assert resources["queue_seconds_total"] == root["queue_seconds"] + worker["queue_seconds"]
+    for key in ("jobs", "observations", "timeline", "first_submission", "all_targets_finished",
+                "peak_job_mem_max_mb", "submission_ledger", "schema_version", "arm", "repeat",
+                "root_job_id", "controller_location", "mem_unit"):
+        assert key in resources
