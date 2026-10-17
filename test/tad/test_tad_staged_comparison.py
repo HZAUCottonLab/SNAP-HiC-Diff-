@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import benchmark_3dnetmod_staged
 from benchmark_3dnetmod_staged import compare_diagnostic, compare_runs
 
 
@@ -266,3 +267,191 @@ def test_inline_and_file_record_cannot_hide_missing_artifacts(tmp_path):
     result = compare_runs(inventory(tmp_path, "R", rows), inventory(tmp_path, "N", rows))
     assert result["status"] == "FAIL"
     assert "mix inline" in result["first_divergence"]["reason"]
+
+
+# --- Per-chromosome sharding -------------------------------------------------
+# Shapes below are copied from the pilot inventory, not simplified: task[0] is
+# the record kind, so the chromosome has to be extracted per kind.
+
+def sharded_arms(tmp_path, reference_records, candidate_records=None):
+    candidate_records = reference_records if candidate_records is None else candidate_records
+    reference = inventory(tmp_path, "R", reference_records)
+    candidate = inventory(tmp_path, "N", candidate_records)
+    return reference, candidate
+
+
+def sharded_fixture(chrom="HC04_A06", *, global_products=True):
+    """One record of every kind the production inventory actually emits.
+
+    An arm carries the four whole-genome products once, not once per chromosome,
+    so a multi-chromosome fixture opts out of them after the first chromosome.
+    """
+    rows = [
+        # trace: chromosome at index 2 for all seven sub-kinds.
+        record(["trace", "GPS", chrom, "HiC" + chrom + "00039", "genlouvain", 76], {"seed": 1}),
+        record(["trace", "preprocess", chrom, "HiC" + chrom + "00045", "__init__", 0], {"window": {}}),
+        record(["trace", "find_max_gamma", chrom, "", "find_max_gamma", 0], {"candidates": []}),
+        record(["trace", "find_bad_regions", chrom, "", "find_bad_regions", 0], {"good_windows": []}),
+        record(["trace", "HSVM", chrom, "", "HSVM", 0], {"sizes": []}),
+        # product: chromosome only inside the filename, glued or delimited.
+        record(["product", "GPS", "bad_region_removal",
+                "bad_region_genomic_coords_H1394_150_final_" + chrom + ".txt"], "products"),
+        record(["product", "HSVM", "variance_thresholded_communities", "merged",
+                "Merged_Communities_" + chrom + "H1394_150_final.txt"], "merged"),
+        record(["product", "MMCP", "consensus_filtered_files",
+                "Consensus_filtered_HiC" + chrom + "00002_0d25fcbd48fc384e_gamma_3.1.csv"], "consensus"),
+        # preprocess: leading token of the filename, zero-padded superregion.
+        record(["preprocess", chrom + ".10_H1394_150_final.bed"], "bed"),
+        record(["preprocess", chrom + "_H1394_150_finalpvalues.counts"], "counts"),
+    ]
+    if global_products:
+        # final products: no chromosome anywhere, so they are whole-genome.
+        rows += [record("tads.bed", "tads"), record("tads.bedpe", "bedpe"),
+                 record("boundaries.bed", "boundaries"),
+                 record("coverage", {"chrom_order": [chrom]})]
+    return rows
+
+
+def sharded_arm(*chroms):
+    """One arm's inventory: per-chromosome records plus one whole-genome block."""
+    rows = [row for chrom in chroms for row in sharded_fixture(chrom, global_products=False)]
+    return rows + sharded_fixture(chroms[0], global_products=True)[-4:]
+
+
+def test_sharded_comparison_writes_one_file_per_chromosome_and_sums(tmp_path):
+    records_a = sharded_fixture("HC04_D01", global_products=False)
+    records_b = sharded_fixture("HC04_D02", global_products=False)
+    arm = sharded_arm("HC04_D01", "HC04_D02")
+    reference, candidate = sharded_arms(tmp_path, arm)
+    summary = benchmark_3dnetmod_staged.compare_sharded(
+        reference, candidate, tmp_path / "shards", ["HC04_D01", "HC04_D02"])
+    assert summary["status"] == "EXACT_PASS"
+    assert summary["total_reference_tasks"] == len(arm)
+    assert summary["total_candidate_tasks"] == len(arm)
+    assert (tmp_path / "shards" / "comparison-HC04_D01.json").is_file()
+    assert (tmp_path / "shards" / "comparison-HC04_D02.json").is_file()
+    assert (tmp_path / "shards" / "comparison-global.json").is_file()
+    assert (tmp_path / "shards" / "comparison-summary.json").is_file()
+    per_shard = json.loads((tmp_path / "shards" / "comparison-summary.json").read_text())
+    assert per_shard["shards"]["HC04_D01"]["reference_tasks"] == len(records_a)
+    assert per_shard["shards"]["HC04_D02"]["reference_tasks"] == len(records_b)
+    assert per_shard["shards"][benchmark_3dnetmod_staged.SHARD_GLOBAL]["reference_tasks"] == 4
+
+
+def test_shard_keys_are_disjoint_and_cover_every_record(tmp_path):
+    # Every record must land in exactly one shard; a dropped one is a false green.
+    records = sharded_arm("HC04_A06", "HC04_A10")
+    buckets = {}
+    for row in records:
+        buckets.setdefault(
+            benchmark_3dnetmod_staged.record_shard(row, {"HC04_A06", "HC04_A10"}), []).append(row)
+    assigned = [row for rows in buckets.values() for row in rows]
+    assert len(assigned) == len(records)
+    assert sorted(map(json.dumps, assigned)) == sorted(map(json.dumps, records))
+    assert set(buckets) == {"HC04_A06", "HC04_A10", benchmark_3dnetmod_staged.SHARD_GLOBAL}
+    summary = benchmark_3dnetmod_staged.compare_sharded(
+        *sharded_arms(tmp_path, records), tmp_path / "shards")
+    assert sorted(summary["shards"]) == sorted(buckets)
+    assert sum(item["reference_tasks"] for item in summary["shards"].values()) == len(records)
+
+
+@pytest.mark.parametrize("task,expected", [
+    (["trace", "GPS", "HC04_A06", "HiCHC04_A0600039", "genlouvain", 76], "HC04_A06"),
+    (["trace", "MMCP", "HC04_A07", "HiCHC04_A0700008", "genlouvain", 311, "Q"], "HC04_A07"),
+    # chromosome-scoped sub-kinds keep task[3] empty; the chromosome is still task[2]
+    (["trace", "HSVM", "HC04_A07", "", "HSVM", 0], "HC04_A07"),
+    (["trace", "find_max_gamma", "HC04_A06", "", "find_max_gamma", 0], "HC04_A06"),
+    (["trace", "find_bad_regions", "HC04_A10", "", "find_bad_regions", 0], "HC04_A10"),
+])
+def test_trace_records_shard_on_the_chromosome_not_the_kind(task, expected):
+    assert benchmark_3dnetmod_staged.record_shard(
+        {"task": task}, {"HC04_A06", "HC04_A07", "HC04_A10"}) == expected
+
+
+@pytest.mark.parametrize("task,expected", [
+    (["product", "GPS", "bad_region_removal",
+      "bad_region_genomic_coords_H1394_150_True_0.9_False_HC04_A06.txt"], "HC04_A06"),
+    (["product", "HSVM", "variance_thresholded_communities", "merged",
+      "Merged_Communities_HC04_A07H1394_150_True_0.9_False.txt"], "HC04_A07"),
+    (["product", "MMCP", "consensus_filtered_files",
+      "Consensus_filtered_HiCHC04_A0600002_0d25fcbd48fc384e_gamma_3.1.csv"], "HC04_A06"),
+    (["preprocess", "HC04_A06.10_H1394_150_final.bed"], "HC04_A06"),
+    (["preprocess", "HC04_A07_H1394_150_finalpvalues.counts"], "HC04_A07"),
+])
+def test_filename_records_shard_on_their_chromosome_token(task, expected):
+    assert benchmark_3dnetmod_staged.record_shard({"task": task}, {"HC04_A06", "HC04_A07"}) == expected
+
+
+@pytest.mark.parametrize("task", ["tads.bed", "tads.bedpe", "boundaries.bed", "coverage",
+                                  ["t", "tads.bed"], ["b", "boundaries.bed"], ["c", "coverage"]])
+def test_whole_genome_products_shard_into_global(task):
+    assert benchmark_3dnetmod_staged.record_shard(
+        {"task": task}, {"HC04_A06"}) == benchmark_3dnetmod_staged.SHARD_GLOBAL
+
+
+@pytest.mark.parametrize("task", [
+    ["preprocess", "unlabelled_final.bed"],           # no chromosome token at all
+    ["product", "GPS", "bad_region_removal", "regions.txt"],
+    ["trace", "GPS", "", "HiC00039", "genlouvain", 0],  # empty chromosome
+    ["trace", "GPS", "HC99_Z99", "HiCZ", "genlouvain", 0],  # not a requested chromosome
+    ["unheard_of_kind", "x"],                          # unknown kind
+    "some_unlisted_global",                            # unlisted bare name
+    [],
+])
+def test_unparseable_records_raise_instead_of_falling_into_global(task):
+    with pytest.raises(ValueError):
+        benchmark_3dnetmod_staged.record_shard({"task": task}, {"HC04_A06"})
+
+
+def test_ambiguous_filename_raises(tmp_path):
+    # Two different chromosomes named in one filename must not pick a winner.
+    with pytest.raises(ValueError, match="several chromosomes"):
+        benchmark_3dnetmod_staged.record_shard(
+            {"task": ["preprocess", "HC04_A06_HC04_A07_final.bed"]}, {"HC04_A06", "HC04_A07"})
+
+
+def test_chromosome_present_on_one_side_only_yields_a_failing_shard(tmp_path):
+    shared = sharded_arm("HC04_A06")
+    both = sharded_arm("HC04_A06", "HC04_A07")
+    reference, candidate = sharded_arms(tmp_path, shared, both)
+    summary = benchmark_3dnetmod_staged.compare_sharded(
+        reference, candidate, tmp_path / "shards", ["HC04_A06", "HC04_A07"])
+    assert summary["status"] == "FAIL"
+    assert summary["shards"]["HC04_A06"]["status"] == "EXACT_PASS"
+    assert summary["shards"]["HC04_A07"]["status"] == "MISSING"
+    report = json.loads((tmp_path / "shards" / "comparison-HC04_A07.json").read_text())
+    assert report["missing_from"] == ["reference"]
+    # The total still accounts for both sides, so nothing was silently dropped.
+    assert summary["total_reference_tasks"] == len(shared)
+    assert summary["total_candidate_tasks"] == len(both)
+
+
+def test_planned_chromosome_absent_from_both_arms_is_reported_not_skipped(tmp_path):
+    records = sharded_arm("HC04_A06")
+    summary = benchmark_3dnetmod_staged.compare_sharded(
+        *sharded_arms(tmp_path, records), tmp_path / "shards", ["HC04_A06", "HC04_A99"])
+    assert summary["shards"]["HC04_A99"]["status"] == "MISSING"
+    assert summary["status"] == "FAIL"
+
+
+def test_shards_differing_within_one_chromosome_fail_only_that_shard(tmp_path):
+    reference_records = sharded_arm("HC04_A06", "HC04_A07")
+    changed = [dict(row) for row in reference_records]
+    index = next(i for i, row in enumerate(changed) if row["task"][:3] == ["trace", "GPS", "HC04_A07"])
+    changed[index] = dict(changed[index], value={"seed": 999})
+    summary = benchmark_3dnetmod_staged.compare_sharded(
+        *sharded_arms(tmp_path, reference_records, changed), tmp_path / "shards", ["HC04_A06", "HC04_A07"])
+    assert summary["status"] == "FAIL"
+    assert summary["shards"]["HC04_A06"]["status"] == "EXACT_PASS"
+    assert summary["shards"]["HC04_A07"]["status"] == "FAIL"
+
+
+def test_a_longer_chromosome_name_wins_over_the_prefix_it_extends():
+    # Genome names may share a prefix; the more specific one must win rather
+    # than making every such filename ambiguous.
+    task = ["preprocess", "HC04_A06B_H1394_150_final.bed"]
+    assert benchmark_3dnetmod_staged.record_shard(
+        {"task": task}, {"HC04_A06", "HC04_A06B"}) == "HC04_A06B"
+    assert benchmark_3dnetmod_staged.record_shard(
+        {"task": ["preprocess", "HC04_A06_H1394_150_final.bed"]},
+        {"HC04_A06", "HC04_A06B"}) == "HC04_A06"

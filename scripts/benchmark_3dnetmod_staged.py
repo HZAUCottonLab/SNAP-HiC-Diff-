@@ -24,6 +24,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 import tad_staged_cluster as cluster
@@ -233,6 +234,197 @@ def compare_runs(reference: Path, candidate: Path) -> dict:
         elif result == "NUMERIC_TOLERANCE_PASS" and report["status"] != "FAIL":
             report["status"] = result
     return report
+
+
+# A per-chromosome shard is only trustworthy if every record lands in exactly
+# one shard. The shard key therefore cannot be task[0]: that is the record kind
+# ("trace"/"product"/"preprocess"), not a chromosome. Measured on the pilot
+# inventory the four final products carry no chromosome at all, so they get a
+# dedicated shard that is never dropped.
+SHARD_GLOBAL = "global"
+GLOBAL_TASKS = frozenset({"tads.bed", "tads.bedpe", "boundaries.bed", "coverage"})
+_CHROMOSOME_DELIMITERS = frozenset("._-")
+
+
+def _chromosome_boundary(name, index, length):
+    """True when name[index:index+length] is a whole token, not a substring.
+
+    Real product filenames glue the chromosome to neighbouring fields with no
+    delimiter (``Merged_Communities_HC04_A06H1394_...``) or zero-pad the
+    superregion number directly after it (``HiCHC04_A0600028``), so an upper
+    case letter or a five-digit region number also ends the token. Requiring
+    both boundaries is what keeps ``A06`` from matching inside ``A060``.
+    """
+    before = name[index - 1] if index else ""
+    after = name[index + length:]
+    if before and before not in _CHROMOSOME_DELIMITERS and not (
+            before.isalpha() and before.isupper()):
+        return False
+    if not after or after[0] in _CHROMOSOME_DELIMITERS or (
+            after[0].isalpha() and after[0].isupper()):
+        return True
+    return (len(after) >= 5 and after[:5].isdigit() and
+            not (len(after) > 5 and after[5].isdigit()))
+
+
+def _chromosome_from_name(name, chromosomes):
+    """Resolve the single chromosome a product/preprocess filename names."""
+    by_first = {}
+    for chrom in chromosomes:
+        by_first.setdefault(chrom[0], []).append(chrom)
+    ordered = {first: sorted(group, key=lambda chrom: (-len(chrom), chrom))
+               for first, group in by_first.items()}
+    found = set()
+    for index, char in enumerate(name):
+        for chrom in ordered.get(char, ()):
+            if name.startswith(chrom, index) and _chromosome_boundary(name, index, len(chrom)):
+                found.add(chrom)
+                break
+    # A name that extends another is the more specific match: with both
+    # "HC04_A06" and "HC04_A06B" in the genome, "..._HC04_A06B_..." is B.
+    found = {chrom for chrom in found
+             if not any(other != chrom and chrom in other for other in found)}
+    if len(found) == 1:
+        return found.pop()
+    if not found:
+        raise ValueError(f"record filename names no known chromosome: {name}")
+    raise ValueError(f"record filename names several chromosomes {sorted(found)}: {name}")
+
+
+def record_shard(row, chromosomes):
+    """Return the shard key for one scientific record, or raise.
+
+    Silently falling back to ``global`` would let a chromosome's records
+    disappear while the summary still reported success, so anything this
+    extractor does not recognise is an error rather than a default.
+    """
+    task = row.get("task")
+    if isinstance(task, str):
+        if task in GLOBAL_TASKS:
+            return SHARD_GLOBAL
+        raise ValueError(f"unattributable scientific task name: {task!r}")
+    if not isinstance(task, list) or not task:
+        raise ValueError(f"unattributable scientific task: {task!r}")
+    kind = task[0]
+    if kind == "trace":
+        # Every trace sub-kind keeps the chromosome at index 2; the
+        # chromosome-scoped ones (find_max_gamma, find_bad_regions, HSVM)
+        # simply have an empty region at index 3.
+        if len(task) < 3 or not isinstance(task[2], str) or not task[2]:
+            raise ValueError(f"trace record names no chromosome: {task!r}")
+        if task[2] not in chromosomes:
+            raise ValueError(f"trace record names unrequested chromosome {task[2]!r}: {task!r}")
+        return task[2]
+    if kind in ("product", "preprocess"):
+        name = task[-1]
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{kind} record has no filename: {task!r}")
+        return _chromosome_from_name(name, chromosomes)
+    if kind in ("t", "b", "c"):
+        if len(task) > 1 and task[1] not in GLOBAL_TASKS:
+            raise ValueError(f"unknown whole-genome product: {task!r}")
+        return SHARD_GLOBAL
+    raise ValueError(f"unknown scientific record kind: {task!r}")
+
+
+def _shard_records(base, records):
+    """Hold a shard's records while keeping its artifact paths resolvable."""
+    held = []
+    for row in records:
+        row = dict(row)
+        if "path" in row:
+            path = Path(row["path"])
+            row["path"] = str(path if path.is_absolute() else (base / path).resolve())
+        held.append(row)
+    return held
+
+
+def compare_sharded(reference: Path, candidate: Path, shard_dir: Path,
+                    shards: list[str] | None = None) -> dict:
+    """Compare two complete arms one chromosome at a time.
+
+    Each shard reuses ``compare_runs`` on a temporary inventory, so there is one
+    diff algorithm rather than two. ``shards``, when given, is the planned
+    chromosome set; a planned chromosome that neither arm produced still gets a
+    shard, marked ``MISSING``, instead of being skipped.
+    """
+    reference, candidate = Path(reference), Path(candidate)
+    shard_dir = safe_output(shard_dir)
+    arms = [_inventory(reference), _inventory(candidate)]
+    known = set(shards or ())
+    for _, records in arms:
+        known.update(row["task"][2] for row in records
+                     if isinstance(row.get("task"), list) and len(row["task"]) > 2
+                     and row["task"][0] == "trace" and isinstance(row["task"][2], str)
+                     and row["task"][2])
+    if not known:
+        raise ValueError("cannot shard a comparison with no named chromosome")
+    for chrom in known:
+        if Path(chrom).name != chrom:
+            raise ValueError(f"chromosome name is not a safe shard name: {chrom!r}")
+    if SHARD_GLOBAL in known:
+        raise ValueError(f"{SHARD_GLOBAL!r} is reserved for whole-genome records, not a chromosome")
+    grouped, covered = [], {}
+    for (base, records), arm in zip(arms, ("reference", "candidate")):
+        buckets = {}
+        for row in records:
+            buckets.setdefault(record_shard(row, known), []).append(row)
+        covered[arm] = len(records)
+        grouped.append(buckets)
+    # The global shard carries the final products and is never dropped, so it is
+    # always compared even when no chromosome was planned.
+    order = sorted(known) + [SHARD_GLOBAL]
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    for stale in shard_dir.glob("comparison-*.json"):
+        stale.unlink()
+    statuses, index, seen = {}, {}, {"reference": 0, "candidate": 0}
+    with tempfile.TemporaryDirectory(prefix=".shard-", dir=shard_dir) as scratch:
+        for chrom in order:
+            staged, raw = [], []
+            for side, ((base, _), buckets) in enumerate(zip(arms, grouped)):
+                raw.append(buckets.get(chrom, []))
+                seen[("reference", "candidate")[side]] += len(raw[-1])
+                directory = Path(scratch) / f"{side}-{chrom}"
+                write_json(directory / "scientific.json", {"schema_version": 2,
+                           "records": _shard_records(base, raw[-1])})
+                staged.append(directory)
+            if chrom == SHARD_GLOBAL and not any(raw):
+                # Nothing on either side means nothing is dropped; the coverage
+                # assertion below still proves that.
+                continue
+            report = compare_runs(*staged)
+            absent = [arm for arm, held in zip(("reference", "candidate"), raw) if not held]
+            if absent:
+                report["status"] = "MISSING"
+                report["missing_from"] = absent
+                report["first_divergence"] = {
+                    "reason": f"shard {chrom} absent from " + "/".join(absent)}
+            destination = shard_dir / f"comparison-{chrom}.json"
+            write_json(destination, report)
+            statuses[chrom] = report["status"]
+            index[chrom] = {"path": str(destination),
+                            "reference_tasks": report["reference_tasks"],
+                            "candidate_tasks": report["candidate_tasks"],
+                            "status": report["status"]}
+    # Review Focus 5: a shard scheme that silently omits a chromosome reports a
+    # false green. Every input record must be claimed by exactly one shard,
+    # including the global one, on both arms.
+    if seen != covered:
+        raise AssertionError(f"shards covered {seen} but inputs hold {covered}")
+    total_reference = sum(item["reference_tasks"] for item in index.values())
+    total_candidate = sum(item["candidate_tasks"] for item in index.values())
+    if all(status == "EXACT_PASS" for status in statuses.values()):
+        status = "EXACT_PASS"
+    elif all(status in PASS for status in statuses.values()):
+        status = "NUMERIC_TOLERANCE_PASS"
+    else:
+        status = "FAIL"
+    summary = {"status": status, "numeric_atol": ATOL, "numeric_rtol": RTOL,
+               "shards": index, "total_reference_tasks": total_reference,
+               "total_candidate_tasks": total_candidate,
+               "shard_dir": str(shard_dir)}
+    write_json(shard_dir / "comparison-summary.json", summary)
+    return summary
 
 
 def export_sources(destination, *, current_root=None, repo=REPO):
@@ -1572,7 +1764,23 @@ def run_experiment(args):
             comparison["persistent_tasks"] = [row["task"] for row in inventories[0]["records"] if not (
                 isinstance(row["task"], list) and row["task"] and row["task"][0] == "trace")]
             destination = root / "comparison.json"
+        if not timing:
+            # comparison.json stays the complete aggregate rather than a
+            # pointer: report_experiment, the paired/cluster approval gates and
+            # tad_staged_cluster all read its fields and compare it for
+            # equality across evidence files. The per-chromosome view is
+            # written next to it as extra evidence, and a failing shard fails
+            # the run even when the aggregate passed.
+            sharded = compare_sharded(reference, candidate, root / "shards",
+                                      shards=manifest.get("chrom_order"))
+            comparison["shard_summary"] = {
+                "status": sharded["status"],
+                "path": str(root / "shards" / "comparison-summary.json"),
+                "total_reference_tasks": sharded["total_reference_tasks"],
+                "total_candidate_tasks": sharded["total_candidate_tasks"]}
         write_json(destination, comparison)
+        if not timing and sharded["status"] not in PASS:
+            raise ValueError(f"sharded comparison failed; see {root / 'shards'}")
         if comparison["status"] not in PASS or not timing and not comparison["instrumentation_complete"]:
             raise ValueError(f"scientific validation failed; see {destination}")
     return report_experiment(args.experiment)

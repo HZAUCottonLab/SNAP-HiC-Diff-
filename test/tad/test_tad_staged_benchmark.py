@@ -817,3 +817,60 @@ def test_prepare_still_rejects_a_config_outside_the_cpu_budget(tmp_path, monkeyp
     monkeypatch.setattr(cluster, "CONTROLLER_CPUS", 1)
     with pytest.raises(ValueError, match="must match the 20-CPU budget"):
         bench.prepare_manifest_only(whole_genome_config(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# Task 5: the verify run keeps the complete comparison.json at its old path and
+# additionally writes a per-chromosome shard view beside it.
+# ---------------------------------------------------------------------------
+def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkeypatch):
+    import json
+    from argparse import Namespace
+    import benchmark_3dnetmod_staged as bench
+
+    from test_tad_staged_comparison import sharded_arm
+    records = sharded_arm("HC04_A06", "HC04_A07")
+    manifest = {**identity_manifest(), "chrom_order": ["HC04_A06", "HC04_A07"],
+                "code_dir": str(tmp_path / "cand"), "reference_code_dir": str(tmp_path / "ref"),
+                "settings": {"gamma_step": "0.1"}, "sample": "X",
+                "tags": ["tag", "gps", "mmcp", "hsvm"]}
+    experiment = tmp_path / "results/experiment/experiment.json"
+    bench.write_json(experiment, manifest)
+    identity = {"scientific_template": [sys.executable]}
+
+    monkeypatch.setattr(bench, "verify_frozen_sources", lambda _: None)
+    monkeypatch.setattr(bench, "execution_identity", lambda *_: identity)
+    def fake_run(command, cwd, env, log, **kwargs):
+        # Both the arm directories and their inventories are what the
+        # comparison reads, so the stub writes the real record shape.
+        for arm in ("R1", "N1"):
+            output = tmp_path / "results/experiment/verify" / arm
+            output.mkdir(parents=True, exist_ok=True)
+            bench.write_json(output / "scientific.json", {"schema_version": 2, "records": records})
+    monkeypatch.setattr(bench, "_run_command", fake_run)
+    monkeypatch.setattr(bench, "execution_env", lambda *_, **__: {})
+    monkeypatch.setattr(bench, "publish_scientific_inventory", lambda *_, **__: None)
+    monkeypatch.setattr(bench, "require_scientific_inventory",
+                        lambda *_, **__: {"records": records,
+                                          "science_runtimes": [manifest["runtimes"]["science"]]})
+    monkeypatch.setattr(bench, "scientific_coverage", lambda *_, **__: {
+        "complete": True, "required_tasks": ["task"], "original_plan": ["window"]})
+
+    bench.run_experiment(Namespace(command="verify", experiment=experiment, candidate_command=None))
+
+    root = experiment.parent
+    comparison = json.loads((root / "comparison.json").read_text())
+    # The old path stays a complete comparison, not a pointer: report_experiment,
+    # the cluster gates and report_tad_resources all read these fields.
+    assert comparison["status"] == "EXACT_PASS"
+    assert len(comparison["comparisons"]) == len(records)
+    assert comparison["reference_tasks"] == len(records)
+    assert comparison["shard_summary"]["status"] == "EXACT_PASS"
+    assert comparison["shard_summary"]["total_reference_tasks"] == len(records)
+    assert (root / "shards" / "comparison-HC04_A06.json").is_file()
+    assert (root / "shards" / "comparison-HC04_A07.json").is_file()
+    assert (root / "shards" / "comparison-global.json").is_file()
+    summary = json.loads((root / "shards" / "comparison-summary.json").read_text())
+    assert sorted(summary["shards"]) == ["HC04_A06", "HC04_A07", "global"]
+    # Still readable by the report path that consumes comparison.json.
+    assert bench.report_experiment(experiment)["comparison"]["status"] == "EXACT_PASS"
