@@ -677,18 +677,27 @@ def require_pair_status(comparison_path, experiment_hash, identity, repeat):
 
 def observed_wall_seconds(job):
     """Wall clock from an observed record, then scheduler timestamps, then the raw usage field."""
-    if "wall_seconds" in job:
+    if job.get("wall_seconds") is not None:
         return float(job["wall_seconds"])
-    if "start" in job and "end" in job:
+    if job.get("start") is not None and job.get("end") is not None:
+        # resource_record enforces submitted <= start <= end, so this is never negative.
         return float(job["end"]) - float(job["start"])
-    return float(job.get("scheduler_wallclock_seconds", 0.))
+    wall = job.get("scheduler_wallclock_seconds")
+    return 0. if wall is None else float(wall)
 
 
 def summarize_costs(jobs):
     """Split CPU, wall and queue cost by role.
 
-    `cpu_seconds` keeps its historical meaning for existing readers: the worker
-    sum only. `controller_cpu_seconds` carries the orchestration job separately.
+    `cpu_seconds` is the worker sum only, never the total. That is NOT the
+    historical value: it used to be every job's CPU, including the root. The
+    two arms now diverge, because the root is tagged by arm:
+      * arm R: the root is `role="reference"`, which counts as a worker, so
+        `cpu_seconds` still equals the old whole-run total;
+      * arm N: the root is `role="controller"`, which is excluded, so
+        `cpu_seconds` is smaller than any historical value for that arm.
+    An R/N comparison of `cpu_seconds` compares different bases; label it
+    rather than assuming it is a like-for-like ratio.
     """
     by_role, controller_cpu, worker_cpu = {}, 0., 0.
     for job in jobs:
@@ -701,8 +710,8 @@ def summarize_costs(jobs):
             worker_cpu += seconds
     return {"controller_cpu_seconds": controller_cpu, "worker_cpu_seconds": worker_cpu,
         "cpu_seconds": worker_cpu, "cpu_seconds_by_role": by_role,
-        "controller_wall_seconds": sum(observed_wall_seconds(job) for job in jobs if job.get("role") == "controller"),
-        "queue_seconds_total": sum(float(job.get("queue_seconds", 0.)) for job in jobs)}
+        "controller_wall_seconds": sum((observed_wall_seconds(job) for job in jobs if job.get("role") == "controller"), 0.),
+        "queue_seconds_total": sum((float(job.get("queue_seconds", 0.)) for job in jobs), 0.)}
 
 
 def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep=time.sleep):
@@ -734,7 +743,7 @@ def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep
     jobs[0]["scheduler_evidence"] = str(root_evidence)
     timeline = concurrency_timeline(jobs)
     summary = {"schema_version": 1, "arm": arm, "repeat": repeat, "root_job_id": str(root_job["jobId"]),
-        "controller_location": "unallocated login orchestration; N scheduler controller is separately allocated and included",
+        "controller_location": "unallocated login orchestration; N scheduler controller is separately allocated and reported under controller_*, not in cpu_seconds",
         "jobs": jobs, "observations": observations,
         "submission_ledger": str(Path(logs) / "submissions.tsv") if arm == "N" else None,
         "timeline": timeline, "first_submission": min(job["submitted"] for job in jobs),
