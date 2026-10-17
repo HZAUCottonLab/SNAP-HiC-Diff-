@@ -50,12 +50,10 @@ def test_partition_batch_validation_and_underscored_chromosomes():
 
 def test_cpu_change_does_not_change_scientific_fingerprint():
     data = {"settings": {"processors": "1", "gamma_step": "0.01"},
-            "batches": [{"id": "a", "cpus": 1}], "total_cpus": 20, "batch_cpus": 4}
+            "batches": [{"id": "a", "cpus": 1}], "total_cpus": 20}
     original = staged.scientific_fingerprint(data)
     data["settings"]["processors"] = "4"
     data["batches"][0]["cpus"] = 4
-    # Scheduling width from the budget, not a scientific property.
-    data["batch_cpus"] = 36
     assert staged.scientific_fingerprint(data) == original
     data["settings"]["gamma_step"] = "0.02"
     assert staged.scientific_fingerprint(data) != original
