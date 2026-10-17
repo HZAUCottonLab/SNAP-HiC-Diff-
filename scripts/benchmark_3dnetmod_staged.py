@@ -242,6 +242,7 @@ def compare_runs(reference: Path, candidate: Path) -> dict:
 # inventory the four final products carry no chromosome at all, so they get a
 # dedicated shard that is never dropped.
 SHARD_GLOBAL = "global"
+SHARD_SUMMARY_FILE = "comparison-summary.json"
 GLOBAL_TASKS = frozenset({"tads.bed", "tads.bedpe", "boundaries.bed", "coverage"})
 _CHROMOSOME_DELIMITERS = frozenset("._-")
 
@@ -321,7 +322,10 @@ def record_shard(row, chromosomes):
             raise ValueError(f"{kind} record has no filename: {task!r}")
         return _chromosome_from_name(name, chromosomes)
     if kind in ("t", "b", "c"):
-        if len(task) > 1 and task[1] not in GLOBAL_TASKS:
+        # A bare kind carries no product name; a named one must be a known
+        # whole-genome product. Membership on a non-string would be a TypeError,
+        # so test the type first and keep every rejection a ValueError.
+        if len(task) > 1 and not (isinstance(task[1], str) and task[1] in GLOBAL_TASKS):
             raise ValueError(f"unknown whole-genome product: {task!r}")
         return SHARD_GLOBAL
     raise ValueError(f"unknown scientific record kind: {task!r}")
@@ -375,8 +379,13 @@ def compare_sharded(reference: Path, candidate: Path, shard_dir: Path,
     # always compared even when no chromosome was planned.
     order = sorted(known) + [SHARD_GLOBAL]
     shard_dir.mkdir(parents=True, exist_ok=True)
+    # Drop a previous run's shard files so a dropped chromosome cannot linger.
+    # ``comparison-summary.json`` also matches the wildcard, so exclude it: it is
+    # the last thing written, and deleting it here would lose the previous
+    # summary without replacing it if this run fails part way through.
     for stale in shard_dir.glob("comparison-*.json"):
-        stale.unlink()
+        if stale.name != SHARD_SUMMARY_FILE:
+            stale.unlink()
     statuses, index, seen = {}, {}, {"reference": 0, "candidate": 0}
     with tempfile.TemporaryDirectory(prefix=".shard-", dir=shard_dir) as scratch:
         for chrom in order:
@@ -423,7 +432,7 @@ def compare_sharded(reference: Path, candidate: Path, shard_dir: Path,
                "shards": index, "total_reference_tasks": total_reference,
                "total_candidate_tasks": total_candidate,
                "shard_dir": str(shard_dir)}
-    write_json(shard_dir / "comparison-summary.json", summary)
+    write_json(shard_dir / SHARD_SUMMARY_FILE, summary)
     return summary
 
 
@@ -1769,15 +1778,26 @@ def run_experiment(args):
             # pointer: report_experiment, the paired/cluster approval gates and
             # tad_staged_cluster all read its fields and compare it for
             # equality across evidence files. The per-chromosome view is
-            # written next to it as extra evidence, and a failing shard fails
-            # the run even when the aggregate passed.
+            # written next to it as extra evidence.
             sharded = compare_sharded(reference, candidate, root / "shards",
                                       shards=manifest.get("chrom_order"))
             comparison["shard_summary"] = {
                 "status": sharded["status"],
-                "path": str(root / "shards" / "comparison-summary.json"),
+                "path": str(root / "shards" / SHARD_SUMMARY_FILE),
                 "total_reference_tasks": sharded["total_reference_tasks"],
                 "total_candidate_tasks": sharded["total_candidate_tasks"]}
+            if sharded["status"] not in PASS:
+                # Mark the aggregate before it reaches disk. report_experiment
+                # gates on ``status`` alone and never inspects shard_summary, so
+                # a green aggregate beside a failed shard would persist an
+                # approved result that no shard agrees with. The write still
+                # happens: a failing run must leave evidence saying it failed.
+                comparison["status"] = "FAIL"
+                if comparison.get("first_divergence") is None:
+                    comparison["first_divergence"] = {
+                        "reason": "a per-chromosome shard failed",
+                        "task": next((chrom for chrom, item in sharded["shards"].items()
+                                      if item["status"] not in PASS), None)}
         write_json(destination, comparison)
         if not timing and sharded["status"] not in PASS:
             raise ValueError(f"sharded comparison failed; see {root / 'shards'}")

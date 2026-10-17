@@ -455,3 +455,75 @@ def test_a_longer_chromosome_name_wins_over_the_prefix_it_extends():
     assert benchmark_3dnetmod_staged.record_shard(
         {"task": ["preprocess", "HC04_A06_H1394_150_final.bed"]},
         {"HC04_A06", "HC04_A06B"}) == "HC04_A06"
+
+
+def test_reserved_global_name_cannot_be_requested_as_a_chromosome(tmp_path):
+    # "global" is the whole-genome shard, so a chromosome of that name would
+    # collide with it and its records would be silently mixed with tads.bed.
+    records = sharded_arm("HC04_A06")
+    with pytest.raises(ValueError, match="reserved for whole-genome"):
+        benchmark_3dnetmod_staged.compare_sharded(
+            *sharded_arms(tmp_path, records), tmp_path / "shards", ["HC04_A06", "global"])
+
+
+@pytest.mark.parametrize("name,expected", [
+    # A five-digit superregion number glued straight onto the chromosome ends it.
+    ("HiCHC04_A0600028_x.txt", "HC04_A06"),
+    ("HC04_A0612345_x.txt", "HC04_A06"),
+    ("Merged_Communities_HC04_A06H1394_150_final.txt", "HC04_A06"),
+])
+def test_five_digit_superregion_number_ends_the_chromosome_token(name, expected):
+    assert benchmark_3dnetmod_staged._chromosome_from_name(
+        name, {"HC04_A06"}) == expected
+
+
+@pytest.mark.parametrize("name", [
+    "HiCHC04_A060028_x.txt",    # four digits: still inside the token, not a boundary
+    "HC04_A061234_x.txt",
+    "HC04_A06123456.txt",       # six digits: not a region number either
+])
+def test_a_non_region_digit_run_does_not_end_the_chromosome_token(name):
+    with pytest.raises(ValueError, match="names no known chromosome"):
+        benchmark_3dnetmod_staged._chromosome_from_name(name, {"HC04_A06"})
+
+
+@pytest.mark.parametrize("payload", [None, 7, ["tads.bed"], {"tads.bed": 1}])
+def test_non_string_whole_genome_payload_raises_value_error_not_type_error(payload):
+    with pytest.raises(ValueError):
+        benchmark_3dnetmod_staged.record_shard({"task": ["t", payload]}, {"HC04_A06"})
+
+
+def test_stale_shard_sweep_keeps_the_summary_it_is_about_to_replace(tmp_path, monkeypatch):
+    # The sweep's wildcard also matches the summary file. If this run dies before
+    # rewriting it, the previous summary must still be there: a failed
+    # comparison must not leave the shard directory without any summary at all.
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    (shards / "comparison-HC04_OLD.json").write_text("{}")
+    (shards / "comparison-summary.json").write_text("{\"status\": \"EXACT_PASS\"}")
+    real_write, calls = benchmark_3dnetmod_staged.write_json, []
+
+    def write_then_fail(path, payload):
+        calls.append(Path(path).name)
+        if Path(path).name == benchmark_3dnetmod_staged.SHARD_SUMMARY_FILE:
+            raise OSError("simulated failure writing the summary")
+        return real_write(path, payload)
+
+    monkeypatch.setattr(benchmark_3dnetmod_staged, "write_json", write_then_fail)
+    with pytest.raises(OSError, match="simulated failure"):
+        benchmark_3dnetmod_staged.compare_sharded(
+            *sharded_arms(tmp_path, sharded_arm("HC04_A06")), shards, ["HC04_A06"])
+    assert calls[-1] == benchmark_3dnetmod_staged.SHARD_SUMMARY_FILE
+    # The stale per-chromosome shard was swept; the previous summary survived.
+    assert not (shards / "comparison-HC04_OLD.json").exists()
+    assert json.loads((shards / "comparison-summary.json").read_text()) == {"status": "EXACT_PASS"}
+
+
+def test_stale_shard_sweep_runs_to_completion(tmp_path):
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    (shards / "comparison-HC04_OLD.json").write_text("{}")
+    benchmark_3dnetmod_staged.compare_sharded(
+        *sharded_arms(tmp_path, sharded_arm("HC04_A06")), shards, ["HC04_A06"])
+    assert sorted(p.name for p in shards.glob("comparison-*.json")) == [
+        "comparison-HC04_A06.json", "comparison-global.json", "comparison-summary.json"]

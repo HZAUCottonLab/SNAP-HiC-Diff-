@@ -823,14 +823,12 @@ def test_prepare_still_rejects_a_config_outside_the_cpu_budget(tmp_path, monkeyp
 # Task 5: the verify run keeps the complete comparison.json at its old path and
 # additionally writes a per-chromosome shard view beside it.
 # ---------------------------------------------------------------------------
-def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkeypatch):
+def stub_verify_run(tmp_path, monkeypatch, records, chrom_order):
+    """Run verify against stub inventories; returns (experiment, bench, Namespace)."""
     import json
     from argparse import Namespace
     import benchmark_3dnetmod_staged as bench
-
-    from test_tad_staged_comparison import sharded_arm
-    records = sharded_arm("HC04_A06", "HC04_A07")
-    manifest = {**identity_manifest(), "chrom_order": ["HC04_A06", "HC04_A07"],
+    manifest = {**identity_manifest(), "chrom_order": chrom_order,
                 "code_dir": str(tmp_path / "cand"), "reference_code_dir": str(tmp_path / "ref"),
                 "settings": {"gamma_step": "0.1"}, "sample": "X",
                 "tags": ["tag", "gps", "mmcp", "hsvm"]}
@@ -857,16 +855,25 @@ def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkey
         "complete": True, "required_tasks": ["task"], "original_plan": ["window"]})
 
     bench.run_experiment(Namespace(command="verify", experiment=experiment, candidate_command=None))
+    return experiment, bench
+
+
+def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkeypatch):
+    import json
+    from test_tad_staged_comparison import sharded_arm
+    experiment, bench = stub_verify_run(
+        tmp_path, monkeypatch, sharded_arm("HC04_A06", "HC04_A07"), ["HC04_A06", "HC04_A07"])
 
     root = experiment.parent
     comparison = json.loads((root / "comparison.json").read_text())
     # The old path stays a complete comparison, not a pointer: report_experiment,
     # the cluster gates and report_tad_resources all read these fields.
+    count = len(sharded_arm("HC04_A06", "HC04_A07"))
     assert comparison["status"] == "EXACT_PASS"
-    assert len(comparison["comparisons"]) == len(records)
-    assert comparison["reference_tasks"] == len(records)
+    assert len(comparison["comparisons"]) == count
+    assert comparison["reference_tasks"] == count
     assert comparison["shard_summary"]["status"] == "EXACT_PASS"
-    assert comparison["shard_summary"]["total_reference_tasks"] == len(records)
+    assert comparison["shard_summary"]["total_reference_tasks"] == count
     assert (root / "shards" / "comparison-HC04_A06.json").is_file()
     assert (root / "shards" / "comparison-HC04_A07.json").is_file()
     assert (root / "shards" / "comparison-global.json").is_file()
@@ -874,3 +881,29 @@ def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkey
     assert sorted(summary["shards"]) == ["HC04_A06", "HC04_A07", "global"]
     # Still readable by the report path that consumes comparison.json.
     assert bench.report_experiment(experiment)["comparison"]["status"] == "EXACT_PASS"
+
+
+def test_a_failing_shard_is_persisted_as_a_failing_aggregate(tmp_path, monkeypatch):
+    import json
+    from test_tad_staged_comparison import sharded_arm
+    # HC04_A07 is planned but this inventory only carries HC04_A06 and the
+    # global products, so its shard is MISSING and the run must not survive
+    # with a green comparison.json on disk.
+    with pytest.raises(ValueError, match="sharded comparison failed"):
+        stub_verify_run(tmp_path, monkeypatch, sharded_arm("HC04_A06"), ["HC04_A06", "HC04_A07"])
+    import benchmark_3dnetmod_staged as bench
+    experiment = tmp_path / "results/experiment/experiment.json"
+
+    root = experiment.parent
+    comparison = json.loads((root / "comparison.json").read_text())
+    # The summary rolls the missing chromosome up to FAIL, and the aggregate
+    # agrees with it, so nothing downstream can read this file as an approval.
+    assert comparison["shard_summary"]["status"] == "FAIL"
+    summary = json.loads((root / "shards" / "comparison-summary.json").read_text())
+    assert summary["shards"]["HC04_A07"]["status"] == "MISSING"
+    assert comparison["status"] == "FAIL"
+    assert comparison["first_divergence"] == {
+        "reason": "a per-chromosome shard failed", "task": "HC04_A07"}
+    # The failing run still leaves evidence rather than nothing.
+    assert (root / "shards" / "comparison-HC04_A07.json").is_file()
+    assert bench.report_experiment(experiment)["comparison"]["status"] == "FAIL"
