@@ -679,12 +679,13 @@ def validate_descriptor(descriptor, command):
     if descriptor.get("schema_version") != 2 or descriptor.get("arm") not in {"R", "N"} or descriptor.get("repeat") not in {1, 2, 3}:
         raise ValueError("invalid cluster descriptor identity")
     cpus = descriptor["requested_cpus"]
-    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= 20:
+    from tad_staged_cluster import TOTAL_CPU_BUDGET, worker_budget
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or not 1 <= cpus <= max(TOTAL_CPU_BUDGET, 20):
         raise ValueError("invalid reviewed CPU allocation")
     if descriptor["role"] not in {"reference", "controller", "stage-controller"} or (
         descriptor["role"] == "reference" and (descriptor["arm"] != "R" or cpus != 20)) or (
         descriptor["role"] == "controller" and (descriptor["arm"] != "N" or cpus != 1)) or (
-        descriptor["role"] == "stage-controller" and (descriptor["arm"] != "N" or cpus > 19)):
+        descriptor["role"] == "stage-controller" and (descriptor["arm"] != "N" or cpus > worker_budget("cluster"))):
         raise ValueError("reviewed role/allocation conflict")
     if command != descriptor["child_argv"] or not Path(descriptor["cwd"]).is_absolute():
         raise ValueError("reviewed original command/cwd conflict")

@@ -3,8 +3,10 @@
 
 `run` submits/waits on the unallocated login host. Actual scientific validation
 and reporting execute in separate compute jobs, after timed jobs have finished.
-`launch` executes the candidate inside its reviewed allocation. N controller=1
-and remote stage jobs<=19; R runs alone in a single 20 CPU job.
+`launch` executes the candidate inside its reviewed allocation. N reserves one
+controller and shares the remainder (worker budget) across remote stage jobs;
+R runs alone in a single total-budget job. Budgets come from the environment so
+any genome can request the cores its experiment config declares.
 """
 from argparse import ArgumentParser
 from datetime import datetime, timezone
@@ -27,6 +29,20 @@ LEGACY_LIB = "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda
 LIVE = {"PENDING", "WAITING", "RUNNING", "SUSPENDED", "STOPPED"}
 FAILED = {"FAILED", "CANCELED", "CANCELLED", "ENDED"}
 SEQUENCE = (("R", 1), ("N", 1), ("N", 2), ("R", 2), ("R", 3), ("N", 3))
+# Global CPU budget, including the controller. Defaults keep the 20-CPU pilot.
+TOTAL_CPU_BUDGET = int(os.environ.get("TAD_TOTAL_CPU_BUDGET", "20"))
+CONTROLLER_CPUS = int(os.environ.get("TAD_CONTROLLER_CPUS", "1"))
+
+
+def worker_budget(mode):
+    """Worker-core ceiling for a launch mode; cluster reserves the controller."""
+    if mode == "cluster":
+        return TOTAL_CPU_BUDGET - CONTROLLER_CPUS
+    return TOTAL_CPU_BUDGET
+
+
+def accepts_worker_cpus(cpus):
+    return 1 <= int(cpus) <= worker_budget("cluster")
 
 
 def read_json(path):
@@ -309,11 +325,12 @@ def candidate_argv(manifest_path, output, mode, resume_path=None, resume=None):
         raise ValueError("manifest.run_root must match output")
     command = [workflow_python, "-m", "snakemake", "--snakefile", str(REPO / "rules/tad_staged.smk"),
         "--config", f"manifest={Path(manifest_path).resolve()}", f"output_dir={Path(output).resolve()}",
-        f"science_python={science_python}", "--cores", "20" if mode != "cluster" else "19",
-        "--resources", "tad_cpu=19", "--local-cores", "1", "--latency-wait", "60", "--scheduler", "greedy"]
+        f"science_python={science_python}", "--cores", str(worker_budget(mode)),
+        "--resources", f"tad_cpu={worker_budget('cluster')}", "--local-cores", str(CONTROLLER_CPUS),
+        "--latency-wait", "60", "--scheduler", "greedy"]
     if mode == "cluster":
         submit = shlex.join([workflow_python, str(Path(__file__).resolve()), "submit-worker", "--cpus", "{threads}", "--rule", "{rule}", "--jobscript"])
-        command += ["--executor", "cluster-generic", "--jobs", "19", "--cluster-generic-submit-cmd", submit,
+        command += ["--executor", "cluster-generic", "--jobs", str(worker_budget("cluster")), "--cluster-generic-submit-cmd", submit,
                     "--cluster-generic-status-cmd", shlex.join(["/bin/bash", str(REPO / "config/dsub_status.sh")])]
     if resume is not None:
         # Insert config values before --cores; --config accepts multiple values.
@@ -514,7 +531,7 @@ def _publish_worker_submission_locked(command, env, entry, logs, args):
 
 def submit_worker(args):
     source = Path(args.jobscript).resolve()
-    if REPO not in source.parents or not source.is_file() or not 1 <= args.cpus <= 19:
+    if REPO not in source.parents or not source.is_file() or not accepts_worker_cpus(args.cpus):
         raise ValueError("invalid worker script or CPU request")
     reviewed_bytes = source.read_bytes()
     source_hash = hashlib.sha256(reviewed_bytes).hexdigest()
@@ -658,8 +675,8 @@ def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep
         for job_id, cpus, rule, wrapper in rows:
             job = wait_for_job(job_id, runner=runner, sleep=sleep)
             record = resource_record(job, parent_job_id=root_job["jobId"], role=rule, expected_cpus=int(cpus))
-            if record["allocated_cpus"] > 19:
-                raise ValueError("worker allocation exceeds the 19-core staged budget")
+            if record["allocated_cpus"] > worker_budget("cluster"):
+                raise ValueError(f"worker allocation exceeds the {worker_budget('cluster')}-core staged budget")
             jobs.append(record)
             entry = read_json(Path(logs) / ("worker-index-" + job_id + ".json"))
             descriptor = read_json(entry["descriptor"])

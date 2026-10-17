@@ -26,6 +26,8 @@ import subprocess
 import sys
 import time
 
+import tad_staged_cluster as cluster
+
 REPO = Path(__file__).resolve().parents[1]
 REFERENCE_COMMIT = "7c4dd8a5f785b75bd7844c12c0eeaa2f2b146dcc"
 CODE_SUBDIR = Path("scripts/python3_3dnetmod")
@@ -409,8 +411,9 @@ def prepare(config, experiment):
     root.mkdir(parents=True, exist_ok=True)
     base_cfg = yaml.safe_load((REPO / cfg["base_config"]).read_text())
     tad = base_cfg["tad"]
-    if cfg["signal"] != "raw" or cfg["resolution"] != 4000 or cfg["total_cpus"] != 20 or cfg["controller_cpus"] != 1:
-        raise ValueError("pilot is fixed to raw/4000 and a 20 CPU total, including one controller")
+    if (cfg["signal"] != "raw" or cfg["resolution"] != 4000
+            or cfg["total_cpus"] != cluster.TOTAL_CPU_BUDGET or cfg["controller_cpus"] != cluster.CONTROLLER_CPUS):
+        raise ValueError(f"experiment config total_cpus/controller_cpus must match the {cluster.TOTAL_CPU_BUDGET}-CPU budget")
     if effective_d_config(tad["d"], 4000)["num_part"] != 20:
         raise ValueError("pilot must retain num_part=20")
     snapshots = export_sources(root / "sources", current_root=REPO / cfg.get("current_snapshot", "."))
@@ -430,7 +433,7 @@ def prepare(config, experiment):
     tags = list(namespace["create_tags"](str(settings_path)))[:4]
     manifest = {"schema_version": 1, "experiment_path": str(experiment), "sample": cfg["sample"], "signal": cfg["signal"],
         "resolution": cfg["resolution"], "regions": cfg["regions"], "reference_commit": REFERENCE_COMMIT,
-        "total_cpus": 20, "controller_cpus": 1, "numeric_atol": ATOL, "numeric_rtol": RTOL,
+        "total_cpus": cluster.TOTAL_CPU_BUDGET, "controller_cpus": cluster.CONTROLLER_CPUS, "numeric_atol": ATOL, "numeric_rtol": RTOL,
         "input_uri": cropped["input_uri"], "input_hashes": {"mcool": cropped["sha256"]},
         "input_provenance": cropped, "settings": settings, "settings_path": str(settings_path),
         "settings_sha256": sha256(settings_path),
@@ -1271,7 +1274,7 @@ def command_template(manifest, override=None):
     return override or manifest.get("candidate_command") or [manifest["workflow_python"], "-m", "snakemake",
         "--snakefile", str(REPO / "rules/tad_staged.smk"), "--scheduler", "greedy", "--config",
         "manifest={manifest}", "output_dir={output}", "science_python={science_python}", "--cores", "{threads}",
-        "--resources", "tad_cpu=19"]
+        "--resources", f"tad_cpu={cluster.worker_budget('cluster')}"]
 
 
 def candidate_command(template, *, manifest, output, mode):

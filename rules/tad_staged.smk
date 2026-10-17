@@ -7,6 +7,7 @@ import os
 PROJECT = Path(workflow.basedir).parent.resolve()
 sys.path.insert(0, str(PROJECT / "scripts"))
 from run_3dnetmod_staged import prepare_dependencies
+from tad_staged_cluster import worker_budget
 from tad_staged_config import check_resume, force_targets_applied, manifest_binding, owned_root, run_key, STAGE_DIRS
 
 # Only this standalone adapter has a single manifest; the core has none.
@@ -20,8 +21,10 @@ TAD_STAGED_PATTERN = str(_standalone_root)
 TAD_STAGED_PYTHON = config.get("science_python", str(PROJECT / ".snakemake/tad-staged-validation-20261012/bin/python"))
 TAD_STAGED_RUNNER = str(PROJECT / "scripts/run_3dnetmod_staged.py")
 TAD_STAGED_GAMMA_CPUS = int(config.get("gamma_cpus", 5))
-if not 1 <= TAD_STAGED_GAMMA_CPUS <= 19:
-    raise ValueError("gamma_cpus must be within the shared 19-CPU worker budget")
+# Worker core ceiling; the launcher renders the same budget into --cores/--resources.
+TAD_STAGED_WORKER_BUDGET = int(config.get("worker_budget", worker_budget("cluster")))
+if not 1 <= TAD_STAGED_GAMMA_CPUS <= TAD_STAGED_WORKER_BUDGET:
+    raise ValueError(f"gamma_cpus must be within the shared {TAD_STAGED_WORKER_BUDGET}-CPU worker budget")
 resume_path = config.get("resume_plan")
 hooks_disabled = getattr(getattr(workflow, "execution_settings", None), "no_hooks", False) or "--no-hooks" in sys.argv
 historical = any((_standalone_root / name).exists() for name in STAGE_DIRS)

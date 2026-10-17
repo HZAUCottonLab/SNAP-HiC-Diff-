@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+import tad_staged_cluster as cluster
+
 PROJECT = Path(__file__).resolve().parents[1]
 LIVE = {"RUNNING", "PENDING", "WAITING", "SUSPENDED", "STOPPED"}
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELED", "CANCELLED", "ENDED"}
@@ -74,7 +76,7 @@ def atomic_marker(path, value):
 
 
 def submit(cpus, rule, script):
-    if not re.fullmatch(r"[1-9][0-9]*", cpus) or int(cpus) > 19:
+    if not re.fullmatch(r"[1-9][0-9]*", cpus) or not cluster.accepts_worker_cpus(int(cpus)):
         raise ValueError("Invalid staged TAD CPU request: " + cpus)
     if not re.fullmatch(r"[A-Za-z0-9_]+", rule):
         raise ValueError("Invalid staged TAD rule name")

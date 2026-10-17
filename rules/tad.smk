@@ -138,6 +138,7 @@ if TAD.method == "legacy":
 if TAD.method == "staged":
     from pathlib import Path
     from run_3dnetmod_staged import prepare_dependencies
+    from tad_staged_cluster import worker_budget
     from tad_staged_config import (check_controller, check_resume, force_targets_applied,
         manifest_binding, owned_root, run_key, source_key, check_legacy_reuse, check_worker_budget, STAGE_DIRS)
 
@@ -152,8 +153,10 @@ if TAD.method == "staged":
     TAD_STAGED_PRODUCER = str(Path(SCRIPT_DIR) / "scripts/prepare_tad_staged.py")
     TAD_STAGED_HELPER = str(Path(SCRIPT_DIR) / "scripts/tad_staged_config.py")
     TAD_STAGED_GAMMA_CPUS = int(TAD_STAGED.get("gamma_cpus", 5))
-    if not 1 <= TAD_STAGED_GAMMA_CPUS <= 19:
-        raise ValueError("gamma_cpus must be within the shared 19-CPU worker budget")
+    # Declare the ceiling via config keys, else the cluster environment budget.
+    TAD_STAGED_WORKER_BUDGET = int(TAD_STAGED.get("worker_budget", worker_budget("cluster")))
+    if not 1 <= TAD_STAGED_GAMMA_CPUS <= TAD_STAGED_WORKER_BUDGET:
+        raise ValueError(f"gamma_cpus must be within the shared {TAD_STAGED_WORKER_BUDGET}-CPU worker budget")
     TAD_STAGED_SELECTED = TAD_STAGED.get("run_keys")
     if TAD_STAGED_SELECTED is not None:
         allowed = {run_key(sample, signal, TAD_LABELS[resolution])

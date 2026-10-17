@@ -215,7 +215,8 @@ def run(args):
                       sources=sources, workflow_python=str(cluster.WORKFLOW_PYTHON), science_python=str(cluster.SCIENCE_PYTHON),
                       expected_runtime=args.expected_runtime, uid=os.getuid(), user=getpass.getuser())
         launch_path = immutable(directory / "launch.json", launch)
-        receipt = dict(nonce=nonce, project=str(cluster.REPO), state="active", controller_cpus=1, worker_cpus=19,
+        receipt = dict(nonce=nonce, project=str(cluster.REPO), state="active", controller_cpus=cluster.CONTROLLER_CPUS,
+                       worker_cpus=cluster.worker_budget("cluster"),
                        uid=os.getuid(), user=getpass.getuser(), directory=str(directory), lock=str(lock_path),
                        launch_sha256=cluster.digest(launch_path))
         atomic_marker(lease_path, json.dumps(receipt) + "\n")
@@ -330,7 +331,7 @@ def worker_execute(args):
         label = descriptor["properties"]["wildcards"]["resolution_label"]
         estimate = cluster.read_json(Path(launch["directory"]) / "metadata.json")[str(int(label[:-2]) * 1000)]["estimated_bytes"]
         limit = float(job["resGroups"][0]["resLimit"]["mem"]) * 1024**2
-        if descriptor["cpus"] != 19 or limit < estimate:
+        if descriptor["cpus"] != cluster.worker_budget("cluster") or limit < estimate:
             raise ValueError("actual scale CPU/memory quota does not cover reviewed full reduction")
     immutable(Path(descriptor["outcome"]).with_suffix(".allocation.json"), job)
     # Preserve inherited reviewed numeric limits; exec keeps one allocation lifetime.
@@ -338,11 +339,13 @@ def worker_execute(args):
 
 
 def phase_argv(launch, invocation, targets, force=()):
+    budget = str(cluster.worker_budget("cluster"))
     command = [launch["workflow_python"], "-m", "snakemake", *map(str, targets),
                "--snakefile", str(cluster.REPO / "Snakefile"), "--configfile", launch["section"]["production_config"], str(invocation),
-               "--cores", "19", "--resources", "tad_cpu=19", "--local-cores", "1", "--jobs", "19", "--scheduler", "greedy",
+               "--cores", budget, "--resources", f"tad_cpu={budget}", "--local-cores", str(cluster.CONTROLLER_CPUS),
+               "--jobs", budget, "--scheduler", "greedy",
                "--executor", "cluster-generic", "--latency-wait", "60", "--rerun-incomplete",
-               "--set-threads", "tad_staged_global_scale=19", "--set-resources", "tad_staged_global_scale:tad_cpu=19",
+               "--set-threads", f"tad_staged_global_scale={budget}", "--set-resources", f"tad_staged_global_scale:tad_cpu={budget}",
                "--cluster-generic-submit-cmd", shlex.join([launch["workflow_python"], str(cluster.REPO / "scripts/tad_staged_cluster.py"), "submit-worker", "--cpus", "{threads}", "--rule", "{rule}", "--jobscript"]),
                "--cluster-generic-status-cmd", shlex.join(["/bin/bash", str(cluster.REPO / "config/dsub_status.sh")])]
     if force:
