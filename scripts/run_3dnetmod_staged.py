@@ -129,7 +129,9 @@ def plan_batches(chrom_superregions, batch_cpus, batch_size):
     """
     cpus = int(batch_cpus)
     size = int(batch_size)
-    if size < 1 or cpus < 1:
+    if size < 1:
+        raise ValueError("batch_size must be positive")
+    if cpus < 1:
         raise ValueError("batch_cpus must be positive")
     batches = []
     for chrom, names in chrom_superregions.items():
@@ -164,13 +166,17 @@ def validate_plan(run):
         raise ValueError("superregions must be assigned exactly once")
     # A too-small batch_size truncates a chromosome's superregion list, which is
     # only visible by grouping the batches: one chromosome must be one batch.
-    batched_by_chromosome = {}
+    grouped = {}
     for batch in run["batches"]:
-        batched_by_chromosome.setdefault(batch["chrom"], []).append(batch["id"])
-    for chrom, ids in batched_by_chromosome.items():
-        if len(ids) > 1:
-            raise ValueError("chromosome %s was split into %d batches (%s); "
-                             "each chromosome must form exactly one batch" % (chrom, len(ids), ", ".join(ids)))
+        grouped.setdefault(batch["chrom"], []).append(batch)
+    for chrom, batches in grouped.items():
+        if len(batches) > 1:
+            # The exactly-once check above already proved these batches partition
+            # this chromosome, so their combined length is the batch_size needed.
+            needed = sum(len(batch["superregions"]) for batch in batches)
+            raise ValueError("chromosome %s was split into %d batches (%s); each chromosome must form "
+                             "exactly one batch, which requires batch_size >= %d"
+                             % (chrom, len(batches), ", ".join(batch["id"] for batch in batches), needed))
     for name in chroms + list(by_id) + batch_ids:
         if not name or Path(name).name != name or name in (".", ".."):
             raise ValueError("unsafe task identifier: " + str(name))
