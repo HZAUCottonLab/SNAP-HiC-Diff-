@@ -750,6 +750,9 @@ def collect_arm_resources(arm, repeat, root_job, logs, *, runner=run_text, sleep
         "all_targets_finished": max(job["end"] for job in jobs),
         "mem_unit": "MB", "peak_job_mem_max_mb": max(job["mem_max_mb"] for job in jobs)}
     summary.update(summarize_costs(jobs))
+    summary["cpu_seconds_basis"] = (
+        "whole-run total (root role=reference)" if arm == "R"
+        else "worker-only (root role=controller, excluded from cpu_seconds)")
     return summary
 
 

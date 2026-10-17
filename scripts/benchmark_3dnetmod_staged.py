@@ -1743,8 +1743,12 @@ def run_experiment(args):
         env = execution_env(manifest["code_dir" if arm == "N" else "reference_code_dir"], root / ".runtime" / f"{args.command}-{arm}{index}")
         if timing:
             env["TAD_BENCHMARK_TIMING"] = "1"
+        if arm == "N":
+            env["TAD_TOTAL_CPU_BUDGET"] = str(cluster.TOTAL_CPU_BUDGET)
+            env["TAD_CONTROLLER_CPUS"] = str(cluster.CONTROLLER_CPUS)
         if args.command == "paired":
-            measurements = measured_run(command, REPO, env, trial_root / f"{arm}{index}.log")
+            arm_cpus = cluster.reference_cpus() if arm == "R" else cluster.worker_budget("cluster")
+            measurements = measured_run(command, REPO, env, trial_root / f"{arm}{index}.log", cpus=arm_cpus)
             measurements.update(arm=arm, repeat=index, instrumentation=False)
             write_json(root / "timings" / f"{arm}{index}.json", measurements)
         else:
