@@ -121,6 +121,25 @@ def scientific_fingerprint(value):
     return hashlib.sha256(json.dumps(clean(value), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def plan_batches(chrom_superregions, batch_cpus, batch_size):
+    """Split each chromosome's ordered superregions into bounded batches.
+
+    Purely data driven: the chromosome set and every chromosome's length come
+    from the supplied mapping, so this holds for any genome.
+    """
+    cpus = int(batch_cpus)
+    size = int(batch_size)
+    if size < 1 or cpus < 1:
+        raise ValueError("batch_cpus must be positive")
+    batches = []
+    for chrom, names in chrom_superregions.items():
+        for index in range(0, len(names), size):
+            chunk = names[index:index + size]
+            batches.append({"id": "%s-%04d" % (chrom, index // size), "chrom": chrom,
+                            "superregions": chunk, "cpus": min(cpus, len(chunk))})
+    return batches
+
+
 def validate_plan(run):
     chroms = run["chrom_order"]
     if len(chroms) != len(set(chroms)):
@@ -143,6 +162,15 @@ def validate_plan(run):
         raise ValueError("duplicate batch IDs")
     if sorted(assigned) != sorted(by_id):
         raise ValueError("superregions must be assigned exactly once")
+    # A too-small batch_size truncates a chromosome's superregion list, which is
+    # only visible by grouping the batches: one chromosome must be one batch.
+    batched_by_chromosome = {}
+    for batch in run["batches"]:
+        batched_by_chromosome.setdefault(batch["chrom"], []).append(batch["id"])
+    for chrom, ids in batched_by_chromosome.items():
+        if len(ids) > 1:
+            raise ValueError("chromosome %s was split into %d batches (%s); "
+                             "each chromosome must form exactly one batch" % (chrom, len(ids), ", ".join(ids)))
     for name in chroms + list(by_id) + batch_ids:
         if not name or Path(name).name != name or name in (".", ".."):
             raise ValueError("unsafe task identifier: " + str(name))
@@ -470,16 +498,9 @@ def prepare_run(raw, work):
     if not run.get("batches"):
         cpus = int(run.get("batch_cpus", 4))
         size = int(run.get("batch_size", cpus))
-        if size < 1 or cpus < 1:
-            raise ValueError("batch_cpus must be positive")
-        batches = []
-        for chrom in run["chrom_order"]:
-            names = [item["id"] for item in actual if item["chrom"] == chrom]
-            for index in range(0, len(names), size):
-                chunk = names[index:index + size]
-                batches.append({"id": "%s-%04d" % (chrom, index // size), "chrom": chrom,
-                                "superregions": chunk, "cpus": min(cpus, len(chunk))})
-        run["batches"] = batches
+        run["batches"] = plan_batches(
+            {chrom: [item["id"] for item in actual if item["chrom"] == chrom] for chrom in run["chrom_order"]},
+            cpus, size)
     validate_plan(run)
     from importlib.metadata import PackageNotFoundError, version
     packages = {}

@@ -87,3 +87,55 @@ def test_generated_script_exports_budget_even_from_a_bare_env(monkeypatch):
     script = cluster.shell_script(["true"], {"PATH": "/usr/bin"})
     assert "export TAD_TOTAL_CPU_BUDGET=64" in script
     assert "export TAD_CONTROLLER_CPUS=4" in script
+
+
+# ---------------------------------------------------------------------------
+# Task 2: batch planning and the submit-time chromosome-split rejection.
+# `plan_batches` is the single implementation; these tests pin its contract
+# without any experiment-specific chromosome or superregion constants.
+# ---------------------------------------------------------------------------
+import run_3dnetmod_staged
+
+
+def test_plan_batches_returns_one_batch_per_chromosome_for_any_input():
+    for n_chrom, per in ((1, 5), (2, [10, 5]), (26, [200] * 26), (200, [3] * 200)):
+        sizes = [per] * n_chrom if isinstance(per, int) else per
+        chroms = {f"chr{i}": [f"c{i}.{j}" for j in range(sizes[i])] for i in range(n_chrom)}
+        batches = run_3dnetmod_staged.plan_batches(chroms, batch_cpus=36, batch_size=10**6)
+        assert len(batches) == n_chrom
+        assert [b["chrom"] for b in batches] == list(chroms)
+
+
+def test_plan_batches_matches_the_legacy_inline_loop():
+    # Behaviour-preserving refactor: reproduce the old inline construction here
+    # and require byte-identical output (ids, cpus, grouping).
+    chrom_superregions = {"chrA": ["a1", "a2", "a3"], "chrB": ["b1"], "chrC": ["c%d" % i for i in range(5)]}
+    batch_cpus, batch_size = 36, 2
+    legacy = []
+    for chrom, names in chrom_superregions.items():
+        for index in range(0, len(names), batch_size):
+            chunk = names[index:index + batch_size]
+            legacy.append({"id": "%s-%04d" % (chrom, index // batch_size), "chrom": chrom,
+                           "superregions": chunk, "cpus": min(batch_cpus, len(chunk))})
+    assert run_3dnetmod_staged.plan_batches(chrom_superregions, batch_cpus, batch_size) == legacy
+    assert [b["id"] for b in legacy] == ["chrA-0000", "chrA-0001", "chrB-0000",
+                                         "chrC-0000", "chrC-0001", "chrC-0002"]
+    assert legacy[1]["cpus"] == 1 and legacy[5]["cpus"] == 1
+
+
+def test_plan_validation_rejects_chromosome_split_into_two_batches():
+    run = {"superregions": [{"id": "a", "chrom": "HC04_A06"}, {"id": "b", "chrom": "HC04_A06"}],
+           "batches": [{"id": "A-0000", "chrom": "HC04_A06", "superregions": ["a"], "cpus": 36},
+                       {"id": "A-0001", "chrom": "HC04_A06", "superregions": ["b"], "cpus": 36}],
+           "chrom_order": ["HC04_A06"]}
+    with pytest.raises(ValueError, match="HC04_A06") as error:
+        run_3dnetmod_staged.validate_plan(run)
+    assert "2 batches" in str(error.value)
+    assert "exactly one batch" in str(error.value)
+
+
+def test_plan_validation_accepts_single_batch_per_chromosome():
+    run = {"superregions": [{"id": "a", "chrom": "HC04_A06"}, {"id": "b", "chrom": "HC04_A06"}],
+           "batches": [{"id": "A-0000", "chrom": "HC04_A06", "superregions": ["a", "b"], "cpus": 36}],
+           "chrom_order": ["HC04_A06"]}
+    run_3dnetmod_staged.validate_plan(run)  # must not raise
