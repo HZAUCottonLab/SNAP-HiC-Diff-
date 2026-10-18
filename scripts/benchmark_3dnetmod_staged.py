@@ -1667,10 +1667,65 @@ def execution_identity(manifest, template):
         "input_hashes": manifest["input_hashes"], "config_sha256": manifest["config_sha256"]}
 
 
+DIVERGENCE_SAMPLE_LIMIT = 100
+
+
+def _contract_requires_work(contract):
+    """A coverage contract proves work even after its task list is compacted."""
+    if contract.get("required_tasks"):
+        return True
+    count = contract.get("required_task_count")
+    return not isinstance(count, bool) and isinstance(count, int) and count > 0
+
+
 def _science_validation_complete(comparison):
     contracts = comparison.get("coverage_contracts", [])
     return len(contracts) == 2 and all(contract and contract.get("complete") and
-        contract.get("required_tasks") and contract.get("original_plan") for contract in contracts) and comparison["status"] in PASS
+        _contract_requires_work(contract) and contract.get("original_plan")
+        for contract in contracts) and comparison["status"] in PASS
+
+
+def compact_coverage_contract(contract):
+    """Keep the coverage verdict, drop the per-task list the shards already hold.
+
+    At whole-genome scale the two required-task lists alone are several GB, and
+    the aggregate comparison is read whole by the paired and cluster gates.
+    """
+    compact = {key: value for key, value in contract.items() if key != "required_tasks"}
+    required = contract.get("required_tasks") or []
+    canonical = sorted(json.dumps(task, separators=(",", ":"), sort_keys=True) for task in required)
+    compact["required_task_count"] = len(required)
+    compact["required_tasks_sha256"] = hashlib.sha256(
+        json.dumps(canonical, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return compact
+
+
+def summarize_comparison(comparison, sharded):
+    """Roll per-task detail up to counts; the per-chromosome shards keep it.
+
+    Spec 5A requires the aggregate to hold pass/fail statistics only: the pilot
+    produced 346,258 task records in 231 MB, and whole genome is 114.9x that.
+    """
+    def sample(values):
+        values = list(values or [])
+        return values[:DIVERGENCE_SAMPLE_LIMIT]
+
+    summary = {key: value for key, value in comparison.items()
+               if key not in {"comparisons", "numeric_errors"}}
+    for field in ("missing_tasks", "extra_tasks"):
+        values = list(comparison.get(field) or [])
+        summary[field] = sample(values)
+        summary[field + "_total"] = len(values)
+    duplicates = list(comparison.get("duplicate_tasks") or [])
+    summary["duplicate_tasks"] = [sample(row) for row in duplicates]
+    summary["duplicate_tasks_total"] = sum(len(row) for row in duplicates)
+    summary["comparison_count"] = len(comparison.get("comparisons") or [])
+    summary["numeric_error_count"] = len(comparison.get("numeric_errors") or [])
+    summary["numeric_error_sample"] = sample(comparison.get("numeric_errors") or [])
+    summary["detail_location"] = sharded["shard_dir"]
+    summary["detail_semantics"] = ("per-task comparison records and numeric errors are only in the "
+                                   "shard files named by shard_summary and detail_location")
+    return summary
 
 
 def require_scientific_inventory(output, *, approved=None):
@@ -1768,7 +1823,8 @@ def run_experiment(args):
             destination = root / f"paired-comparison-{index}.json"
         else:
             # Recalculate instead of trusting either arm's claimed boolean.
-            contracts = [scientific_coverage(item["records"], manifest) for item in inventories]
+            contracts = [compact_coverage_contract(scientific_coverage(item["records"], manifest))
+                         for item in inventories]
             comparison["coverage_contracts"] = contracts
             actual_runtimes = [item.get("science_runtimes") for item in inventories]
             comparison["science_runtimes"] = actual_runtimes
@@ -1778,11 +1834,12 @@ def run_experiment(args):
                 isinstance(row["task"], list) and row["task"] and row["task"][0] == "trace")]
             destination = root / "comparison.json"
         if not timing:
-            # comparison.json stays the complete aggregate rather than a
-            # pointer: report_experiment, the paired/cluster approval gates and
-            # tad_staged_cluster all read its fields and compare it for
-            # equality across evidence files. The per-chromosome view is
-            # written next to it as extra evidence.
+            # comparison.json keeps the verdict and counts every gate reads
+            # (report_experiment, the paired/cluster approval gates and
+            # tad_staged_cluster all compare those fields for equality). Per-task
+            # detail goes to the per-chromosome shards: at whole-genome scale it
+            # is ~26 GB, past what the paired gate can load and the 1 GiB report
+            # limit the cluster path enforces. Spec 5A asks for statistics only.
             sharded = compare_sharded(reference, candidate, root / "shards",
                                       shards=manifest.get("chrom_order"))
             comparison["shard_summary"] = {
@@ -1802,6 +1859,8 @@ def run_experiment(args):
                         "reason": "a per-chromosome shard failed",
                         "task": next((chrom for chrom, item in sharded["shards"].items()
                                       if item["status"] not in PASS), None)}
+        if not timing:
+            comparison = summarize_comparison(comparison, sharded)
         write_json(destination, comparison)
         if not timing and sharded["status"] not in PASS:
             raise ValueError(f"sharded comparison failed; see {root / 'shards'}")

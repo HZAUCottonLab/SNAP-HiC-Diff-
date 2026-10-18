@@ -866,12 +866,16 @@ def test_verify_writes_shards_alongside_the_complete_comparison(tmp_path, monkey
 
     root = experiment.parent
     comparison = json.loads((root / "comparison.json").read_text())
-    # The old path stays a complete comparison, not a pointer: report_experiment,
-    # the cluster gates and report_tad_resources all read these fields.
+    # Every field the gates read stays in the aggregate; per-task detail moves to
+    # the shards, because at whole-genome scale it is ~26 GB (spec 5A).
     count = len(sharded_arm("HC04_A06", "HC04_A07"))
     assert comparison["status"] == "EXACT_PASS"
-    assert len(comparison["comparisons"]) == count
     assert comparison["reference_tasks"] == count
+    assert comparison["candidate_tasks"] == count
+    assert comparison["comparison_count"] == count
+    assert "comparisons" not in comparison
+    assert "numeric_errors" not in comparison
+    assert comparison["detail_location"] == str(root / "shards")
     assert comparison["shard_summary"]["status"] == "EXACT_PASS"
     assert comparison["shard_summary"]["total_reference_tasks"] == count
     assert (root / "shards" / "comparison-HC04_A06.json").is_file()
