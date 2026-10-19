@@ -24,9 +24,7 @@ def writable(path):
     project = SCRIPT.parents[1]
     roots = [project / name for name in ("tmp", "results", "logs")] + [Path("/tmp")]
     if "legacy" in path.parts or not any(root == resolved or root in resolved.parents for root in roots):
-        raise ValueError("production writes require new-account tmp/results/logs roots")
-    if "/share/home/xhhuang24/" in str(resolved):
-        raise ValueError("production writes cannot use old-account links")
+        raise ValueError("production writes require project tmp/results/logs roots")
     return resolved
 
 

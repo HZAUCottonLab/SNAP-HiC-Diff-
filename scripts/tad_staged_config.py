@@ -29,9 +29,16 @@ def run_key(sample, signal, resolution_label):
 
 
 def owned_root(path, project):
+    """Confine staged output to the project tree.
+
+    The earlier account-migration guard also rejected any path under
+    ``/share/home/xhhuang24/``. That prefix is now where this checkout lives,
+    so the check rejected every legal path and no staged run could start.
+    Containment in ``project`` is the property that actually matters.
+    """
     path = Path(path).resolve()
     project = Path(project).resolve()
-    if not path.is_relative_to(project) or "legacy" in path.parts or "/share/home/xhhuang24/" in str(path):
+    if not path.is_relative_to(project) or "legacy" in path.parts:
         raise ValueError("staged results must be in this account's project")
     return path
 

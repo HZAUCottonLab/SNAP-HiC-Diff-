@@ -757,8 +757,8 @@ def plan_resume(manifest: Path, run_root: Path) -> dict:
     if Path(raw["run_root"]).resolve() != root:
         raise ValueError("manifest.run_root must match recovery root")
     raw["run_root"] = str(root)
-    if "legacy" in root.parts or "/share/home/xhhuang24/" in str(root):
-        raise ValueError("recovery root must belong to the new account")
+    if "legacy" in root.parts:
+        raise ValueError("recovery root must not be a legacy path")
     checks = {"hashes": {}, "manifests": {}}
     if raw.get("purpose") == "production":
         from prepare_tad_staged import validate_production
@@ -841,9 +841,12 @@ def run_stage(stage, manifest, output_dir, threads, chrom=None, batch_id=None):
     expected = stage_directory(run, stage, chrom, batch_id)
     if output_dir != expected:
         raise ValueError("output directory differs from canonical task path: " + str(expected))
+    # Containment is established by the canonical task path above and by
+    # `safe_output`; the account-migration prefix guard rejected every legal
+    # path once this checkout moved under that same prefix.
     for path in (output_dir, Path(run["run_root"])):
-        if "legacy" in path.parts or "/share/home/xhhuang24/" in str(path):
-            raise ValueError("output must belong to the new account")
+        if "legacy" in path.parts:
+            raise ValueError("output must not be a legacy path")
     output_dir.mkdir(parents=True, exist_ok=True)
     success = output_dir / "manifest.json"
     try:
