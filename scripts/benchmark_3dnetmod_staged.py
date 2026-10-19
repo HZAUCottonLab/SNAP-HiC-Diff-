@@ -1829,11 +1829,15 @@ def run_experiment(args):
         reference, candidate = trial_root / f"R{index}", trial_root / f"N{index}"
         if not reference.is_dir() or not candidate.is_dir():
             continue
-        # One load, reused by the comparison and the shard pass. Reloading each
-        # of those kept a second and third copy of both whole-genome arms (28 M
-        # records each) resident at once and overflowed the allocation.
+        # One load, reused by the comparison and the shard pass.
+        # `require_scientific_inventory` already returns the payload that holds
+        # `records`; re-reading the same file through `_inventory` kept a second
+        # copy of both whole-genome arms resident at once (about 14 M records
+        # per arm at 8 kb) and overflowed the allocation.
         inventories = [require_scientific_inventory(path, approved=approved) for path in (reference, candidate)]
-        loaded = [_inventory(path) for path in (reference, candidate)]
+        # Same base `_inventory` would have derived: the arm directory.
+        loaded = [(Path(path).resolve(), payload["records"])
+                  for path, payload in zip((reference, candidate), inventories)]
         comparison = compare_runs(reference, candidate, records=loaded)
         comparison.update(experiment_sha256=sha256(args.experiment), execution_identity=identity,
                           repeat=index, effective_candidate_template=list(template))
