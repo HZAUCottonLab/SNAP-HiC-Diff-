@@ -46,15 +46,25 @@ def sha256(path):
 
 
 def write_json(path, payload):
+    """Stream the document to disk; never materialise one giant string.
+
+    A whole-genome arm holds ~28 M records. ``json.dumps`` would build the
+    entire compact text (tens of GB) and then ``write_text`` would encode a
+    second copy, so the write alone could exceed a 37-CPU allocation.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
     temporary.replace(path)
 
 
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    """Stream the document in; ``read_text`` would hold a second full copy."""
+    with Path(path).open(encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 def safe_output(path):
@@ -173,10 +183,15 @@ def _record_value(base, record):
     raise ValueError(f"unknown artifact format: {fmt}")
 
 
-def compare_runs(reference: Path, candidate: Path) -> dict:
-    """Complete-task science comparison. Never auto-waive stochastic differences."""
+def compare_runs(reference: Path, candidate: Path, records=None) -> dict:
+    """Complete-task science comparison. Never auto-waive stochastic differences.
+
+    ``records`` carries ``(base, records)`` pairs already in memory. The verify
+    tail loads both arms once and reuses them here and in ``compare_sharded``;
+    reloading would keep a second copy of every arm resident at the same time.
+    """
     import numpy as np
-    bases_records = [_inventory(reference), _inventory(candidate)]
+    bases_records = list(records) if records is not None else [_inventory(reference), _inventory(candidate)]
     keyed, duplicate = [], []
     for base, records in bases_records:
         keys = [json.dumps(row["task"], separators=(",", ":")) for row in records]
@@ -344,7 +359,7 @@ def _shard_records(base, records):
 
 
 def compare_sharded(reference: Path, candidate: Path, shard_dir: Path,
-                    shards: list[str] | None = None) -> dict:
+                    shards: list[str] | None = None, records=None) -> dict:
     """Compare two complete arms one chromosome at a time.
 
     Each shard reuses ``compare_runs`` on a temporary inventory, so there is one
@@ -354,7 +369,7 @@ def compare_sharded(reference: Path, candidate: Path, shard_dir: Path,
     """
     reference, candidate = Path(reference), Path(candidate)
     shard_dir = safe_output(shard_dir)
-    arms = [_inventory(reference), _inventory(candidate)]
+    arms = list(records) if records is not None else [_inventory(reference), _inventory(candidate)]
     known = set(shards or ())
     for _, records in arms:
         known.update(row["task"][2] for row in records
@@ -1814,8 +1829,12 @@ def run_experiment(args):
         reference, candidate = trial_root / f"R{index}", trial_root / f"N{index}"
         if not reference.is_dir() or not candidate.is_dir():
             continue
+        # One load, reused by the comparison and the shard pass. Reloading each
+        # of those kept a second and third copy of both whole-genome arms (28 M
+        # records each) resident at once and overflowed the allocation.
         inventories = [require_scientific_inventory(path, approved=approved) for path in (reference, candidate)]
-        comparison = compare_runs(reference, candidate)
+        loaded = [_inventory(path) for path in (reference, candidate)]
+        comparison = compare_runs(reference, candidate, records=loaded)
         comparison.update(experiment_sha256=sha256(args.experiment), execution_identity=identity,
                           repeat=index, effective_candidate_template=list(template))
         if timing:
@@ -1841,7 +1860,7 @@ def run_experiment(args):
             # is ~26 GB, past what the paired gate can load and the 1 GiB report
             # limit the cluster path enforces. Spec 5A asks for statistics only.
             sharded = compare_sharded(reference, candidate, root / "shards",
-                                      shards=manifest.get("chrom_order"))
+                                      shards=manifest.get("chrom_order"), records=loaded)
             comparison["shard_summary"] = {
                 "status": sharded["status"],
                 "path": str(root / "shards" / SHARD_SUMMARY_FILE),
