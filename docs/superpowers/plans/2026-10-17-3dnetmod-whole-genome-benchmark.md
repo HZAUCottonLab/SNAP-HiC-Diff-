@@ -479,7 +479,13 @@ git commit -m "feat: report controller and queue cost separately from worker cos
 
 ---
 
-### Task 7: 预检、冷启动与两对实验
+### Task 7: 预检、冷启动与三对实验
+
+> **裁决 D1（2026-10-19）**：本任务按 **3 对**执行（R1/N1、R2/N2、R3/N3）。
+> 依据：`benchmark_3dnetmod_staged.py:1796` 的 `sequence` 与
+> `report_tad_resources.py:166` 的 `scientific_gate` 都要求 `repeat={1,2,3}` 三对齐全，
+> 两对永远无法通过科学门，M 档的 `require_controlled_pairs` 也无法放行。
+> 下文的「第 2 对」「两对」一律按三对理解。
 
 **Files:**
 - Create: `docs/performance/3dnetmod-whole-genome-benchmark-results.md`
@@ -510,9 +516,11 @@ Expected: 全部 PASS，零失败
 Run: R 与 N 的 `compare_sharded`，检查 `status == "EXACT_PASS"` 且 26 个分片齐全。
 同时核对 R 臂 `input_identity` 与 N 臂 manifest 指向同一份 mcool。
 
-- [ ] **Step 5: 跑第 2 对（R2 / N2）**
+- [ ] **Step 5: 跑第 2、3 对（N2/R2、R3/N3）**
 
-仅在 Step 4 通过后执行。第 2 对必须独立冷启动，不得复用第 1 对的产物计入计时。
+仅在 Step 4 通过后执行。`run_experiment` 的实测顺序是
+`R1 → N1 → N2 → R2 → R3 → N3`（交替配对，抵消缓存与节点漂移）。
+每一对都必须独立冷启动，不得复用上一对的产物计入计时。
 
 - [ ] **Step 6: 汇总并写入结果文档**
 
@@ -521,7 +529,7 @@ Run: R 与 N 的 `compare_sharded`，检查 `status == "EXACT_PASS"` 且 26 个�
 | 臂 | 对次 | wall (s) | CPU 秒 | 平均活跃核 | 峰值并发核 | 核时 (allocated) | 峰值 RSS | 峰值 PSS | 队列等待 |
 |---|---|---|---|---|---|---|---|---|---|
 
-并另列控制器 CPU、中间产物文件数与字节数、mcool 读取量；两对取中位数与区间。
+并另列控制器 CPU、中间产物文件数与字节数、mcool 读取量；三对取中位数与区间。
 
 - [ ] **Step 7: 提交结果**
 
@@ -581,55 +589,74 @@ git commit -m "docs: record L128 whole-genome R/N benchmark results"
 同一时刻在飞的总核数不超过 36。因此 36 核的 build/gps 作业会彼此串行，
 而 1 核的 qc/hsvm 作业可以 36 个同时跑——**这正是 N 臂相对 R 臂的结构性差异**。
 
-### 补充 Task 8：让计时路径能选 executor
+### 补充 Task 8：多作业档走既有 `cluster` 子命令，不新增 executor 开关
+
+> **实施中修正（2026-10-19）**：本节最初写的是「给 `command_template` 加 `executor` 关键字」。
+> 核实后确认该设计不可行：`tad_staged_cluster.py:launch()` 在 `mode="cluster"` 时
+> 只设置 `TAD_CLUSTER_LOG_DIR`，**不创建** `root-descriptor.json`；
+> 而 `submit_worker` → `worker_observation`（`:447-451`）一进来就
+> `read_json(logs/"root-descriptor.json")`，会直接 `FileNotFoundError`。
+> 根描述符只有 `_orchestrate_locked` 里的 `prepare_root_observation`（`:418-444`）才写。
+> 也就是说 **多作业档只能走编排器 `tad_staged_cluster.py run`**，不能靠给计时路径加参数实现。
+> 这也解释了为什么 `benchmark_3dnetmod_staged.py cluster` 是独立子命令。
 
 **Files:**
-- Modify: `scripts/benchmark_3dnetmod_staged.py:1607-1622`（`command_template` / `candidate_command`）
-- Modify: `scripts/benchmark_3dnetmod_staged.py:1893-1910`（argparse，`verify`/`paired` 增加 `--n-executor`）
-- Modify: `scripts/run_whole_genome_benchmark.py:32`（`STAGES` 增加 `cluster`）
-- Test: `test/tad/test_benchmark_3dnetmod_staged.py`
+- Modify: `scripts/run_whole_genome_benchmark.py`（`STAGES` 增加 `report`、`cluster` 两个阶段；
+  该文件**不在** `execution_hashes`/`wrapper_hashes` 内，改它不会让已 prepare 的实验失效）
+- 不改 `scripts/benchmark_3dnetmod_staged.py`、`scripts/tad_staged_cluster.py`、
+  `scripts/report_tad_resources.py` —— 多作业档复用既有实现
 
 **Interfaces:**
-- Consumes: `tad_staged_cluster.candidate_argv(manifest_path, output, mode)` 已实现的 cluster argv 构造。
-- Produces: `command_template(manifest, override=None, *, executor="local")`；
-  `executor="cluster"` 时在 argv 尾部追加
-  `--executor cluster-generic --jobs {threads} --cluster-generic-submit-cmd ... --cluster-generic-status-cmd ...`。
-  新增的这几个参数必须同时登记进 `manifest["scheduling_only_args"]`，
-  否则 `execution_identity()` 会把它判成科学模板变化而拒绝计时（见 `:1637-1646` 的剥离逻辑）。
+- Consumes: `tad_staged_cluster.py run --experiment <experiment.json> --controlled-report <report.json>`，
+  由 `benchmark_3dnetmod_staged.py cluster` 转发；
+  `report_tad_resources.py`（非 cluster 模式）产出 `--controlled-report` 所需的 `controlled_admission_receipt`。
+- Produces: `results/.../<root>/cluster/{R1,N1,N2,R2,R3,N3}/resources.json` 与
+  `<root>/cluster/comparison-{1,2,3}.json`。
 
-- [ ] **Step 1: 写失败测试**
+**关键约束（来自代码，不是选择）：**
 
-```python
-def test_cluster_executor_is_scheduling_only(manifest_fixture):
-    local = command_template(manifest_fixture)
-    cluster = command_template(manifest_fixture, executor="cluster")
-    assert "--executor" not in local
-    assert cluster[:len(local)] == local
-    assert cluster[-2:] == ["--jobs", "36"]
-    # 科学身份必须一致：剥离调度参数后两者相同
-    assert strip_scheduling_args(cluster, manifest_fixture) == local
-```
+1. `orchestrate` 要求**登录节点**（`:913-915`），并持有
+   `logs/3dnetmod-snakemake-10mb/control/orchestration.lock` 非阻塞锁。
+   因此 `cluster` 阶段**不是 dsub 作业**，必须在登录节点同步执行。
+2. `orchestrate` 要求 `--controlled-report` 通过
+   `require_controlled_receipt`（`report_tad_resources.py:73-96`），该回执只在
+   S 档 3 对全部 PASS 后才会带 `controlled_admission_receipt`。
+   所以 M 档必须排在 `paired` + `report` 之后（D3）。
+3. `cluster` 阶段的 R1/N1…N3 顺序由 `tad_staged_cluster.SEQUENCE`
+   固定为 `R1 N1 N2 R2 R3 N3`，与 S 档一致。
+4. 每对之间要跑一次 `preflight`（1 核）与 `finalize-arm`（1 核），
+   这些是编排器内部提交的，不归驱动管。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [ ] **Step 1: 在驱动里加两个阶段**
 
-Run: `python -m pytest test/tad/test_benchmark_3dnetmod_staged.py::test_cluster_executor_is_scheduling_only -q`
-Expected: FAIL，`command_template() got an unexpected keyword argument 'executor'`
+`STAGES = ("prepare", "disk", "verify", "paired", "report", "cluster", "summary")`。
 
-- [ ] **Step 3: 实现**
+`report` 阶段：提交一个 1 核作业跑
+`report_tad_resources.py --experiment ... --base-report <root>/report-base.json
+--observations ... --scheduler-records ... --timings ... --output <root>/controlled-report.json`。
+`--observations`/`--scheduler-records`/`--timings` 的具体索引文件由
+`tad_staged_cluster` 在 S 档结束时写出的 `*-index.json` 决定，实施时以实际产物为准。
 
-`command_template` 增加 `executor` 关键字；`executor == "cluster"` 时复用
-`tad_staged_cluster.candidate_argv` 的同一组参数，不复制字符串。
-`run_experiment` 把 `--n-executor` 透传给 `candidate_command`。
+`cluster` 阶段：**登录节点**直接执行
+`tad_staged_cluster.py run --experiment <experiment.json> --controlled-report <controlled-report.json>
+--poll-seconds <p> --timeout-seconds <t>`，不包进 `submit()`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [ ] **Step 2: 验证阶段顺序会拒绝跳档**
 
-Run: `python -m pytest test/tad/test_benchmark_3dnetmod_staged.py -q`
-Expected: PASS
+在没有 `controlled-report.json` 时直接跑 `cluster` 阶段，必须报错退出而不是空跑。
+期望：`ValueError: missing/conflicting compute full-science/controlled-pair receipt`。
 
-- [ ] **Step 5: 冻结边界**
+- [ ] **Step 3: 运行已有测试**
 
-`execution_hashes` 已覆盖 `benchmark_3dnetmod_staged.py`，改动后必须重新 `prepare`。
-旧实验根保留为证据，不覆盖。
+Run: `python -m pytest test/tad/test_tad_staged_benchmark.py test/tad/test_tad_staged_cluster.py -q`
+Expected: PASS（`test_public_cluster_rejects_allocated_compute_controller` 为既有失败，见账本）
+
+- [ ] **Step 4: 冻结边界**
+
+`run_whole_genome_benchmark.py` 不在冻结清单内，改它不影响 S 档已 prepare 的实验。
+但若在 S 档**运行期间**改动 `benchmark_3dnetmod_staged.py`、`tad_staged_cluster.py`
+或 `report_tad_resources.py`，`verify_frozen_sources` 会在下一次冻结检查时报错。
+M 档实施必须在 S 档全部结束后进行。
 
 ---
 
