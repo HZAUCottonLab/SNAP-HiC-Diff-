@@ -656,7 +656,7 @@ def prepare_manifest_only(config, experiment=None):
     cfg = yaml.safe_load(config.read_text())
     base_cfg = yaml.safe_load((REPO / cfg["base_config"]).read_text())
     tad = base_cfg["tad"]
-    if (cfg["signal"] != "raw" or cfg["resolution"] != 4000
+    if (cfg["signal"] != "raw"
             or cfg["total_cpus"] != cluster.TOTAL_CPU_BUDGET or cfg["controller_cpus"] != cluster.CONTROLLER_CPUS):
         raise ValueError(f"experiment config total_cpus/controller_cpus must match the {cluster.TOTAL_CPU_BUDGET}-CPU budget")
     worker_cpus = cluster.worker_budget("cluster")
@@ -668,8 +668,8 @@ def prepare_manifest_only(config, experiment=None):
             f"batch_cpus={cfg['batch_cpus']} must be within the {worker_cpus}-CPU worker budget "
             f"(total_cpus={cluster.TOTAL_CPU_BUDGET} minus controller_cpus={cluster.CONTROLLER_CPUS}); "
             "the settings file and the R arm both take their processor count from batch_cpus")
-    if effective_d_config(tad["d"], 4000)["num_part"] != 20:
-        raise ValueError("pilot must retain num_part=20")
+    if effective_d_config(tad["d"], int(cfg["resolution"]))["num_part"] != 20:
+        raise ValueError("this experiment requires num_part=20 at its resolution")
     whole_genome = bool(cfg.get("whole_genome"))
     manifest = {"schema_version": 1, "sample": cfg["sample"], "signal": cfg["signal"],
         "resolution": cfg["resolution"], "reference_commit": REFERENCE_COMMIT,
