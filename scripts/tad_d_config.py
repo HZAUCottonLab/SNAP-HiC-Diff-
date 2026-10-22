@@ -64,12 +64,20 @@ def validate_d_config(values):
     _five_numbers(values, "size_bins", 1, integers=True)
     _five_numbers(values, "variance_thresholds", 0)
     overrides = values["resolution_overrides"]
-    if not isinstance(overrides, dict) or len(overrides) != 1:
+    # Keyed by resolution; consumers look the active resolution up in this map.
+    # More than one key is legitimate because Snakemake deep-merges config
+    # files, so a derived config can contribute an extra resolution (Akita
+    # maps run at 4096) alongside the default 4000.
+    if not isinstance(overrides, dict) or not overrides:
         _invalid("resolution_overrides")
-    resolution, override = next(iter(overrides.items()))
-    if resolution not in (4000, "4000") or not isinstance(override, dict):
-        _invalid("resolution_overrides")
-    if set(override) != {"size_threshold_bins", "variance_thresholds"}:
-        _invalid("resolution_overrides")
-    _integer(override, "size_threshold_bins", 1)
-    _five_numbers(override, "variance_thresholds", 0)
+    for resolution, override in overrides.items():
+        try:
+            resolution_int = int(resolution)
+        except (TypeError, ValueError):
+            _invalid("resolution_overrides")
+        if resolution_int <= 0 or not isinstance(override, dict):
+            _invalid("resolution_overrides")
+        if set(override) != {"size_threshold_bins", "variance_thresholds"}:
+            _invalid("resolution_overrides")
+        _integer(override, "size_threshold_bins", 1)
+        _five_numbers(override, "variance_thresholds", 0)

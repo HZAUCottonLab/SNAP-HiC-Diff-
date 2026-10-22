@@ -1,0 +1,14 @@
+# Control/perturbed pairs for the Akita benchmark.
+#
+# Each simulation writes <prefix>.ctrl.cool and <prefix>.pert.cool, entering
+# the pipeline as <prefix>_ctrl and <prefix>_pert.
+#
+#   ctcf_insert  : a CTCF motif inserted at the region centre -- positive case
+#   identity     : byte-identical control and treatment -- false-positive test
+comparisons:
+  - name: "ctcf_insert_ctrl_vs_pert"
+    sample_a: "ctcf_insert_ctrl"
+    sample_b: "ctcf_insert_pert"
+  - name: "identity_ctrl_vs_pert"
+    sample_a: "identity_ctrl"
+    sample_b: "identity_pert"

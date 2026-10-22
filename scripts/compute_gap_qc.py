@@ -79,12 +79,30 @@ def find_breakpoint_by_gradient(sorted_signal, min_gradient_ratio):
 
 
 def detect_gaps_in_window(bin_starts, bin_ends, cov_bal, win_start, win_end,
-                           gradient_threshold, min_low_ratio):
-    """Detect gap bins in a window using balanced coverage (ICE) gradient analysis."""
+                           gradient_threshold, min_low_ratio,
+                           value_type="counts", missing_bins=None):
+    """Detect gap bins in a window.
+
+    Two regimes, because the signal means different things:
+
+    ``counts`` -- real Hi-C. A gap is a cliff in balanced coverage, found by a
+    gradient discontinuity in the sorted coverage profile.
+
+    ``log2_oe`` -- a predicted map. Coverage is a SUM OF LOG RATIOS: it is
+    signed, crosses zero smoothly, and the ratio test below treats any crossing
+    as an infinite gradient. That labels a large fraction of an ordinary window
+    as a gap. For these maps a gap means genuinely absent data, which is a bin
+    whose entire row is NaN, so it is read from ``missing_bins`` instead.
+    """
     mask = (bin_starts >= win_start) & (bin_ends <= win_end)
     idx = np.where(mask)[0]
     if len(idx) < 10:
         return np.array([], dtype=int)
+
+    if value_type == "log2_oe":
+        if missing_bins is None:
+            return np.array([], dtype=int)
+        return np.sort(idx[missing_bins[idx]])
 
     starts_win = bin_starts[idx]
     cov_win = cov_bal[idx]
@@ -116,7 +134,7 @@ def process_chromosome(balanced_cool_path, outdir, chrom, sample,
                        dynamic_raw_sum_cpm_pct,
                        max_bad_bin_frac,
                        nan_abnormal_threshold,
-                       log_file, n_jobs):
+                       log_file, n_jobs, value_type="counts"):
     """
     Process one chromosome: gap detection + per-window QC.
     Writes gap.tsv and window_qc.tsv.
@@ -130,6 +148,10 @@ def process_chromosome(balanced_cool_path, outdir, chrom, sample,
     mat_bal = clr.matrix(balance=True, sparse=True).fetch(chrom)
     ice_dense = mat_bal.toarray().astype(np.float64)
     cov_bal = np.nansum(ice_dense, axis=1).astype(np.float64)
+
+    # Bins with no data at all. For a predicted map this is the real gap
+    # definition; the coverage cliff heuristic is meaningless on signed values.
+    missing_bins = np.all(np.isnan(ice_dense), axis=1)
 
     bins_df = clr.bins().fetch(chrom)
     bin_starts = bins_df["start"].to_numpy(dtype=np.int64)
@@ -187,6 +209,7 @@ def process_chromosome(balanced_cool_path, outdir, chrom, sample,
             bin_starts, bin_ends, cov_bal,
             w["genomic_start"], w["genomic_end"],
             gradient_threshold, min_low_ratio,
+            value_type=value_type, missing_bins=missing_bins,
         )
         n_gaps = len(gap_bin_global)
 
@@ -339,7 +362,7 @@ def main(chroms, sample, balanced_cool_files, outdir,
          dynamic_raw_sum_cpm_pct,
          max_bad_bin_frac,
          nan_abnormal_threshold,
-         log_file, n_jobs):
+         log_file, n_jobs, value_type="counts"):
     Path(log_file).parent.mkdir(parents=True, exist_ok=True)
 
     for i, chrom in enumerate(chroms):
@@ -358,6 +381,7 @@ def main(chroms, sample, balanced_cool_files, outdir,
             nan_abnormal_threshold=nan_abnormal_threshold,
             log_file=log_file,
             n_jobs=n_jobs,
+            value_type=value_type,
         )
         if not ok:
             print(f"[ERROR] Failed chromosome: {chrom}")
@@ -389,6 +413,9 @@ if __name__ == "__main__":
                         help="Upper band zero+NaN fraction threshold for is_abnormal (default: 0.50).")
     parser.add_argument("--log-file", required=True)
     parser.add_argument("--n-jobs", type=int, default=10)
+    parser.add_argument("--value-type", default="counts",
+                        choices=["counts", "log2_oe"],
+                        help="log2_oe: gap = all-NaN row, not a coverage cliff")
     args = parser.parse_args()
 
     # Resolve dynamic pct: --no-dynamic overrides the flag value
@@ -408,4 +435,5 @@ if __name__ == "__main__":
         nan_abnormal_threshold=args.nan_abnormal_threshold,
         log_file=args.log_file,
         n_jobs=args.n_jobs,
+        value_type=args.value_type,
     ) else 1)

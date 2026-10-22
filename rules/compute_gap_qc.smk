@@ -33,6 +33,7 @@ checkpoint compute_gap_qc:
         dynamic_raw_sum_cpm_pct=config["qc"]["dynamic_raw_sum_cpm_pct"],
         max_bad_bin_frac=config["qc"]["max_bad_bin_frac"],
         nan_abnormal_threshold=config["nan_density_breakpoint"]["abnormal_threshold"],
+        value_type=lambda w: get_sample_value_type(w.sample),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -61,6 +62,7 @@ checkpoint compute_gap_qc:
             --dynamic-raw-sum-cpm-pct {params.dynamic_raw_sum_cpm_pct} \
             --max-bad-bin-frac {params.max_bad_bin_frac} \
             --nan-abnormal-threshold {params.nan_abnormal_threshold} \
+            --value-type "{params.value_type}" \
             --log-file "{log}" \
             --n-jobs {threads} \
             > "{log}" 2>&1

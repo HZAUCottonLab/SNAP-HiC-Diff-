@@ -25,7 +25,8 @@ rule compute_oe_matrix:
         config["parallel"]["threads_per_job"]
     params:
         chroms = CHROMS,
-        outdir = OUTDIR
+        outdir = OUTDIR,
+        value_type = lambda w: get_sample_value_type(w.sample)
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -50,6 +51,7 @@ rule compute_oe_matrix:
             --outdir {params.outdir} \
             --inputs $INPUTS \
             --expected $EXPECTED \
+            --value-type "{params.value_type}" \
             --log "{log}" \
             > "{log}" 2>&1
 

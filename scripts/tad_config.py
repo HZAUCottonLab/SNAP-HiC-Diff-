@@ -63,8 +63,15 @@ def _parse_tad_settings(config):
     if method not in ("legacy", "staged"):
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.method must be legacy or staged")
 
-    if set(resolutions) != {4000, 8000, 20000} or len(resolutions) != 3:
-        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions must be 4000,8000,20000")
+    # The default trio is 4000/8000/20000. Akita-predicted maps are binned at
+    # 4096 bp, so any three distinct positive resolutions that the converter
+    # also produces are accepted; the subset check below still enforces that.
+    if len(set(resolutions)) != 3 or any(
+        isinstance(r, bool) or not isinstance(r, int) or r <= 0 for r in resolutions
+    ):
+        raise TadConfigError(
+            "ERROR[TAD_CONFIG_INVALID] tad.resolutions must be three distinct positive integers"
+        )
     if any(resolution not in config["convert"]["resolutions"] for resolution in resolutions):
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions require convert.resolutions")
     if set(signals) != {"raw", "balanced"} or len(signals) != 2:

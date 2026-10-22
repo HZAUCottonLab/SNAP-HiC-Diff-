@@ -12,3 +12,15 @@ logs/
 
 # Subagent development scratch state
 .superpowers/
+
+# Akita perturbation benchmark: large or regenerable assets
+akita_perturb/.venv/
+akita_perturb/weights/
+akita_perturb/ref/
+akita_perturb/vendor/
+akita_perturb/results/
+
+# Akita benchmark run outputs
+results_background/
+results_nullbg/
+tmp/*.chrom.sizes

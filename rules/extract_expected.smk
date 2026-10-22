@@ -26,7 +26,8 @@ rule extract_expected_tsv:
     params:
         nproc = config["hictk"]["threads"],
         chroms = " ".join(CHROMS),
-        outdir = OUTDIR
+        outdir = OUTDIR,
+        value_type = lambda w: get_sample_value_type(w.sample)
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -39,6 +40,15 @@ rule extract_expected_tsv:
 
         echo "[INFO] Sample: $SAMPLE"
         echo "[INFO] Chromosomes: {params.chroms}"
+
+        if [ "{params.value_type}" = "log2_oe" ]; then
+            # Distance-stratified expected values are derived from raw counts.
+            # An Akita map is already O/E, so there is no expected vector to
+            # estimate; downstream reads the unit weight instead.
+            echo "[INFO] log2_oe input: no expected vector needed"
+            touch "{output.manifest}"
+            exit 0
+        fi
 
         for CHR in {params.chroms}; do
             echo
@@ -91,7 +101,8 @@ rule extract_expected_npz:
     params:
         max_dist = 10000,
         chroms = CHROMS,
-        outdir = OUTDIR
+        outdir = OUTDIR,
+        value_type = lambda w: get_sample_value_type(w.sample)
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -101,6 +112,12 @@ rule extract_expected_npz:
         SAMPLE="{wildcards.sample}"
 
         mkdir -p "{params.outdir}/expected/${{SAMPLE}}" "{params.outdir}/logs/expected"
+
+        if [ "{params.value_type}" = "log2_oe" ]; then
+            echo "[INFO] log2_oe input: skipping expected-vector npz"
+            touch "{output.manifest}"
+            exit 0
+        fi
 
         INPUTS=""
         OUTPUTS=""

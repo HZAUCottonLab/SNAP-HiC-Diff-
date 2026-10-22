@@ -1,0 +1,5 @@
+# Chromosome list for the Akita perturbation benchmark.
+# Akita predicts human hg38 only; the pilot evaluates a single chromosome so
+# that one simulated region maps cleanly onto one chromosome entry.
+chroms:
+  - chr1

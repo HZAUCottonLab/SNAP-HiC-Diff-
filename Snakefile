@@ -91,19 +91,45 @@ def get_chroms():
     return CHROMS
 
 
+def _active_manifest():
+    """The manifest currently driving the DAG."""
+    return pd.read_csv(config["manifest"], sep="\t")
+
+
 def get_sample_mcool(sample):
     """Get mcool path for a sample.
-    
-    Reads data/manifest_mcool.tsv if it exists (output of convert_to_mcool),
-    otherwise falls back to the original config manifest.
-    Raises KeyError if sample not found in the active manifest.
+
+    ``data/manifest_mcool.tsv`` is the output of convert_to_mcool for the run
+    that produced it. It is consulted only when it actually CONTAINS the sample;
+    a stale file from a previous dataset must not shadow the configured
+    manifest. Falls back to ``config["manifest"]`` otherwise.
     """
     if os.path.exists("data/manifest_mcool.tsv"):
-        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
-    else:
-        manifest = pd.read_csv(config["manifest"], sep="\t")
+        converted = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
+        hit = converted[converted["sample_id"] == sample]
+        if not hit.empty:
+            return hit.iloc[0]["cool_uri"]
+    manifest = pd.read_csv(config["manifest"], sep="\t")
+    row = manifest[manifest["sample_id"] == sample]
+    if row.empty:
+        raise KeyError(f"sample {sample!r} not found in {config['manifest']}")
+    return row.iloc[0]["cool_uri"]
+
+
+def get_sample_value_type(sample):
+    """Value semantics of a sample's matrix: ``counts`` or ``log2_oe``.
+
+    Real Hi-C is always ``counts``. Akita-predicted maps declare ``log2_oe`` in
+    the manifest, which switches off ICE balancing and O/E re-derivation --
+    both are mathematically meaningless on an already-normalised log ratio.
+    Samples without the column keep the historical behaviour.
+    """
+    manifest = _active_manifest()
+    if "value_type" not in manifest.columns:
+        return "counts"
     row = manifest[manifest["sample_id"] == sample].iloc[0]
-    return row["cool_uri"]
+    val = row.get("value_type", "counts")
+    return "counts" if pd.isna(val) else str(val)
 
 
 

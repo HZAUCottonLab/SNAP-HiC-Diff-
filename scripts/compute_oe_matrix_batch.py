@@ -19,9 +19,10 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 COMPUTE_SCRIPT = os.path.join(SCRIPT_DIR, "compute_oe_matrix.py")
+PASSTHROUGH_SCRIPT = os.path.join(SCRIPT_DIR, "oe_passthrough.py")
 
 
-def main(chroms, sample, outdir, inputs, expected, log):
+def main(chroms, sample, outdir, inputs, expected, log, value_type="counts"):
     log_base = log
 
     print(f"[INFO] Sample: {sample}")
@@ -49,12 +50,22 @@ def main(chroms, sample, outdir, inputs, expected, log):
             failures.append(chrom)
             continue
 
-        cmd = [
-            sys.executable, COMPUTE_SCRIPT,
-            "--input-balanced", cool,
-            "--input-expected", npz,
-            "--output", output_oe,
-        ]
+        if value_type == "log2_oe":
+            # Akita maps already hold log2(O/E). Dividing by a distance-stratified
+            # expected vector for a second time is meaningless, so only the unit
+            # change log2 -> ln is applied.
+            cmd = [
+                sys.executable, PASSTHROUGH_SCRIPT,
+                "--input-cool", cool,
+                "--output", output_oe,
+            ]
+        else:
+            cmd = [
+                sys.executable, COMPUTE_SCRIPT,
+                "--input-balanced", cool,
+                "--input-expected", npz,
+                "--output", output_oe,
+            ]
         result = subprocess.run(cmd, capture_output=True, text=True)
         with open(log_base, "a") as lf:
             lf.write(f"[INFO] Processing chromosome: {chrom}\n")
@@ -87,5 +98,10 @@ if __name__ == "__main__":
     parser.add_argument("--inputs", nargs="+", required=True)
     parser.add_argument("--expected", nargs="+", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument("--value-type", default="counts",
+                        choices=["counts", "log2_oe"])
     args = parser.parse_args()
-    sys.exit(main(**vars(args)))
+    sys.exit(main(
+        chroms=args.chroms, sample=args.sample, outdir=args.outdir,
+        inputs=args.inputs, expected=args.expected, log=args.log,
+        value_type=args.value_type))

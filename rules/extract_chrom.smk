@@ -30,7 +30,9 @@ checkpoint extract_and_balance_sample:
         resolution = RESOLUTION,
         tmpdir = TMP,
         outdir = OUTDIR,
-        chroms = " ".join(CHROMS)
+        chroms = " ".join(CHROMS),
+        value_type = lambda w: get_sample_value_type(w.sample),
+        unit_weight_script = SCRIPT_DIR + "/scripts/add_unit_weight.py"
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -40,6 +42,7 @@ checkpoint extract_and_balance_sample:
         SAMPLE="{wildcards.sample}"
         INPUT_PATH="{input.mcool}"
         RESOLUTION="{params.resolution}"
+        VALUE_TYPE="{params.value_type}"
 
         # .cool files are single-resolution: use direct path
         # .mcool files need /resolutions/$RESOLUTION suffix
@@ -88,6 +91,7 @@ checkpoint extract_and_balance_sample:
                 --chrom-sizes "$CHROMSIZES" \
                 --bin-size "$RESOLUTION" \
                 --format bg2 \
+                $( [ "$VALUE_TYPE" = "log2_oe" ] && printf '%s' '--count-as-float' ) \
                 --assume-sorted \
                 --threads {threads} \
                 --tmpdir "{params.tmpdir}" \
@@ -97,12 +101,20 @@ checkpoint extract_and_balance_sample:
 
             cp "$RAW" "$OUT"
 
-            hictk balance ice "$OUT" \
-                --tmpdir "{params.tmpdir}" \
-                --threads {threads} \
-                --name weight \
-                --force \
-                --no-create-weight-link
+            if [ "$VALUE_TYPE" = "log2_oe" ]; then
+                # Already normalised inside the model: ICE would divide a ratio
+                # by its own marginals. A unit weight makes every downstream
+                # matrix(balance=True) the identity map instead.
+                echo "[INFO] log2_oe input: skipping ICE balance"
+                python "{params.unit_weight_script}" --cool "$OUT"
+            else
+                hictk balance ice "$OUT" \
+                    --tmpdir "{params.tmpdir}" \
+                    --threads {threads} \
+                    --name weight \
+                    --force \
+                    --no-create-weight-link
+            fi
 
             hictk validate "$OUT"
 

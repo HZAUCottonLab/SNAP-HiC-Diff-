@@ -20,8 +20,15 @@ def parse_args():
     return p.parse_args()
 
 
-def detect_action(cool_uri):
-    """Determine conversion action based on file extension."""
+def detect_action(cool_uri, value_type="counts"):
+    """Determine conversion action based on file extension and value semantics.
+
+    ``log2_oe`` maps are ALREADY normalised, so zoomify --balance would divide a
+    log ratio by its own marginals. They are consumed directly as single-
+    resolution .cool files, which ``extract_and_balance_sample`` accepts.
+    """
+    if value_type == "log2_oe":
+        return "SKIP"
     if cool_uri.endswith(".mcool"):
         return "SKIP"
     elif cool_uri.endswith(".cool"):
@@ -38,7 +45,13 @@ def main():
         print(f"[detect_cool_samples] Input: {args.input}")
 
         df = pd.read_csv(args.input, sep="\t")
-        df["action"] = df["cool_uri"].apply(detect_action)
+        if "value_type" not in df.columns:
+            df["value_type"] = "counts"
+        df["value_type"] = df["value_type"].fillna("counts")
+        df["action"] = [
+            detect_action(u, v)
+            for u, v in zip(df["cool_uri"], df["value_type"])
+        ]
 
         unknown = df[df["action"] == "UNKNOWN"]
         if not unknown.empty:
@@ -47,7 +60,7 @@ def main():
                 print(msg, file=sys.stderr)
                 log_f.write(msg + "\n")
 
-        df_out = df[["sample_id", "cool_uri", "assembly", "action"]]
+        df_out = df[["sample_id", "cool_uri", "assembly", "action", "value_type"]]
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
         df_out.to_csv(args.output, sep="\t", index=False)
 

@@ -15,6 +15,7 @@ import argparse
 import os
 import tempfile
 import warnings
+import json
 from pathlib import Path
 
 import numpy as np
@@ -221,15 +222,18 @@ def main():
     parser.add_argument("--background", required=True, help="Background TSV file")
     parser.add_argument("--out", required=True, help="Output TSV file")
     parser.add_argument("--log", required=True, help="Log file path")
-    parser.add_argument("--config", required=True, help="Workflow YAML configuration")
+    # The merged KNN section is passed directly by the workflow. Re-reading the
+    # config files here is WRONG: Snakemake lists a command-line --configfile
+    # FIRST, so merging in that order would let the base file override it.
+    parser.add_argument("--knn-config-json", required=True,
+                        help="JSON object: the merged knn_empirical_pvalue section")
     parser.add_argument("--resolution-bp", required=True, type=int)
     parser.add_argument("--window-bins", required=True, type=int)
     parser.add_argument("--step-bins", required=True, type=int)
     args = parser.parse_args()
 
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
-    with open(args.config) as handle:
-        knn_cfg = yaml.safe_load(handle)["knn_empirical_pvalue"]
+    knn_cfg = json.loads(args.knn_config_json)
 
     knn_k = knn_cfg["knn_k"]
     score_cols = knn_cfg["score_columns"]

@@ -1,0 +1,5 @@
+sample_id	cool_uri	assembly	value_type	pair_key	arm	perturbation	chrom	region_start	region_end
+ctcf_insert_ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/pilot/ctcf_insert.ctrl.cool	hg38	log2_oe	ctcf_insert	ctrl	ctcf_insert	chr1	100000000	101000000
+ctcf_insert_pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/pilot/ctcf_insert.pert.cool	hg38	log2_oe	ctcf_insert	pert	ctcf_insert	chr1	100000000	101000000
+identity_ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/pilot/identity.ctrl.cool	hg38	log2_oe	identity	ctrl	identity	chr1	100000000	101000000
+identity_pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/pilot/identity.pert.cool	hg38	log2_oe	identity	pert	identity	chr1	100000000	101000000

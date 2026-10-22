@@ -1,3 +1,5 @@
+import json
+
 # KNN empirical p-values use the exact validated background for each scale.
 
 rule validate_knn_background:
@@ -48,6 +50,11 @@ rule knn_empirical_pvalue:
         resolution=lambda w: get_scale_value(w, "resolution_bp"),
         window_bins=lambda w: get_scale_value(w, "window_bins"),
         step_bins=lambda w: get_scale_value(w, "step_bins"),
+        # Snakemake has ALREADY merged every config source, and that merged
+        # dict is the only authoritative value. Re-reading files in
+        # workflow.configfiles order is wrong: a command-line --configfile is
+        # listed first, so the base config would override it.
+        knn_config_json=json.dumps(config["knn_empirical_pvalue"]),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -58,7 +65,7 @@ rule knn_empirical_pvalue:
             --comparison "{wildcards.comparison}" \
             --input "{input.merged}" \
             --background "{input.background}" \
-            --config config/config.yaml \
+            --knn-config-json {params.knn_config_json:q} \
             --resolution-bp {params.resolution} \
             --window-bins {params.window_bins} \
             --step-bins {params.step_bins} \
