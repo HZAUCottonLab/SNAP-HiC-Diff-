@@ -21,10 +21,11 @@ The diagonal band d <= 1 is set to zero and excluded: Akita predicts from
 d = 2 outward, and hictk balance masks those diagonals anyway
 (--ignore-diags 2), so inventing values there would only distort ICE.
 
-Rows whose every pixel rounds to zero are backfilled with the smallest non-zero
-count in the matrix. ICE cannot balance a bin with an empty marginal, and dropping
-the bin instead would silently change the matrix shape the rest of the pipeline
-indexes by.
+Rows whose every pixel rounds to zero get a single contact (count 1) to their
+nearest in-band partner. ICE cannot balance a bin with an empty marginal, and
+dropping the bin instead would silently change the matrix shape the rest of the
+pipeline indexes by. One contact is the minimum that keeps the bin present; a
+larger fill would fabricate a contact of realistic strength.
 """
 import numpy as np
 
@@ -101,25 +102,26 @@ def _repair_empty_rows(counts):
     """Backfill rows that are entirely zero, in place.
 
     ICE requires every bin to contribute at least one interaction; a zero row
-    makes the balance weights undefined. The repaired pixel uses the smallest
-    non-zero count already in the matrix so the fill does not create an
-    interaction stronger than the weakest real one.
+    makes the balance weights undefined.
+
+    The fill is a single contact (count 1), not a count borrowed from the rest
+    of the matrix. Any larger value would be an invented contact of ordinary
+    strength -- at this resolution the smallest real count is several thousand,
+    so a "realistic" fill would look like genuine structure and would feed ICE a
+    weight for a bin the model never scored. One contact keeps the bin present
+    and the marginal negligible, which is the minimum the balancer needs.
     """
     n = counts.shape[0]
     empty = np.flatnonzero(counts.sum(axis=1) == 0)
     if empty.size == 0 or n < MIN_DISTANCE + 1:
         return
 
-    offdiag = counts[~np.eye(n, dtype=bool)]
-    positive = offdiag[offdiag > 0]
-    fill = int(positive.min()) if positive.size else 1
-
     for i in empty:
         # Nearest valid partner outside the excluded band. i + 2 is in range
         # unless i is one of the last two bins, where i - 2 is.
         j = i + MIN_DISTANCE if i + MIN_DISTANCE < n else i - MIN_DISTANCE
-        counts[i, j] = fill
-        counts[j, i] = fill
+        counts[i, j] = 1
+        counts[j, i] = 1
 
 
 def _assert_no_empty_rows(counts):

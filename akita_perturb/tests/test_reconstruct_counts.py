@@ -55,8 +55,13 @@ def test_diagonal_band_is_zeroed_and_excluded():
     assert (np.diag(counts, 2) > 0).all()
 
 
-def test_zero_row_is_repaired_with_smallest_nonzero_value():
-    """Rows that are entirely zero must be backfilled or ICE drops the bin."""
+def test_zero_row_is_repaired_with_a_single_contact():
+    """Rows that are entirely zero must be backfilled or ICE drops the bin.
+
+    The fill is count 1: one contact keeps the bin present without inventing a
+    contact of realistic strength. Any value borrowed from the matrix (the
+    smallest real count here is ~5000) would look like genuine structure.
+    """
     n = 200
     log2oe = np.zeros((n, n))
     log2oe[7, :] = -80.0  # 2**-80 underflows to 0 -> row 7 reconstructs to zero
@@ -64,10 +69,10 @@ def test_zero_row_is_repaired_with_smallest_nonzero_value():
     counts = reconstruct_counts(log2oe)
     row_sums = counts.sum(axis=1)
     assert (row_sums > 0).all(), "repaired row must carry at least one pixel"
-    # the repair uses the smallest non-zero count in the matrix, once
-    offdiag = counts[~np.eye(n, dtype=bool)]
-    smallest = offdiag[offdiag > 0].min()
-    assert counts[7].sum() == smallest
+    assert counts[7].sum() == 1, "repair must be minimal, not realistic"
+    # exactly one pixel, in both triangles, outside the excluded band
+    assert counts[7, 9] == 1 and counts[9, 7] == 1
+    assert (counts[7] == 0).sum() == n - 1
 
 
 def test_repair_preserves_symmetry():
@@ -158,3 +163,33 @@ def test_remove_distance_baseline_zeroes_each_diagonal_mean():
         band = out[d == k]
         assert np.allclose(band, 0.0, atol=1e-12)
     assert np.isnan(out[d < 2]).all()
+
+
+def test_check_rejects_input_with_a_global_offset():
+    """A +1.0 shift on every diagonal is not log2(O/E); the check must say so."""
+    from akita_perturb.scripts.check_roundtrip import assert_input_is_log2oe
+
+    n = 60
+    rng = np.random.default_rng(11)
+    flat = rng.normal(0, 0.3, (n, n))
+    flat = (flat + flat.T) / 2
+    flat[np.abs(np.subtract.outer(np.arange(n), np.arange(n))) < 2] = 0.0
+
+    # The unshifted map is accepted, and its offset is reported.
+    assert abs(assert_input_is_log2oe(flat)) <= 0.5
+
+    shifted = flat + 1.0
+    with pytest.raises(ValueError, match="does not look like log2\\(O/E\\)"):
+        assert_input_is_log2oe(shifted)
+
+
+def test_check_rejects_log2_counts_input():
+    """Raw log2 counts carry a large offset (here ~+4) and must be refused."""
+    from akita_perturb.scripts.check_roundtrip import assert_input_is_log2oe
+
+    n = 60
+    rng = np.random.default_rng(12)
+    log2counts = 4.0 + rng.normal(0, 0.3, (n, n))
+    log2counts = (log2counts + log2counts.T) / 2
+    with pytest.raises(ValueError, match="not look like log2"):
+        assert_input_is_log2oe(log2counts)

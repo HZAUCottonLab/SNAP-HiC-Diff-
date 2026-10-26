@@ -16,10 +16,22 @@ distance-dependent decay and the ICE weights absorb whatever the baseline gets
 wrong. What the check asserts is that the information survives, i.e. that the
 balanced matrix still recovers the structure of the input prediction.
 
-    pearson < 0.85  -> the round trip destroys the signal; investigate.
+The GATE is the detrended correlation (``pearson_detrended``), because the
+recovered map is normalised per diagonal while the input is not. Comparing the
+two raw would mostly measure how much distance decay the input happens to carry:
+a map with a strong trend scores 0.41 raw but 0.78 detrended, a flat one 0.83
+raw and 0.85 detrended, and only the detrended value is comparable across
+inputs. ``pearson`` is still reported as a diagnostic.
 
-Requires hictk on PATH (v2.2.0). hictk balance ice has no --threads option and
-hictk --threads has a minimum of 2, so no thread flag is passed.
+    pearson_detrended < 0.85  -> the round trip destroys the signal; investigate.
+
+Before any of that, the input is checked for actually being log2(O/E): a map
+that is still log-linear in counts (or carries a global offset) is rejected
+rather than silently producing a number.
+
+Requires hictk on PATH (v2.2.0). ``hictk balance ice`` has no ``--threads``
+option; the minimum-of-2-threads rule belongs to ``hictk load``, which this
+script does not call. No thread flag is passed.
 """
 import argparse
 import json
@@ -45,6 +57,57 @@ except ImportError:
 # Pixels this close to the diagonal are excluded from the comparison: the
 # reconstruction zeroes them and hictk balance masks them (--ignore-diags 2).
 MIN_DISTANCE = 2
+
+# A log2(O/E) map has no global offset: log2(1) = 0, so the median off-band
+# value sits near zero. Observed medians for real Akita output span
+# [-0.42, +0.04] over the pilot, background and null maps in results/, so 0.5
+# accepts every one of them while rejecting a map that is really
+# log2(counts*C) or that had a constant added.
+#
+# The check is deliberately on the whole map, not on each diagonal: real
+# predictions do carry distance decay (per-diagonal means reach -0.67 in
+# results/background/ctrl00.cool), which is a shape, not an offset. The
+# detrended gate below is what makes that shape irrelevant.
+MAX_INPUT_OFFSET = 0.5
+
+
+def input_offset(log2oe, min_distance=MIN_DISTANCE):
+    """Median off-band value, i.e. how far the map sits from log2(O/E) = 0."""
+    x = np.asarray(log2oe, dtype=np.float64)
+    n = x.shape[0]
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    vals = x[(d >= min_distance) & np.isfinite(x)]
+    if vals.size == 0:
+        raise ValueError("input has no finite off-band pixels")
+    return float(np.median(vals))
+
+
+def assert_input_is_log2oe(log2oe, tol=MAX_INPUT_OFFSET,
+                           min_distance=MIN_DISTANCE):
+    """Reject inputs that are not log2(O/E) before any number is produced.
+
+    Without this the round trip happily returns a plausible-looking Pearson for
+    a map that was never O/E to begin with -- for example raw log2 counts, whose
+    offset is several units -- and a caller reads that as a pass.
+    """
+    offset = input_offset(log2oe, min_distance)
+    if abs(offset) <= tol:
+        return offset
+
+    x = np.asarray(log2oe, dtype=np.float64)
+    n = x.shape[0]
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    diag_means = np.array([
+        np.nanmean(x[d == k]) for k in range(min_distance, n)
+    ])
+    raise ValueError(
+        f"input does not look like log2(O/E): median off-band value is "
+        f"{offset:+.3f}, outside +/-{tol}. Expected a map with no global "
+        f"offset (log2(1) = 0). Per-diagonal means span "
+        f"[{np.nanmin(diag_means):+.3f}, {np.nanmax(diag_means):+.3f}], so this "
+        f"is a constant shift, not distance decay; a shifted map is probably "
+        f"log2 counts or an unbalanced matrix. Convert it to O/E first."
+    )
 
 
 def _hictk():
@@ -144,7 +207,11 @@ def pearson(a, b, mask):
 
 def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
           chrom=None, chrom_offset=None):
-    """Run the full round trip and return a result dict."""
+    """Run the full round trip and return a result dict.
+
+    Raises ValueError if the input is not a log2(O/E) map; a map with a global
+    offset is rejected before any correlation is computed.
+    """
     cool = cooler.Cooler(str(cool_path))
     original = cool.matrix(balance=False)[:]
     if chrom is None:
@@ -153,6 +220,7 @@ def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
         with h5py.File(cool_path, "r") as h:
             chrom_offset = int(h.attrs.get("genomic_offset", 0))
 
+    offset = assert_input_is_log2oe(original)
     counts = reconstruct_counts(original)
 
     tmpdir = Path(tempfile.mkdtemp(prefix="akita_roundtrip_"))
@@ -174,12 +242,12 @@ def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
     mask = (d >= MIN_DISTANCE) & np.isfinite(original) & np.isfinite(recovered)
     r, npix = pearson(original, recovered, mask)
 
-    # Diagnostic view: with the distance baseline removed from both sides, the
-    # correlation gets no credit for reproducing the decay, only for
-    # reproducing the per-bin pattern. It is reported, not gated on: the gate
-    # is the raw correlation against the input prediction, which is the
-    # quantity the reconstruction is supposed to preserve, and the two agree
-    # closely on Akita output (the predictions are already distance-flat).
+    # The gate. With the distance baseline removed from both sides, the
+    # correlation gets no credit for reproducing whatever decay the input
+    # happens to carry, only for reproducing the per-bin pattern. The raw
+    # correlation above is reported as a diagnostic: it is not comparable
+    # between a flat prediction (0.83) and one with a strong trend (0.41) even
+    # when both round trips are equally faithful.
     det_original = remove_distance_baseline(original)
     det_recovered = remove_distance_baseline(recovered)
     det_mask = (np.isfinite(det_original) & np.isfinite(det_recovered)
@@ -189,12 +257,13 @@ def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
     return {
         "cool": str(cool_path),
         "nbins": int(n),
+        "input_offset": offset,
         "n_pixels": npix,
         "pearson": r,
         "pearson_detrended": r_det,
         "n_pixels_detrended": npix_det,
         "min_pearson": min_pearson,
-        "pass": bool(r >= min_pearson),
+        "pass": bool(r_det >= min_pearson),
         "n_weights": int(np.isfinite(weights).sum()),
         "n_empty_weights": int((~np.isfinite(weights)).sum()),
     }
@@ -205,7 +274,8 @@ def main(argv=None):
     ap.add_argument("--cool", required=True,
                     help="input float log2(O/E) .cool")
     ap.add_argument("--min-pearson", type=float, default=0.85,
-                    help="regression threshold (measured baseline 0.914)")
+                    help="detrended-correlation threshold (measured baseline "
+                         "0.9209 on the pilot map)")
     ap.add_argument("--keep", default=None,
                     help="optional path to keep the reconstructed counts .cool")
     ap.add_argument("--bin-size", type=int, default=4096)
@@ -221,11 +291,13 @@ def main(argv=None):
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=2) + "\n")
     if not result["pass"]:
-        print(f"FAIL: pearson {result['pearson']:.4f} < "
-              f"{result['min_pearson']:.2f}", file=sys.stderr)
+        print(f"FAIL: pearson_detrended {result['pearson_detrended']:.4f} < "
+              f"{result['min_pearson']:.2f} (raw pearson "
+              f"{result['pearson']:.4f})", file=sys.stderr)
         return 1
-    print(f"OK: pearson {result['pearson']:.4f} >= "
-          f"{result['min_pearson']:.2f} over {result['n_pixels']} pixels")
+    print(f"OK: pearson_detrended {result['pearson_detrended']:.4f} >= "
+          f"{result['min_pearson']:.2f} over {result['n_pixels_detrended']} "
+          f"pixels (raw pearson {result['pearson']:.4f})")
     return 0
 
 
