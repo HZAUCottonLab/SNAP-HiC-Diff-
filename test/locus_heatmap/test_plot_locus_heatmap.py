@@ -1,0 +1,256 @@
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import plot_locus_heatmap as plotter
+from locus_heatmap_config import parse_locus_heatmap_settings
+
+
+SETTINGS = parse_locus_heatmap_settings(
+    {
+        "resolution": 4000,
+        "locus_heatmap": {
+            "enabled": True,
+            "loci_per_batch": 50,
+            "context_bp": 8000,
+            "resolution": 4000,
+            "panels": ["raw", "iced", "ln_oe", "gap_filled", "zscore", "gaussian", "delta"],
+            "colour_percentiles": [2, 98],
+            "delta_percentiles": [1, 99],
+            "dpi": 100,
+            "formats": ["png"],
+            "gap_scale": "w100",
+            "max_bins": 2000,
+        },
+    },
+    4000,
+)
+
+
+# ── interval ──────────────────────────────────────────────────────────────────
+
+def test_interval_expands_by_context_and_snaps_to_grid():
+    locus = {"chrom": "chr1", "event_start": 100_000, "event_end": 108_000}
+    start, end = plotter.locus_interval(pd.Series(locus), SETTINGS, {"chr1": 1_000_000})
+    assert (start, end) == (92_000, 116_000)
+
+
+def test_interval_clips_at_zero_and_chromosome_end():
+    locus = {"chrom": "chr1", "event_start": 4_000, "event_end": 8_000}
+    start, end = plotter.locus_interval(pd.Series(locus), SETTINGS, {"chr1": 20_000})
+    assert start == 0
+    assert end == 16_000
+
+    locus = {"chrom": "chr1", "event_start": 12_000, "event_end": 16_000}
+    start, end = plotter.locus_interval(pd.Series(locus), SETTINGS, {"chr1": 20_000})
+    assert end == 20_000
+
+
+# ── presence handling ─────────────────────────────────────────────────────────
+
+def test_densify_keeps_reported_ln_oe_of_zero_as_present(tmp_path):
+    path = tmp_path / "s__chr1_oe.npz"
+    rows = np.array([0, 0, 1])
+    cols = np.array([1, 2, 2])
+    data = np.array([0.0, 0.5, -0.25])
+    sp.save_npz(str(path), sp.csr_matrix((data, (rows, cols)), shape=(4, 4)))
+
+    block = plotter._densify_ln_oe(str(path), "chr1", 0, 16_000, 4000)
+    assert block[0, 1] == 0.0
+    assert np.isfinite(block[0, 1])
+    assert block[1, 2] == pytest.approx(-0.25)
+    assert np.isnan(block[3, 3])
+
+
+def test_densify_rejects_empty_interval(tmp_path):
+    path = tmp_path / "s__chr1_oe.npz"
+    sp.save_npz(str(path), sp.csr_matrix((4, 4)))
+    with pytest.raises(ValueError, match="empty interval"):
+        plotter._densify_ln_oe(str(path), "chr1", 16_000, 32_000, 4000)
+
+
+def test_densify_slices_the_requested_bins(tmp_path):
+    path = tmp_path / "s__chr1_oe.npz"
+    matrix = np.full((6, 6), np.nan)
+    matrix[2, 3] = 1.5
+    coo = sp.coo_matrix(np.nan_to_num(matrix))
+    sp.save_npz(str(path), coo.tocsr())
+    block = plotter._densify_ln_oe(str(path), "chr1", 8000, 16_000, 4000)
+    assert block.shape == (2, 2)
+    assert block[0, 1] == pytest.approx(1.5)
+
+
+def test_mask_diagonal_blanks_only_short_range():
+    matrix = np.ones((4, 4))
+    masked = plotter._mask_diagonal(matrix, 1)
+    assert np.isnan(masked[0, 0]) and np.isnan(masked[0, 1]) and np.isnan(masked[1, 0])
+    assert np.isnan(masked[1, 2])
+    assert masked[0, 2] == 1.0
+    assert masked[0, 3] == 1.0
+
+
+# ── derived panels ────────────────────────────────────────────────────────────
+
+def test_build_panels_preserves_hard_gaps_as_nan():
+    ln_oe = np.full((6, 6), 0.5)
+    gap = np.zeros(6, dtype=bool)
+    gap[2] = True
+    gap[3] = True
+    gap[4] = True
+    filled, zscore, smoothed = plotter.build_panels(ln_oe, gap, 1.0)
+    assert np.isnan(filled[2, 5])
+    assert np.isnan(zscore[2, 5])
+    assert np.isnan(smoothed[2, 5])
+
+
+def test_build_panels_fills_short_gaps():
+    ln_oe = np.full((6, 6), 0.5)
+    gap = np.zeros(6, dtype=bool)
+    gap[2] = True
+    filled, _, _ = plotter.build_panels(ln_oe, gap, 1.0)
+    assert np.isfinite(filled[2, 5])
+
+
+def test_vectorized_fill_matches_the_reference_loop():
+    """Same masking, and every filled value comes from an equally near source.
+
+    The reference loop breaks distance ties by scan order and the vectorised
+    version breaks them by the distance transform's order, so values may differ
+    exactly where several sources are equidistant. Everything else must match.
+    """
+    from sliding_window import _build_2d_gap_masks, _fill_gaps_2d_nearest
+
+    rng = np.random.default_rng(11)
+    ln_oe = rng.normal(size=(10, 10))
+    ln_oe = (ln_oe + ln_oe.T) / 2
+    ln_oe[np.abs(np.subtract.outer(np.arange(10), np.arange(10))) <= 1] = np.nan
+    ln_oe[rng.random((10, 10)) < 0.25] = np.nan
+    gap = np.zeros(10, dtype=bool)
+    gap[4] = True
+
+    reference = _fill_gaps_2d_nearest(ln_oe, gap)
+    vectorized = plotter.fill_gaps_vectorized(ln_oe, gap)
+
+    assert np.array_equal(np.isnan(reference), np.isnan(vectorized))
+
+    n = ln_oe.shape[0]
+    diag = np.abs(np.subtract.outer(np.arange(n), np.arange(n))) <= 1
+    _, hard = _build_2d_gap_masks(gap, n)
+    fill_input = ln_oe.copy()
+    fill_input[np.isnan(fill_input)] = 0.0
+    fill_input[diag] = 0.0
+    fill_input[hard] = 0.0
+    source = fill_input != 0.0
+    src_y, src_x = np.where(source)
+    source_values = np.round(fill_input[src_y, src_x], 10)
+
+    both = np.isfinite(reference) & np.isfinite(vectorized)
+    differing = both & ~np.isclose(reference, vectorized, atol=1e-10)
+    for y, x in zip(*np.where(differing)):
+        distances = np.sqrt((y - src_y) ** 2 + (x - src_x) ** 2)
+        nearest = distances.min()
+        tied_values = set(source_values[distances == nearest])
+        assert round(reference[y, x], 10) in tied_values
+        assert round(vectorized[y, x], 10) in tied_values
+
+
+def test_vectorized_fill_hard_masks_three_bin_gaps():
+    ln_oe = np.full((8, 8), 0.5)
+    gap = np.zeros(8, dtype=bool)
+    gap[[2, 3, 4]] = True
+    filled = plotter.fill_gaps_vectorized(ln_oe, gap)
+    assert np.isnan(filled[2, 7])
+
+
+def test_zscore_is_centred_on_the_filled_matrix():
+    rng = np.random.default_rng(7)
+    ln_oe = rng.normal(size=(12, 12))
+    ln_oe = (ln_oe + ln_oe.T) / 2
+    _, zscore, _ = plotter.build_panels(ln_oe, np.zeros(12, dtype=bool), 1.0)
+    assert abs(np.nanmedian(zscore)) < 1e-9
+
+
+# ── colour ────────────────────────────────────────────────────────────────────
+
+def test_shared_norm_is_one_scale_for_both_samples():
+    a = np.array([[1.0, 2.0], [3.0, 4.0]])
+    b = np.array([[10.0, 20.0], [30.0, 40.0]])
+    norm = plotter.shared_norm(a, b, (0.0, 100.0), False)
+    assert norm.vmin == 1.0
+    assert norm.vmax == 40.0
+
+
+def test_shared_norm_is_symmetric_for_delta():
+    delta = np.array([[-3.0, 0.0], [1.0, 2.0]])
+    norm = plotter.shared_norm(delta, delta, (0.0, 100.0), True)
+    assert norm.vmin == -3.0
+    assert norm.vmax == 3.0
+
+
+def test_shared_norm_returns_none_without_finite_values():
+    empty = np.full((3, 3), np.nan)
+    assert plotter.shared_norm(empty, empty, (2, 98), False) is None
+
+
+def test_shared_norm_handles_degenerate_range():
+    flat = np.full((3, 3), 2.0)
+    norm = plotter.shared_norm(flat, flat, (2, 98), False)
+    assert norm.vmax > norm.vmin
+
+
+# ── delta ─────────────────────────────────────────────────────────────────────
+
+def test_delta_restores_hard_gaps_to_nan():
+    gap = np.zeros(6, dtype=bool)
+    gap[[2, 3, 4]] = True
+    hard = plotter.hard_gap_mask(gap, 6)
+    delta = np.zeros((6, 6))
+    delta[hard] = np.nan
+    assert np.isnan(delta[2, 5])
+    assert delta[0, 1] == 0.0
+
+
+# ── input indexing ────────────────────────────────────────────────────────────
+
+def test_index_by_chrom_parses_every_input_family():
+    raw = plotter._index_by_chrom(["x/S__chr1.raw.cool"], ".raw.cool")
+    iced = plotter._index_by_chrom(["x/S__chr1_iced.cool"], "_iced.cool")
+    oe = plotter._index_by_chrom(["x/S__chr1_oe.npz"], "_oe.npz")
+    gaps = plotter._index_by_chrom(["x/S__chr1_gaps.tsv"], "_gaps.tsv")
+    for mapping in (raw, iced, oe, gaps):
+        assert list(mapping) == ["chr1"]
+
+
+def test_index_by_chrom_rejects_duplicates():
+    with pytest.raises(ValueError, match="duplicate"):
+        plotter._index_by_chrom(["a/S__chr1.raw.cool", "b/T__chr1.raw.cool"], ".raw.cool")
+
+
+def test_index_by_chrom_rejects_wrong_suffix():
+    with pytest.raises(ValueError, match="does not end with"):
+        plotter._index_by_chrom(["x/S__chr1.iced.cool"], ".raw.cool")
+
+
+# ── boundaries ────────────────────────────────────────────────────────────────
+
+def test_boundaries_only_inside_the_window_are_kept():
+    events = pd.DataFrame({
+        "chrom": ["chr1", "chr1", "chr1"],
+        "a_start": [0, 100_000, 500_000],
+        "a_end": [4000, 104_000, 504_000],
+        "b_start": [0, 108_000, 500_000],
+        "b_end": [4000, 112_000, 504_000],
+    })
+    spans = plotter._boundaries_for(events, None, "chr1", 90_000, 200_000, "a")
+    assert spans == [(100_000, 104_000)]
+
+
+def test_boundaries_missing_table_returns_empty():
+    assert plotter._boundaries_for(None, None, "chr1", 0, 1000, "a") == []

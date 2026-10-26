@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Render one comparable Hi-C figure per rearrangement locus.
+
+Two sample rows by seven columns: Raw, Iced, Ln(O/E), Fill gap, Z-score,
+Gaussian, and a B-A delta column spanning both rows. Colour norms are shared
+between the two samples inside a figure, never across figures.
+"""
+
+import argparse
+import os
+import sys
+import traceback
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.colors import Normalize
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from scipy.ndimage import gaussian_filter
+import cooler
+
+from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic
+from locus_heatmap_config import parse_locus_heatmap_settings
+from sliding_window import _build_2d_gap_masks, global_robust_zscore
+
+SEQUENTIAL_CMAP = "YlOrRd"
+DIVERGING_CMAP = "RdBu_r"
+MASKED_COLOUR = "0.85"
+BOUNDARY_COLOUR = "white"
+DIAGONAL_SKIP = 1
+HARD_GAP_BINS = 3
+
+
+class MissingWeightError(RuntimeError):
+    """A balanced cooler exists but carries no ICE weights."""
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batches", required=True)
+    parser.add_argument("--batch-id", required=True)
+    parser.add_argument("--manifest", required=True)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--comparison", required=True)
+    parser.add_argument("--raw-a", nargs="+", default=[])
+    parser.add_argument("--raw-b", nargs="+", default=[])
+    parser.add_argument("--iced-a", nargs="+", default=[])
+    parser.add_argument("--iced-b", nargs="+", default=[])
+    parser.add_argument("--oe-a", nargs="+", default=[])
+    parser.add_argument("--oe-b", nargs="+", default=[])
+    parser.add_argument("--gaps-a", nargs="+", default=[])
+    parser.add_argument("--gaps-b", nargs="+", default=[])
+    parser.add_argument("--boundary-events", default=None)
+    parser.add_argument("--sigma", type=float, default=1.0)
+    return parser.parse_args(argv)
+
+
+# ── input plumbing ────────────────────────────────────────────────────────────
+
+def _index_by_chrom(paths, suffix):
+    indexed = {}
+    for path in paths:
+        name = Path(path).name
+        if not name.endswith(suffix):
+            raise ValueError(f"{path} does not end with {suffix}")
+        chrom = name[: -len(suffix)]
+        chrom = chrom.rsplit("__", 1)[-1]
+        if chrom in indexed:
+            raise ValueError(f"duplicate {suffix} input for chromosome {chrom}")
+        indexed[chrom] = path
+    return indexed
+
+
+def genome_raw_total(paths):
+    """Genome-wide raw pixel total, summed across per-chromosome coolers."""
+    total = 0.0
+    for path in paths:
+        handle = cooler.Cooler(path)
+        total += float(handle.info.get("sum", 0.0))
+    return total
+
+
+# ── matrix assembly ───────────────────────────────────────────────────────────
+
+def locus_interval(locus, settings, chrom_sizes):
+    size = int(chrom_sizes[locus.chrom])
+    start = (int(locus.event_start) - settings.context_bp) // settings.resolution * settings.resolution
+    end = -(-(int(locus.event_end) + settings.context_bp) // settings.resolution) * settings.resolution
+    start = max(0, start)
+    end = min(size, end)
+    return start, end
+
+
+def _densify_ln_oe(path, chrom, lo, hi, resolution):
+    """Slice one chromosome's sparse ln(O/E) and mark presence explicitly.
+
+    The stored matrix holds only pixels where O/E was computable and positive;
+    a zero in the densified array means "absent", not "ln(O/E) = 0".
+    """
+    matrix = sp.load_npz(path).tocsr()
+    n_bins = matrix.shape[0]
+    lo_bin = lo // resolution
+    hi_bin = min(hi // resolution, n_bins)
+    if hi_bin <= lo_bin:
+        raise ValueError(f"empty interval for {chrom}:{lo}-{hi}")
+    block = matrix[lo_bin:hi_bin, lo_bin:hi_bin].tocoo()
+    dense = np.zeros(block.shape, dtype=float)
+    presence = np.zeros(block.shape, dtype=bool)
+    dense[block.row, block.col] = block.data
+    presence[block.row, block.col] = True
+    return np.where(presence, dense, np.nan)
+
+
+def _mask_diagonal(matrix, skip):
+    masked = matrix.copy()
+    n = masked.shape[0]
+    idx = np.arange(n)
+    masked[np.abs(idx[:, None] - idx[None, :]) <= skip] = np.nan
+    return masked
+
+
+def _gap_bin_mask(path, chrom, lo, hi, resolution, n_bins):
+    mask = np.zeros(n_bins, dtype=bool)
+    if path is None:
+        return mask
+    table = pd.read_csv(path, sep="\t")
+    if table.empty:
+        return mask
+    rows = table[(table["chrom"] == chrom) & (table["bin_start"] >= lo) & (table["bin_start"] < hi)]
+    for start in rows["bin_start"]:
+        local = int(start) // resolution - lo // resolution
+        if 0 <= local < n_bins:
+            mask[local] = True
+    return mask
+
+
+def _nearest_source_indices(source_mask, target_mask):
+    """Indices of the Euclidean-nearest source for every target cell.
+
+    Equivalent to the double loop in `sliding_window._interpolate_2d_nearest`,
+    which is O(targets x sources) and takes minutes on a 150-250 bin locus
+    window. This runs in O(n^2) via a distance transform.
+    """
+    from scipy.ndimage import distance_transform_edt
+
+    indices = distance_transform_edt(~source_mask, return_distances=False, return_indices=True)
+    return indices[0][target_mask], indices[1][target_mask]
+
+
+def fill_gaps_vectorized(sub_oe, gap_mask):
+    """Replicate `_fill_gaps_2d_nearest` with a vectorised nearest lookup."""
+    n = sub_oe.shape[0]
+    idx = np.arange(n)
+    diag_skip = np.abs(idx[:, None] - idx[None, :]) <= DIAGONAL_SKIP
+    fill_cand, hard = _build_2d_gap_masks(gap_mask, n)
+    nan_mask = np.isnan(sub_oe)
+
+    fill_input = sub_oe.copy()
+    fill_input[nan_mask] = 0.0
+    if gap_mask.any():
+        fill_input[diag_skip] = 0.0
+    fill_input[hard] = 0.0
+
+    target = np.zeros((n, n), dtype=bool)
+    target[fill_cand] = True
+    target[nan_mask] = True
+
+    def _finalize(values):
+        result = values.copy()
+        result[hard] = np.nan
+        result[diag_skip & ~hard] = np.nan
+        return result
+
+    if not target.any():
+        return _finalize(fill_input)
+
+    source = fill_input != 0.0
+    if not source.any():
+        result = fill_input.copy()
+        result[target] = 0.0
+        return _finalize(result)
+
+    yy, xx = _nearest_source_indices(source, target)
+    result = fill_input.copy()
+    result[target] = fill_input[yy, xx]
+    return _finalize(result)
+
+
+def build_panels(ln_oe, gap_mask, sigma):
+    """Derive Fill gap, Z-score and Gaussian exactly as sliding_window does."""
+    filled = fill_gaps_vectorized(ln_oe, gap_mask)
+    zscore = global_robust_zscore(filled)
+    nan_mask = np.isnan(zscore)
+    temp = zscore.copy()
+    temp[nan_mask] = 0.0
+    smoothed = gaussian_filter(temp, sigma=sigma, mode="constant", cval=0.0)
+    smoothed[nan_mask] = np.nan
+    return filled, zscore, smoothed
+
+
+def hard_gap_mask(gap_mask, n_bins):
+    return _build_2d_gap_masks(gap_mask, n_bins)[1]
+
+
+# ── colour handling ───────────────────────────────────────────────────────────
+
+def shared_norm(values_a, values_b, percentiles, signed):
+    pooled = np.concatenate([
+        array[np.isfinite(array)].ravel() for array in (values_a, values_b)
+    ])
+    if pooled.size == 0:
+        return None
+    low, high = np.percentile(pooled, percentiles)
+    if signed:
+        limit = float(max(abs(low), abs(high)))
+        if not np.isfinite(limit) or limit <= 0:
+            limit = 1.0
+        return Normalize(vmin=-limit, vmax=limit, clip=True)
+    low = float(low)
+    high = float(high)
+    if not np.isfinite(low) or low < 0:
+        low = 0.0
+    if not np.isfinite(high) or high <= low:
+        high = low + 1.0
+    return Normalize(vmin=low, vmax=high, clip=True)
+
+
+# ── figure ────────────────────────────────────────────────────────────────────
+
+def _draw(axis, matrix, start, end, norm, cmap, boundaries):
+    cmap_object = plt.get_cmap(cmap).copy()
+    cmap_object.set_bad(MASKED_COLOUR)
+    image = axis.imshow(
+        np.ma.masked_invalid(matrix),
+        extent=(start, end, end, start),
+        origin="upper",
+        aspect="auto",
+        cmap=cmap_object,
+        norm=norm,
+        interpolation="nearest",
+    )
+    for begin, finish in boundaries:
+        axis.axvline(begin, color=BOUNDARY_COLOUR, lw=0.8)
+        axis.axvline(finish, color=BOUNDARY_COLOUR, lw=0.8)
+        axis.axhline(begin, color=BOUNDARY_COLOUR, lw=0.8)
+        axis.axhline(finish, color=BOUNDARY_COLOUR, lw=0.8)
+    axis.set_xlim(start, end)
+    axis.set_ylim(end, start)
+    axis.set_xticks([])
+    axis.set_yticks([])
+    return image
+
+
+def _colourbar(figure, cax, image):
+    bar = figure.colorbar(image, cax=cax, orientation="horizontal")
+    bar.set_ticks([])
+    bar.outline.set_visible(False)
+    cax.text(0.0, 1.3, "L", ha="left", va="bottom", transform=cax.transAxes, fontsize=8)
+    cax.text(1.0, 1.3, "H", ha="right", va="bottom", transform=cax.transAxes, fontsize=8)
+
+
+def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
+                 start, end, output_paths):
+    column_specs = [
+        ("Raw", panels["raw_a"], panels["raw_b"], False, SEQUENTIAL_CMAP),
+        ("Iced", panels["iced_a"], panels["iced_b"], False, SEQUENTIAL_CMAP),
+        ("Ln(O/E)", panels["ln_oe_a"], panels["ln_oe_b"], True, DIVERGING_CMAP),
+        ("Fill gap", panels["filled_a"], panels["filled_b"], True, DIVERGING_CMAP),
+        ("Z-score", panels["zscore_a"], panels["zscore_b"], True, DIVERGING_CMAP),
+        ("Gaussian", panels["gaussian_a"], panels["gaussian_b"], True, DIVERGING_CMAP),
+    ]
+    figure = plt.figure(figsize=(2.1 * len(column_specs) + 2.1, 6.4), constrained_layout=True)
+    grid = figure.add_gridspec(3, len(column_specs) + 1, height_ratios=[0.10, 1.0, 1.0])
+
+    for column, (title, values_a, values_b, signed, cmap) in enumerate(column_specs):
+        norm = shared_norm(values_a, values_b, settings.colour_percentiles, signed)
+        top = figure.add_subplot(grid[1, column])
+        bottom = figure.add_subplot(grid[2, column], sharex=top, sharey=top)
+        if norm is not None:
+            image = _draw(top, values_a, start, end, norm, cmap, boundaries_a)
+            _draw(bottom, values_b, start, end, norm, cmap, boundaries_b)
+            _colourbar(figure, figure.add_subplot(grid[0, column]), image)
+        else:
+            top.text(0.5, 0.5, "no data", ha="center", va="center", transform=top.transAxes)
+            bottom.text(0.5, 0.5, "no data", ha="center", va="center", transform=bottom.transAxes)
+        top.set_title(title, fontsize=10, pad=14)
+        if column == 0:
+            top.set_ylabel(sample_a)
+            bottom.set_ylabel(sample_b)
+
+    delta = panels["delta"]
+    axis = figure.add_subplot(grid[1:, len(column_specs)])
+    norm = shared_norm(delta, delta, settings.delta_percentiles, True)
+    if norm is not None:
+        image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a)
+        _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
+    else:
+        axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
+    axis.set_title("Δ (B−A)", fontsize=10, pad=14)
+
+    chip = "{} / {} / {}".format(
+        locus.get("position_state", ""), locus.get("strength_state", ""),
+        locus.get("evidence_tier", ""),
+    )
+    figure.suptitle(
+        "{}  {}:{}-{}  ·  {}".format(
+            locus.get("comparison", ""), locus.get("chrom", ""),
+            int(locus.get("event_start", 0)), int(locus.get("event_end", 0)), chip,
+        ),
+        fontsize=9,
+    )
+    _save(figure, output_paths, settings.dpi)
+
+
+def _save(figure, output_paths, dpi):
+    for fmt, path in output_paths.items():
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name("." + target.name + ".tmp." + fmt)
+        try:
+            figure.savefig(temporary, dpi=dpi, format=fmt)
+            os.replace(temporary, target)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+    plt.close(figure)
+
+
+def render_placeholder(paths, message, dpi):
+    figure = plt.figure(figsize=(6.4, 3.2))
+    axis = figure.add_subplot(1, 1, 1)
+    axis.axis("off")
+    axis.text(0.5, 0.5, message, ha="center", va="center", wrap=True, fontsize=11)
+    _save(figure, paths, dpi)
+
+
+def _boundaries_for(events, locus, chrom, start, end, side):
+    if events is None:
+        return []
+    if side not in ("a", "b"):
+        raise ValueError("side must be a or b")
+    table = events
+    if chrom is not None:
+        table = table[table["chrom"] == chrom]
+    spans = set()
+    for row in table.itertuples(index=False):
+        lo = getattr(row, f"{side}_start")
+        hi = getattr(row, f"{side}_end")
+        if pd.isna(lo) or pd.isna(hi):
+            continue
+        lo, hi = int(lo), int(hi)
+        if hi < start or lo > end:
+            continue
+        spans.add((lo, hi))
+    return sorted(spans)
+
+
+def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals):
+    chrom = locus["chrom"]
+    if chrom not in inputs["sizes"]:
+        return {"start": 0, "end": 0, "status": "missing_cooler", "panels": {}}
+    size = inputs["sizes"][chrom]
+    start, end = locus_interval(pd.Series(locus), settings, {chrom: size})
+    width_bins = (end - start) // settings.resolution
+    result = {
+        "start": start,
+        "end": end,
+        "status": "ok",
+        "panels": {},
+    }
+    if width_bins <= 0:
+        result["status"] = "no_coverage"
+        return result
+    if width_bins > settings.max_bins:
+        result["status"] = "too_wide"
+        return result
+
+    for key in ("raw", "iced", "oe"):
+        for side in ("a", "b"):
+            if chrom not in inputs[key][side]:
+                result["status"] = "missing_cooler"
+                return result
+    ln_oe_a = _mask_diagonal(
+        _densify_ln_oe(inputs["oe"]["a"][chrom], chrom, start, end, settings.resolution),
+        DIAGONAL_SKIP,
+    )
+    ln_oe_b = _mask_diagonal(
+        _densify_ln_oe(inputs["oe"]["b"][chrom], chrom, start, end, settings.resolution),
+        DIAGONAL_SKIP,
+    )
+    if not np.isfinite(ln_oe_a).any() or not np.isfinite(ln_oe_b).any():
+        result["status"] = "no_coverage"
+        return result
+
+    n_bins = ln_oe_a.shape[0]
+    gap_a = _gap_bin_mask(
+        inputs["gaps"]["a"].get(chrom), chrom, start, end, settings.resolution, n_bins
+    )
+    gap_b = _gap_bin_mask(
+        inputs["gaps"]["b"].get(chrom), chrom, start, end, settings.resolution, n_bins
+    )
+    filled_a, zscore_a, gaussian_a = build_panels(ln_oe_a, gap_a, sigma)
+    filled_b, zscore_b, gaussian_b = build_panels(ln_oe_b, gap_b, sigma)
+
+    delta = filled_b - filled_a
+    hard_a = hard_gap_mask(gap_a, n_bins)
+    hard_b = hard_gap_mask(gap_b, n_bins)
+    delta[hard_a | hard_b] = np.nan
+
+    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"])
+    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"])
+    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end)
+    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end)
+
+    if raw_a is None or iced_b is None or raw_b is None or iced_a is None:
+        result["status"] = "no_coverage"
+        return result
+
+    result["panels"] = {
+        "raw_a": raw_a, "raw_b": raw_b,
+        "iced_a": iced_a, "iced_b": iced_b,
+        "ln_oe_a": ln_oe_a, "ln_oe_b": ln_oe_b,
+        "filled_a": filled_a, "filled_b": filled_b,
+        "zscore_a": zscore_a, "zscore_b": zscore_b,
+        "gaussian_a": gaussian_a, "gaussian_b": gaussian_b,
+        "delta": delta,
+    }
+    return result
+
+
+def _raw_block(path, chrom, start, end, total):
+    if not total or not np.isfinite(total):
+        return None
+    handle = cooler.Cooler(path)
+    matrix = np.asarray(handle.matrix(balance=False).fetch(f"{chrom}:{start}-{end}"), dtype=float)
+    if matrix.size == 0:
+        return None
+    matrix = np.where(matrix > 0, matrix / total * 1e6, np.nan)
+    return matrix
+
+
+def _iced_block(path, chrom, start, end):
+    handle = cooler.Cooler(path)
+    try:
+        matrix = np.asarray(
+            handle.matrix(balance=True).fetch(f"{chrom}:{start}-{end}"), dtype=float
+        )
+    except ValueError as error:
+        if "weight" in str(error):
+            raise MissingWeightError(path) from error
+        raise
+    if matrix.size == 0:
+        return None
+    return np.where(np.isfinite(matrix), matrix, np.nan)
+
+
+def _load_events(path):
+    if path is None or not Path(path).exists():
+        return None
+    return pd.read_csv(path, sep="\t")
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    import yaml
+
+    with open(args.config) as handle:
+        config = yaml.safe_load(handle)
+    settings = parse_locus_heatmap_settings(config, int(config["resolution"]))
+    batches = pd.read_csv(args.batches, sep="\t")
+    batch = batches.loc[batches["batch_id"].astype(str) == str(args.batch_id)].copy()
+    if batch.empty:
+        raise SystemExit(f"batch {args.batch_id} has no loci in {args.batches}")
+
+    inputs = {
+        "raw": {
+            "a": _index_by_chrom(args.raw_a, ".raw.cool"),
+            "b": _index_by_chrom(args.raw_b, ".raw.cool"),
+        },
+        "iced": {
+            "a": _index_by_chrom(args.iced_a, "_iced.cool"),
+            "b": _index_by_chrom(args.iced_b, "_iced.cool"),
+        },
+        "oe": {
+            "a": _index_by_chrom(args.oe_a, "_oe.npz"),
+            "b": _index_by_chrom(args.oe_b, "_oe.npz"),
+        },
+        "gaps": {
+            "a": _index_by_chrom(args.gaps_a, "_gaps.tsv"),
+            "b": _index_by_chrom(args.gaps_b, "_gaps.tsv"),
+        },
+        "sizes": {},
+    }
+    for path in args.iced_a + args.iced_b:
+        handle = cooler.Cooler(path)
+        inputs["sizes"].update({str(k): int(v) for k, v in handle.chromsizes.items()})
+
+    raw_totals = {"a": genome_raw_total(args.raw_a), "b": genome_total_or_zero(args.raw_b)}
+    events = _load_events(args.boundary_events)
+    sample_a, sample_b = args.comparison.split("__vs__", 1)
+
+    rows = []
+    for locus in batch.to_dict("records"):
+        paths = {}
+        for fmt in settings.formats:
+            paths[fmt] = str(locus.get(fmt, "") or "")
+        if not all(paths.values()):
+            raise SystemExit(f"locus {locus['locus_id']} has no output path for every format")
+        row = {
+            "batch_id": args.batch_id,
+            "locus_id": locus["locus_id"],
+            "comparison": locus["comparison"],
+            "region_id": locus["region_id"],
+            "chrom": locus["chrom"],
+            "event_start": int(locus["event_start"]),
+            "event_end": int(locus["event_end"]),
+            "plot_start": "",
+            "plot_end": "",
+            "status": "failed",
+            "gap_scale": settings.gap_scale,
+            "png": paths.get("png", ""),
+            "pdf": paths.get("pdf", ""),
+        }
+        try:
+            assembled = assemble_panels(
+                locus, settings, args.sigma, inputs, sample_a, sample_b, raw_totals
+            )
+            row["status"] = assembled["status"]
+            if assembled["status"] == "ok":
+                boundaries_a = _boundaries_for(
+                    events, locus, locus["chrom"], assembled["start"], assembled["end"], "a"
+                )
+                boundaries_b = _boundaries_for(
+                    events, locus, locus["chrom"], assembled["start"], assembled["end"], "b"
+                )
+                render_locus(
+                    assembled["panels"], settings, locus, sample_a, sample_b,
+                    boundaries_a, boundaries_b,
+                    assembled["start"], assembled["end"], paths,
+                )
+                row["plot_start"] = assembled["start"]
+                row["plot_end"] = assembled["end"]
+            else:
+                render_placeholder(
+                    paths,
+                    "{}: {}".format(assembled["status"], locus["locus_id"]),
+                    settings.dpi,
+                )
+        except MissingWeightError as error:
+            row["status"] = "missing_cooler"
+            print(f"ERROR locus {locus['locus_id']}: {error}", file=sys.stderr, flush=True)
+            render_placeholder(
+                paths, "missing_cooler: {}\nno ICE weights".format(locus["locus_id"]),
+                settings.dpi,
+            )
+        except Exception as error:  # a single bad locus must not take the batch down
+            row["status"] = "failed"
+            traceback.print_exc()
+            print(f"ERROR locus {locus['locus_id']}: {type(error).__name__}: {error}",
+                  file=sys.stderr, flush=True)
+            render_placeholder(
+                paths,
+                "failed: {}\n{}: {}".format(locus["locus_id"], type(error).__name__, error),
+                settings.dpi,
+            )
+        rows.append(row)
+
+    write_atomic(pd.DataFrame(rows), Path(args.manifest), MANIFEST_COLUMNS)
+    print(f"batch {args.batch_id}: {len(rows)} loci")
+
+
+def genome_total_or_zero(paths):
+    return genome_raw_total(paths) if paths else 0.0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,81 @@
+from pathlib import Path
+import sys
+
+import pandas as pd
+
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import prune_locus_heatmaps as pruner
+
+
+def write_manifest(path, rows):
+    pd.DataFrame(
+        rows,
+        columns=["batch_id", "locus_id", "png", "pdf"],
+    ).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def touch(path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(b"x")
+    return str(Path(path).resolve())
+
+
+def test_plan_keeps_declared_and_deletes_orphans(tmp_path):
+    root = tmp_path / "locus_heatmaps"
+    kept = touch(root / "b0000" / "A__vs__B_region_1_locus_1.png")
+    orphan = touch(root / "b0001" / "A__vs__B_region_2_locus_1.png")
+    manifest = write_manifest(
+        tmp_path / "b0000.manifest.tsv",
+        [{"batch_id": "b0000", "locus_id": "x", "png": kept, "pdf": ""}],
+    )
+    report = pruner.plan(root, [manifest])
+    actions = dict(zip(report["path"], report["action"]))
+    assert actions[kept] == "keep"
+    assert actions[orphan] == "delete"
+    assert not Path(root / "b0001" / "A__vs__B_region_2_locus_1.png").exists() is False
+
+
+def test_main_removes_only_orphans(tmp_path, capsys):
+    root = tmp_path / "locus_heatmaps"
+    kept = touch(root / "b0000" / "kept.png")
+    orphan = touch(root / "b0000" / "orphan.png")
+    manifest = write_manifest(
+        tmp_path / "b0000.manifest.tsv",
+        [{"batch_id": "b0000", "locus_id": "x", "png": kept, "pdf": ""}],
+    )
+    report = tmp_path / "prune_report.tsv"
+    pruner.main([
+        "--root", str(root), "--manifests", str(manifest), "--report", str(report),
+    ])
+    assert Path(kept).exists()
+    assert not Path(orphan).exists()
+    table = pd.read_csv(report, sep="\t")
+    assert set(table["action"]) == {"keep", "delete"}
+    assert table.loc[table["action"] == "delete", "reason"].tolist() == ["orphan"]
+
+
+def test_dry_run_deletes_nothing(tmp_path):
+    root = tmp_path / "locus_heatmaps"
+    orphan = touch(root / "b0000" / "orphan.png")
+    manifest = write_manifest(tmp_path / "b0000.manifest.tsv", [])
+    pruner.main([
+        "--root", str(root), "--manifests", str(manifest),
+        "--report", str(tmp_path / "report.tsv"), "--dry-run",
+    ])
+    assert Path(orphan).exists()
+
+
+def test_missing_root_is_not_an_error(tmp_path):
+    report = pruner.plan(tmp_path / "absent", [])
+    assert report.empty
+    assert list(report.columns) == list(pruner.REPORT_COLUMNS)
+
+
+def test_non_figure_files_are_left_alone(tmp_path):
+    root = tmp_path / "locus_heatmaps"
+    manifest_file = touch(root / "b0000.manifest.tsv")
+    report = pruner.plan(root, [])
+    assert manifest_file not in set(report["path"])

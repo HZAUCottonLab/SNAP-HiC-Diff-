@@ -1,0 +1,140 @@
+"""Validate the locus_heatmap configuration block."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from math import isfinite
+from typing import Any
+
+
+def _invalid(message: str) -> ValueError:
+    return ValueError(f"ERROR[LOCUS_HEATMAP_CONFIG_INVALID] {message}")
+
+
+def _required(raw: Mapping[str, Any], name: str) -> Any:
+    try:
+        return raw[name]
+    except KeyError as error:
+        raise _invalid(f"missing={name}") from error
+
+
+def _mapping(value: Any, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise _invalid(f"{name} must be a mapping")
+    return value
+
+
+def _sequence(value: Any, name: str) -> tuple[Any, ...]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise _invalid(f"{name} must be a sequence")
+    return tuple(value)
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise _invalid(f"{name} must be a positive integer")
+    return value
+
+
+def _positive_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid(f"{name} must be finite and positive")
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise _invalid(f"{name} must be finite and positive") from error
+    if not isfinite(result) or result <= 0:
+        raise _invalid(f"{name} must be finite and positive")
+    return result
+
+
+def _percentiles(value: Any, name: str) -> tuple[float, float]:
+    raw = _sequence(value, name)
+    if len(raw) != 2:
+        raise _invalid(f"{name} must contain exactly two values")
+    low, high = (_positive_float(item, name) for item in raw)
+    if not 0 <= low < high <= 100:
+        raise _invalid(f"{name} must satisfy 0 <= low < high <= 100")
+    return low, high
+
+
+PANEL_NAMES = ("raw", "iced", "ln_oe", "gap_filled", "zscore", "gaussian", "delta")
+REQUIRED_PANELS = PANEL_NAMES
+FORMATS = ("png", "pdf")
+
+
+@dataclass(frozen=True)
+class LocusHeatmapSettings:
+    enabled: bool
+    loci_per_batch: int
+    context_bp: int
+    resolution: int
+    panels: tuple[str, ...]
+    colour_percentiles: tuple[float, float]
+    delta_percentiles: tuple[float, float]
+    dpi: int
+    formats: tuple[str, ...]
+    gap_scale: str
+    max_bins: int
+
+
+def parse_locus_heatmap_settings(
+    config: Mapping[str, Any], resolution: int
+) -> LocusHeatmapSettings:
+    config = _mapping(config, "config")
+    raw = _mapping(_required(config, "locus_heatmap"), "locus_heatmap")
+
+    enabled = _required(raw, "enabled")
+    if not isinstance(enabled, bool):
+        raise _invalid("enabled must be a boolean")
+
+    panels = _sequence(_required(raw, "panels"), "panels")
+    unknown = set(panels).difference(PANEL_NAMES)
+    if unknown:
+        raise _invalid("panels contains unknown entries: " + ", ".join(sorted(unknown)))
+    missing = set(REQUIRED_PANELS).difference(panels)
+    if missing:
+        raise _invalid("panels must list every required panel: " + ", ".join(sorted(missing)))
+    if len(set(panels)) != len(panels):
+        raise _invalid("panels must not contain duplicates")
+
+    formats = _sequence(_required(raw, "formats"), "formats")
+    if not formats:
+        raise _invalid("formats must not be empty")
+    unknown_formats = set(formats).difference(FORMATS)
+    if unknown_formats:
+        raise _invalid("formats contains unknown entries: " + ", ".join(sorted(unknown_formats)))
+    if len(set(formats)) != len(formats):
+        raise _invalid("formats must not contain duplicates")
+
+    configured_resolution = _positive_int(_required(raw, "resolution"), "resolution")
+    if configured_resolution != resolution:
+        raise _invalid(
+            "resolution must equal the pipeline resolution "
+            f"{resolution}, got {configured_resolution}"
+        )
+
+    context = _positive_int(_required(raw, "context_bp"), "context_bp")
+    if context % configured_resolution:
+        raise _invalid("context_bp must align to the 4 kb grid")
+
+    gap_scale = _required(raw, "gap_scale")
+    if not isinstance(gap_scale, str) or not gap_scale.strip():
+        raise _invalid("gap_scale must be a non-empty string")
+
+    return LocusHeatmapSettings(
+        enabled=enabled,
+        loci_per_batch=_positive_int(_required(raw, "loci_per_batch"), "loci_per_batch"),
+        context_bp=context,
+        resolution=configured_resolution,
+        panels=tuple(panels),
+        colour_percentiles=_percentiles(
+            _required(raw, "colour_percentiles"), "colour_percentiles"
+        ),
+        delta_percentiles=_percentiles(
+            _required(raw, "delta_percentiles"), "delta_percentiles"
+        ),
+        dpi=_positive_int(_required(raw, "dpi"), "dpi"),
+        formats=tuple(formats),
+        gap_scale=gap_scale,
+        max_bins=_positive_int(_required(raw, "max_bins"), "max_bins"),
+    )

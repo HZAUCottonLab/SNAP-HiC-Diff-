@@ -3,6 +3,7 @@
 
 import json
 import os
+from dataclasses import replace
 import pandas as pd
 import yaml
 
@@ -17,12 +18,24 @@ import sys
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
+from locus_heatmap_config import parse_locus_heatmap_settings
 from tad_config import parse_tad_settings
 from window_scale_config import build_window_scales
 
 CWORLD_IS = parse_cworld_is_settings(config)
 TAD = parse_tad_settings(config)
 IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)
+LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
+if LOCUS_HEATMAP.enabled and not IS_BOUNDARY.enabled:
+    # The annotated locus table this rule reads only exists when boundary
+    # annotation runs. Auto-disable instead of failing: turning annotation off
+    # is a supported configuration that the other plotting rules survive.
+    print(
+        "WARNING[LOCUS_HEATMAP_CONFIG_INVALID] locus_heatmap.enabled requires "
+        "is_boundary_annotation.enabled; locus heatmaps are disabled for this run",
+        file=sys.stderr,
+    )
+    LOCUS_HEATMAP = replace(LOCUS_HEATMAP, enabled=False)
 TAD_RESOLUTIONS = TAD.resolutions
 TAD_SIGNALS = TAD.signals
 TAD_LABELS = {resolution: "{}kb".format(resolution // 1000) for resolution in TAD_RESOLUTIONS}
@@ -207,6 +220,8 @@ include: "rules/meltron.smk"
 include: "rules/is_change.smk"
 include: "rules/tad.smk"
 include: "rules/is_boundary_annotation.smk"
+if LOCUS_HEATMAP.enabled:
+    include: "rules/locus_heatmap.smk"
 
 # ==============================================================================
 # Default Rules
@@ -388,6 +403,15 @@ PERMUTATION_ALL_OUTPUTS = (
     else []
 )
 
+LOCUS_HEATMAP_ALL_OUTPUTS = (
+    expand(
+        MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps/prune_report.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    if LOCUS_HEATMAP.enabled
+    else []
+)
+
 rule all:
     input:
         COMMON_ALL_OUTPUTS,
@@ -396,6 +420,7 @@ rule all:
         TAD_ALL_OUTPUTS,
         IS_BOUNDARY_ALL_OUTPUTS,
         PERMUTATION_ALL_OUTPUTS,
+        LOCUS_HEATMAP_ALL_OUTPUTS,
     default_target: True
 
 

@@ -255,6 +255,25 @@ tad:
 # Dsub Parameters
 # ============================================================================
 # Note: memory/disk are auto-allocated by queue (arm: 5GB/core)
+# ============================================================================
+# Locus Heatmap Parameters
+# ============================================================================
+locus_heatmap:
+  enabled: true               # include in rule all; set false to skip
+  loci_per_batch: 50          # one compute-node job per batch
+  context_bp: 300000          # each side of the event
+  resolution: 4000            # must equal the pipeline resolution
+  panels: [raw, iced, ln_oe, gap_filled, zscore, gaussian, delta]
+  colour_percentiles: [2, 98]
+  delta_percentiles: [1, 99]
+  dpi: 300
+  formats: [png, pdf]
+  gap_scale: w100             # window scale supplying the gap mask
+  max_bins: 2000              # refuse absurdly wide windows
+
+# ============================================================================
+# Dsub Parameters
+# ============================================================================
 dsub:
   queue: "arm"
   cpu: 80                      # 80 cores = 400GB memory (arm queue)

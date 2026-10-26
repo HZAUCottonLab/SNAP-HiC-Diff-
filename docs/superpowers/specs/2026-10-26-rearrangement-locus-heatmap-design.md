@@ -135,6 +135,17 @@ functions from `scripts/sliding_window.py`:
 - `global_robust_zscore(matrix)` — line 40
 - `scipy.ndimage.gaussian_filter` with `config["smoothing"]["sigma"]`
 
+**The gap fill is reimplemented, not called.** `_fill_gaps_2d_nearest` is a
+Python double loop, O(targets × sources). At the 25–125 bin windows it was
+written for that is tolerable; at a 150–235 bin locus window it hung for over
+two minutes at 100% CPU on the first end-to-end run. `plot_locus_heatmap.py`
+therefore provides `fill_gaps_vectorized`, which reproduces the same masking
+(fill candidates for 1–2 bin runs, hard mask for 3+, diagonal skip) using
+`scipy.ndimage.distance_transform_edt`, and runs in about a second. A test
+asserts the two agree on NaN placement and that every differing value still
+comes from an equally near source — the two implementations break distance
+ties differently, and that is the only permitted difference.
+
 Gap bins come from
 `results/window_scales/r4000/{scale}/windows/{sample}/{sample}__{chrom}_gaps.tsv`
 (the same TSV `sliding_window.py` consumes), at the scale whose window size
@@ -327,8 +338,11 @@ only refresh upstream stages.
 **Dependency on upstream annotation.** The input table only exists when
 `is_boundary_annotation.enabled: true`. With annotation off and heatmaps on,
 this rule would fail at DAG build with a missing-input error that does not say
-why. The Snakefile therefore checks the pair at parse time and raises a named
-error naming both keys.
+why. The Snakefile therefore checks the pair at parse time and **prints a named
+warning, then disables locus heatmaps for that run**. It does not raise: an
+existing workflow test disables boundary annotation deliberately and expects
+the other plotting rules to keep working, so a hard failure would break a
+supported configuration.
 
 ## Non-goals
 

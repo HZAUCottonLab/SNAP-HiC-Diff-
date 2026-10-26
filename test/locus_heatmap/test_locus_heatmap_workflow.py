@@ -1,0 +1,69 @@
+from pathlib import Path
+
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_rules_file_declares_the_three_stages():
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    assert "checkpoint scan_locus_heatmap:" in rules
+    assert "rule plot_locus_heatmap_batch:" in rules
+    assert "rule prune_locus_heatmaps:" in rules
+    assert rules.count("batch_{batch_id}") >= 3
+
+
+def test_batch_rule_is_one_job_per_batch_with_serial_loci():
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    block = rules.split("rule plot_locus_heatmap_batch:", 1)[1].split("rule prune", 1)[0]
+    assert "threads: 1" in block
+    assert "loci_per_batch" not in block
+    assert "--batch-id" in block
+
+
+def test_scan_rule_consumes_the_annotated_table():
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    block = rules.split("\ncheckpoint scan_locus_heatmap:", 1)[1].split(
+        "\nrule plot_locus_heatmap_batch:", 1
+    )[0]
+    assert 'annotated_locus_path(w.comparison, "primary")' in block
+    assert "--annotated" in block
+    assert "--loci-per-batch" in block
+
+
+def test_prune_rule_depends_on_every_batch_manifest():
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    assert "def locus_batch_manifests(wildcards):" in rules
+    assert "checkpoints.scan_locus_heatmap.get(comparison=wildcards.comparison)" in rules
+    block = rules.split("rule prune_locus_heatmaps:", 1)[1]
+    assert "manifests=locus_batch_manifests" in block
+
+
+def test_snakefile_parses_settings_and_guards_the_dependency():
+    snakefile = (REPO / "Snakefile").read_text()
+    assert "from locus_heatmap_config import parse_locus_heatmap_settings" in snakefile
+    assert "LOCUS_HEATMAP = parse_locus_heatmap_settings(" in snakefile
+    assert "locus_heatmap.enabled requires" in snakefile
+    assert 'include: "rules/locus_heatmap.smk"' in snakefile
+    assert snakefile.index('include: "rules/is_boundary_annotation.smk"') < snakefile.index(
+        'include: "rules/locus_heatmap.smk"'
+    )
+
+
+def test_rule_all_includes_the_prune_report():
+    snakefile = (REPO / "Snakefile").read_text()
+    assert "LOCUS_HEATMAP_ALL_OUTPUTS" in snakefile
+    assert "prune_report.tsv" in snakefile
+    all_block = snakefile.split("rule all:", 1)[1]
+    assert "LOCUS_HEATMAP_ALL_OUTPUTS" in all_block
+
+
+def test_config_block_is_present_and_enabled():
+    import yaml
+
+    config = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
+    block = config["locus_heatmap"]
+    assert block["enabled"] is True
+    assert block["loci_per_batch"] == 50
+    assert block["context_bp"] == 300000
+    assert block["resolution"] == config["resolution"]
+    assert block["formats"] == ["png", "pdf"]
