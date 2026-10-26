@@ -82,10 +82,12 @@ def reconstruct_counts(log2_oe, c=1e6, balance="sinkhorn", sinkhorn_iters=30):
     if n == 0:
         raise ValueError("log2_oe is empty")
 
-    counts = _counts_from_log2oe(x, c)
     if balance == "sinkhorn":
-        counts = sinkhorn_balance(counts, iters=sinkhorn_iters)
-    return counts
+        # Repair inside sinkhorn_balance, AFTER the rescale, so the fill stays
+        # at count 1 instead of being scaled up by the balancing.
+        return sinkhorn_balance(_counts_from_log2oe(x, c, repair=False),
+                                iters=sinkhorn_iters)
+    return _counts_from_log2oe(x, c)
 
 
 def sinkhorn_balance(counts, iters=30, target_max=1e6):
@@ -122,7 +124,7 @@ def sinkhorn_balance(counts, iters=30, target_max=1e6):
         m = m * (float(target_max) / peak)
 
     out = np.rint(np.where(np.isfinite(m), m, 0.0))
-    np.clip(out, 0.0, float(np.iinfo(np.int64).max), out=out)
+    np.clip(out, 0.0, float(np.iinfo(np.int64).max - 1), out=out)
     out = out.astype(np.int64)
     out[~off_band] = 0
     np.fill_diagonal(out, 0)
@@ -130,8 +132,13 @@ def sinkhorn_balance(counts, iters=30, target_max=1e6):
     return out
 
 
-def _counts_from_log2oe(x, c):
-    """One-pass ``count = C/d * 2**log2OE``. No I/O, no balancing."""
+def _counts_from_log2oe(x, c, repair=True):
+    """One-pass ``count = C/d * 2**log2OE``. No I/O, no balancing.
+
+    ``repair`` is False when a balancing step follows: repairing before
+    Sinkhorn lets the scaler inflate a one-count row into a strong contact,
+    which is exactly the fabricated contact the repair is meant to avoid.
+    """
     n = x.shape[0]
     finite = np.isfinite(x)
     # Each pixel is scored if at least one triangle carries a prediction. When
@@ -152,13 +159,14 @@ def _counts_from_log2oe(x, c):
     val = np.where(np.isfinite(val), val, 0.0)
 
     counts = np.rint(val)
-    np.clip(counts, 0.0, float(np.iinfo(np.int64).max), out=counts)
+    np.clip(counts, 0.0, float(np.iinfo(np.int64).max - 1), out=counts)
     counts = counts.astype(np.int64)
     # The diagonal band is excluded by contract, not just by construction.
     counts[~off_band] = 0
     np.fill_diagonal(counts, 0)
 
-    _repair_empty_rows(counts)
+    if repair:
+        _repair_empty_rows(counts)
     return counts
 
 
@@ -177,63 +185,19 @@ def _repair_empty_rows(counts):
     """
     n = counts.shape[0]
     empty = np.flatnonzero(counts.sum(axis=1) == 0)
-    if empty.size == 0 or n < MIN_DISTANCE + 1:
+    # A partner at distance >= MIN_DISTANCE must exist: the window is
+    # [i-2, i+2], so n >= 2*MIN_DISTANCE+1 guarantees one for any i.
+    if empty.size == 0 or n < 2 * MIN_DISTANCE + 1:
         return
 
     for i in empty:
         # Nearest valid partner outside the excluded band. i + 2 is in range
         # unless i is one of the last two bins, where i - 2 is.
         j = i + MIN_DISTANCE if i + MIN_DISTANCE < n else i - MIN_DISTANCE
+        if abs(int(i) - int(j)) < MIN_DISTANCE:  # defensive: never inside band
+            continue
         counts[i, j] = 1
         counts[j, i] = 1
-
-
-def balanced_oe_gain(counts, log2_oe, bin_size=4096):
-    """Measure how much of the input's O/E amplitude survives ICE.
-
-    Writes ``counts`` to a temporary .cool, runs ``hictk balance ice`` on it,
-    recovers log2(O/E) from the balanced matrix (per-diagonal expected, the
-    same convention ``check_roundtrip`` uses) and fits
-
-        log2(recovered) = gain * log2_oe
-
-    per diagonal, on diagonal-centred values, pooling the diagonals.
-
-    Returns ``(gain, n_pixels)``. A gain of 1 means the balancing step
-    reproduced the predicted amplitude exactly; below 1 means ICE flattened
-    part of it. The fit is on centred values because the recovered map is
-    mean-zero on each diagonal by construction, while the input is not: an
-    uncentred fit would be dominated by the distance trend rather than by the
-    attenuation.
-    """
-    import tempfile
-    from pathlib import Path
-
-    import cooler
-
-    counts = np.asarray(counts)
-    n = counts.shape[0]
-    with tempfile.TemporaryDirectory(prefix="akita_gain_") as td:
-        path = str(Path(td) / "counts.cool")
-        write_counts_cool(counts, path, bin_size=bin_size)
-        weights = _hictk_balance_ice(path)
-        balanced = cooler.Cooler(path).matrix(balance=False)[:]
-    if not np.isfinite(weights).any():
-        raise RuntimeError("ICE produced no finite weights; cannot measure gain")
-
-    balanced = balanced.astype(np.float64) * np.outer(weights, weights)
-    x = np.asarray(log2_oe, dtype=np.float64)
-    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
-    recovered = np.full((n, n), np.nan)
-    for k in range(MIN_DISTANCE, n):
-        band = d == k
-        vals = balanced[band]
-        good = np.isfinite(vals) & (vals > 0)
-        if good.any():
-            out = np.full(vals.shape, np.nan)
-            out[good] = np.log2(vals[good] / vals[good].mean())
-            recovered[band] = out
-    return diagonal_gain(recovered, x)
 
 
 def diagonal_gain(measured, reference, min_distance=MIN_DISTANCE):

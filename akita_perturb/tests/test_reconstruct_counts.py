@@ -207,9 +207,17 @@ def test_sinkhorn_balance_preserves_shape_and_nonnegativity():
     assert np.array_equal(balanced, balanced.T)
     assert (balanced >= 0).all()
     assert (np.diag(balanced) == 0).all()
-    # rescaled to the fixed maximum, which keeps hictk's masking stable
-    assert balanced.max() <= 1e6
+    # Rescaled to the fixed maximum, which keeps hictk's masking stable. The
+    # assertion that matters is that the marginals actually moved: "max <= 1e6"
+    # is guaranteed by the rescale line and would pass even if Sinkhorn were a
+    # no-op, so it is checked against the pre-balance state instead.
     assert balanced.max() >= 1e5
+    n_live = int((balanced.sum(axis=1) > 0).sum())
+    assert n_live == int((counts.sum(axis=1) > 0).sum())
+    raw_m = counts.astype(np.float64).sum(axis=1)
+    bal_m = balanced.astype(np.float64).sum(axis=1)
+    live = bal_m > 0
+    assert bal_m[live].std() / bal_m[live].mean() < raw_m[live].std() / raw_m[live].mean()
 
 
 def test_sinkhorn_balance_flattens_marginals():
@@ -338,3 +346,75 @@ def test_default_path_applies_sinkhorn_with_uniform_marginals():
     raw = plain.astype(np.float64).sum(axis=1)
     assert rel < float(raw[live].std() / raw[live].mean()), (
         "the default path is no flatter than the plain one")
+
+
+def test_repair_stays_minimal_through_the_default_path():
+    """C1: Sinkhorn must not inflate the repair into a strong contact.
+
+    Repairing before the Sinkhorn rescale makes a one-count row the only row
+    the scaler can fix, so it gets scaled by ~sqrt(target/1) and lands among
+    the strongest contacts in the matrix. The fill must stay 1 on the DEFAULT
+    path, not only on balance="none".
+    """
+    n = 200
+    log2oe = np.zeros((n, n))
+    log2oe[7, :] = -80.0  # row 7 reconstructs to zero
+    log2oe[:, 7] = -80.0
+
+    counts = reconstruct_counts(log2oe)  # default: sinkhorn
+    assert counts[7, 9] == 1, f"repaired pixel is {counts[7, 9]}, not 1"
+    assert counts[7].sum() == 1
+    assert (counts[7] > 0).sum() == 1
+    assert counts[9, 7] == 1
+    # not one of the strongest contacts: the matrix max is set by real pixels
+    assert counts[7, 9] < counts.max()
+
+
+def test_repair_after_balance_matches_plain_path_fill():
+    """Both paths must fill with the same value; only the scale differs."""
+    n = 120
+    log2oe = np.zeros((n, n))
+    log2oe[3, :] = -80.0
+    log2oe[:, 3] = -80.0
+    plain = reconstruct_counts(log2oe, balance="none")
+    bal = reconstruct_counts(log2oe, balance="sinkhorn")
+    assert plain[3, 5] == 1
+    assert bal[3, 5] == 1
+
+
+def test_pair_delta_r_is_invariant_to_per_diagonal_offset():
+    """C2: a constant added along every diagonal is invisible to the pipeline.
+
+    Both arms shifted by the same per-diagonal constant must produce the same
+    delta r. Before the fix the truth kept that offset while the recovered
+    delta did not, so a faithful reconstruction was penalised for a component
+    ICE removes by construction.
+    """
+    from akita_perturb.scripts.check_roundtrip import remove_distance_baseline
+
+    n = 30
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    offset = np.where(d >= 2, -0.4 * np.log2(np.maximum(d, 1.0)), 0.0)
+
+    rng = np.random.default_rng(41)
+    ctrl = rng.normal(0, 0.3, (n, n))
+    ctrl = (ctrl + ctrl.T) / 2
+    pert = ctrl + rng.normal(0, 0.05, (n, n))
+    pert = (pert + pert.T) / 2
+
+    before = remove_distance_baseline(pert - ctrl)
+    after = remove_distance_baseline((pert + offset) - (ctrl + offset))
+    assert np.allclose(before[d >= 2], after[d >= 2], atol=1e-10)
+
+
+def test_repair_never_writes_inside_the_excluded_band():
+    """M1: a window of [i-2, i+2] needs n >= 5 for every i to have a partner."""
+    from akita_perturb.scripts.reconstruct_counts import _repair_empty_rows
+
+    for n in (3, 4, 5, 6):
+        counts = np.zeros((n, n), dtype=np.int64)
+        _repair_empty_rows(counts)
+        i, j = np.nonzero(counts)
+        for a, b in zip(i, j):
+            assert abs(int(a) - int(b)) >= 2, f"n={n}: pixel ({a},{b}) is in-band"
+        assert (np.diag(counts) == 0).all()
