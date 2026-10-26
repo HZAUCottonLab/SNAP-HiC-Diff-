@@ -144,3 +144,17 @@ def test_write_counts_cool_rejects_empty_rows(tmp_path):
     counts[3, 5] = counts[5, 3] = 10
     with pytest.raises(ValueError):
         write_counts_cool(counts, str(tmp_path / "bad.cool"))
+
+
+def test_remove_distance_baseline_zeroes_each_diagonal_mean():
+    """The check compares like with like: every diagonal becomes mean-zero."""
+    from akita_perturb.scripts.check_roundtrip import remove_distance_baseline
+
+    n = 30
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    log2oe = -0.5 * np.log2(np.maximum(d, 1.0))
+    out = remove_distance_baseline(log2oe)
+    for k in range(2, n):
+        band = out[d == k]
+        assert np.allclose(band, 0.0, atol=1e-12)
+    assert np.isnan(out[d < 2]).all()

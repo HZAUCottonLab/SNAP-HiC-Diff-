@@ -106,6 +106,30 @@ def balanced_to_log2oe(counts, weights, min_distance=MIN_DISTANCE):
     return log2oe
 
 
+def remove_distance_baseline(log2oe, min_distance=MIN_DISTANCE):
+    """Subtract each diagonal's mean, i.e. re-express the map as O/E/E_d.
+
+    ``balanced_to_log2oe`` normalises per diagonal, so the recovered map is
+    mean-zero on every diagonal by construction. Comparing it directly against
+    an input that still carries its distance decay would measure whether the
+    decay was reproduced -- something the reconstruction never claims, because
+    it uses ``E_d = C / d`` as a *scale*, and ICE is free to redistribute. Both
+    sides are therefore reduced to the same quantity: the deviation of each
+    pixel from its own diagonal's baseline.
+    """
+    out = np.asarray(log2oe, dtype=np.float64).copy()
+    n = out.shape[0]
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    for k in range(min_distance, n):
+        band = d == k
+        vals = out[band]
+        good = np.isfinite(vals)
+        if good.any():
+            out[band] = np.where(good, vals - vals[good].mean(), np.nan)
+    out[d < min_distance] = np.nan
+    return out
+
+
 def pearson(a, b, mask):
     x = np.asarray(a, dtype=np.float64)[mask]
     y = np.asarray(b, dtype=np.float64)[mask]
@@ -150,11 +174,25 @@ def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
     mask = (d >= MIN_DISTANCE) & np.isfinite(original) & np.isfinite(recovered)
     r, npix = pearson(original, recovered, mask)
 
+    # Diagnostic view: with the distance baseline removed from both sides, the
+    # correlation gets no credit for reproducing the decay, only for
+    # reproducing the per-bin pattern. It is reported, not gated on: the gate
+    # is the raw correlation against the input prediction, which is the
+    # quantity the reconstruction is supposed to preserve, and the two agree
+    # closely on Akita output (the predictions are already distance-flat).
+    det_original = remove_distance_baseline(original)
+    det_recovered = remove_distance_baseline(recovered)
+    det_mask = (np.isfinite(det_original) & np.isfinite(det_recovered)
+                & np.asarray(mask))
+    r_det, npix_det = pearson(det_original, det_recovered, det_mask)
+
     return {
         "cool": str(cool_path),
         "nbins": int(n),
         "n_pixels": npix,
         "pearson": r,
+        "pearson_detrended": r_det,
+        "n_pixels_detrended": npix_det,
         "min_pearson": min_pearson,
         "pass": bool(r >= min_pearson),
         "n_weights": int(np.isfinite(weights).sum()),
