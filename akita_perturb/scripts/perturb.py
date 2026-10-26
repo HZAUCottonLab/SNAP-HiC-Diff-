@@ -118,17 +118,32 @@ MOTIF_REL_THRESHOLD = 0.8
 # 0, so every position "matches 80 % of the peak" and an all-N gap would report
 # a site. The relative cut also stops being selective when the window peak is
 # itself noise -- a window peaking at 21.6 sets a cut of 17.3, and random DNA
-# puts 1-2 positions above 17.5 per 1 Mb.
+# puts positions above 17.5 per 1 Mb. So there is an absolute floor too.
 #
-# So there is an absolute floor too. Measured on 40 random 1 Mb windows (this
-# JASPAR matrix, uniform background, two seed families): per-window maxima
-# 17.1-21.0, median ~17.6; at a 17.5 floor most windows emitted a "site".
-# 21.5 clears every random window measured (max 21.01) with margin, and costs
-# real sites only in the 19-21 band -- at chr1:2,000,000 it keeps the
-# 24.0/23.4/22.1 sites and drops the 19.9/19.4 ones, which are
-# indistinguishable from random-window peaks. This is a trade, not an
-# elimination: a random window could still top 21.5, and weak real sites
-# below the floor are no longer deleted.
+# This floor is a TRADE, not a clean separation. The real and random score
+# distributions overlap and no threshold removes the overlap:
+#
+#   random 1 Mb windows : ~17.0-24.0, median ~19, max 23.95 (seed 505)
+#   real chr1 loci      : p10 22.13, p25 22.47, p50 22.59, p75 23.25,
+#                         p90 23.35, max ~23.4
+#
+# Two consequences, both accepted rather than argued away:
+#
+# * Roughly 4 % of random windows can still emit a spurious site. A
+#   ctcf_delete drawn there is a NEAR-NULL perturbation -- it edits a
+#   sequence that happened to score, not a bound CTCF site. Measured against
+#   its own control such a pair lands in the 0.85-0.90 delta band: it looks
+#   like a weak/no-op perturbation, not a false detection, and Task 7 can
+#   exclude it on the delta gate.
+# * Raising the floor to clear the random maximum would empty the class. Of
+#   40 real chr1 loci only 7 (17.5 %) carry any site at all, and the floor
+#   costs them sharply: 21.5 -> 7/40 loci keep a site, 23.0 -> 3/40,
+#   24.0 -> 0/40. A floor at 24.0 deletes nothing anywhere and the class
+#   stops existing.
+#
+# 21.5 is the largest floor measured that leaves the class populated. It keeps
+# the strongest site within each 100 kb band, so where a locus does qualify the
+# edit still removes a real site.
 MOTIF_MIN_SCORE = 21.5
 
 # Delete only a site this close to the requested position. Further out the edit
