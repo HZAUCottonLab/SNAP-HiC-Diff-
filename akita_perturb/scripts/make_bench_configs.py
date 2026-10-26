@@ -275,7 +275,8 @@ CONFIG_HEADER = """\
 #     presets -- build_window_scales rejects both a missing and an unused one.
 #   * qc.dynamic_raw_sum_cpm_pct 0 -- percentile QC is meaningless on a dense
 #     synthetic field.
-#   * threads_per_job / all n_jobs are 4 and 1: a pilot on a shared node.
+#   * threads_per_job is 4 and every joblib n_jobs is 1: a pilot on a shared
+#     node, where two 80-core joblib pools is how the batch gets SIGKILLed.
 """
 
 
