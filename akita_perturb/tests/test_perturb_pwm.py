@@ -12,6 +12,7 @@ import pytest
 
 from akita_perturb.scripts.perturb import (
     MOTIF_REL_THRESHOLD,
+    _dedupe_overlaps,
     _pwm_from_motif,
     delete_ctcf,
     read_meme,
@@ -44,14 +45,36 @@ def _background(n, seed=0):
     return "".join(rng.choice(list("ACGT"), size=n))
 
 
+def _raw_probabilities(path=MEME):
+    lines = open(path).read().splitlines()
+    i = next(k for k, ln in enumerate(lines)
+             if ln.startswith("letter-probability matrix"))
+    rows = []
+    for row in lines[i + 1:]:
+        parts = row.split()
+        if len(parts) != 4:
+            break
+        rows.append([float(x) for x in parts])
+    return np.asarray(rows)
+
+
 def test_pwm_is_log_odds_against_uniform_background(pwm):
     alphabet, log_odds = pwm
     assert alphabet == "ACGT"
     assert log_odds.shape == (19, 4)
     assert np.isfinite(log_odds).all()
-    # A base at the background frequency contributes log2(1) = 0.
-    assert np.allclose(np.log2(0.25), np.log2(0.25))
-    assert (log_odds.max(axis=1) >= 0).all(), "some column favours nothing"
+    # The matrix IS log2(P/0.25) of the file's own frequencies (floored at
+    # the documented 1e-3 pseudocount) -- not merely "some numbers", which a
+    # tautology like allclose(log2(.25), log2(.25)) would also have accepted.
+    raw = _raw_probabilities()
+    assert np.allclose(log_odds, np.log2(np.maximum(raw, 1e-3) / 0.25))
+    # Each column must favour at least one base over background, and no
+    # column may be uniform (a zero-information column would mean the parser
+    # silently dropped a row).
+    assert (log_odds.max(axis=1) > 0).all(), "some column favours nothing"
+    assert (log_odds.max(axis=1) - log_odds.min(axis=1) > 0).all()
+    # Probabilities of each column sum to 1 in the source file.
+    assert np.allclose(raw.sum(axis=1), 1.0, atol=2e-3)
 
 
 def test_consensus_unchanged_by_the_pwm_sibling(consensus):
@@ -98,7 +121,11 @@ def test_delete_removes_exactly_the_bases_it_reports(consensus):
     assert ln == len(consensus)
     assert mutated == seq[:i] + "N" * ln + seq[i + ln:]
     assert len(mutated) == len(seq)
-    assert abs(i - offset) <= 1 or abs(i - offset) <= 4, (i, offset)
+    # The planted site is the strongest by construction, so the delete must
+    # remove EXACTLY it -- an assertion that allowed +/-1 or +/-4 could not
+    # tell the planted site from a shifted near-palindromic copy.
+    assert i == offset, (i, offset)
+    assert edit["strand"] == "+"
 
 
 def test_delete_returns_none_when_no_site_qualifies():
@@ -125,3 +152,37 @@ def test_motif_string_is_usable_as_a_plain_string(consensus):
     assert _pwm_from_motif(m)[1].shape == (19, 4)
     with pytest.raises(TypeError):
         _pwm_from_motif("ACGT" * 5)  # a bare consensus carries no frequencies
+
+
+def test_overlapping_matches_are_deduped_to_one_site():
+    """M5: one physical site can light up both strands and a shifted copy.
+
+    Counting raw matches would report several boundaries where the sequence
+    has one, so ``n_hits`` counts deduped sites. The dedupe keeps the
+    strongest member of each overlapping cluster.
+    """
+    W = 19
+    hits = [
+        {"start": 100, "end": 100 + W, "strand": "+", "score": 22.0},
+        {"start": 102, "end": 102 + W, "strand": "-", "score": 21.0},  # overlaps
+        {"start": 108, "end": 108 + W, "strand": "+", "score": 20.0},  # overlaps
+        {"start": 500, "end": 500 + W, "strand": "+", "score": 19.0},  # separate
+    ]
+    kept = _dedupe_overlaps(hits, W)
+    assert [h["start"] for h in kept] == [100, 500]
+    assert kept[0]["score"] == 22.0, "the strongest member must survive"
+
+
+def test_n_hits_counts_deduped_sites_on_real_sequence(consensus):
+    """The edit's n_hits is the deduped site count, not the raw match count."""
+    offset = 40_000
+    seq = _plant(_background(120_000), consensus, offset)
+    pwm = read_meme_pwm(MEME)
+    _mutated, edit = delete_ctcf(seq, read_motif(MEME), pos=len(seq) // 2)
+    assert edit is not None
+    raw = scan_pwm_hits(seq, pwm, min_distance=100_000, centre=len(seq) // 2)
+    raw = [h for h in raw
+           if abs((h["start"] + h["end"]) // 2 - len(seq) // 2) <= 100_000]
+    deduped = _dedupe_overlaps(raw, 19)
+    assert edit["n_hits"] == len(deduped)
+    assert len(deduped) <= len(raw)

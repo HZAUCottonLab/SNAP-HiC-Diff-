@@ -94,9 +94,11 @@ class _MemoModel:
             return self._cache[seq]
         self.misses += 1
         mat = self._model.predict_window(seq)
-        # Return a copy on store: simulate_region hands the array to
-        # coarsen_2x2 (which does not mutate) and the Stitcher (which does not
-        # either), but a caller mutating it must not poison later hits.
+        # The SAME array is cached and returned; no copy is made (a 448x448
+        # float32 map is ~800 kB and this is the hot path). That is safe only
+        # because every consumer -- coarsen_2x2 and Stitcher.add -- reads its
+        # input and never writes to it. A caller that mutates the returned
+        # array WILL poison later hits; copy first if that ever changes.
         self._cache[seq] = mat
         self._order.append(seq)
         if len(self._order) > self._max:
@@ -144,11 +146,18 @@ def n_fraction(fa, chrom, start, end):
     return float((n == ord("N")).mean())
 
 
-def _convert_arm(log2_path, out_path, sinkhorn_iters):
+def _convert_arm(log2_path, out_path, sinkhorn_iters, chrom="chr1"):
     """log2(O/E) .cool -> integer counts .cool at ``out_path``.
 
     The source map is left in place: ``check_roundtrip.py --scan`` gates the
     pair delta against exactly those log2 files.
+
+    ``chrom`` is the locus's own chromosome. ``write_counts_cool`` defaults to
+    "chr1", which silently mislabels every sample from another chromosome --
+    the benchmark is chr1 today, but a chr2 sample labelled chr1 is corrupt
+    data that nothing downstream would catch. Bins stay on the shared 0-based
+    grid (``chrom_offset=0``, pseudo coordinates); the true genomic origin is
+    recorded in the sidecar JSON and in the index.
     """
     from reconstruct_counts import reconstruct_counts, write_counts_cool
 
@@ -156,7 +165,8 @@ def _convert_arm(log2_path, out_path, sinkhorn_iters):
     mat = cool.matrix(balance=False)[:]
     counts = reconstruct_counts(mat, balance="sinkhorn",
                                 sinkhorn_iters=sinkhorn_iters)
-    return write_counts_cool(counts, out_path, bin_size=cool.binsize)
+    return write_counts_cool(counts, out_path, bin_size=cool.binsize,
+                             chrom=chrom)
 
 
 def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
@@ -203,12 +213,53 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
     log2_dir = os.path.join(out_dir, "log2")
     os.makedirs(log2_dir, exist_ok=True)
 
-    if fa is None or model is None or motif is None:
-        fa, model, motif = _load_inputs(fasta, weights, motif_path, target)
-    memo_model = _MemoModel(model)
+    # Each input is loaded only if it was NOT supplied. A single
+    # ``if fa is None or model is None or motif is None`` throws away every
+    # supplied object as soon as one of them is missing -- a test passing a
+    # fake model but no FASTA silently got 1.5 s of real Akita weights back.
+    owned_fa = fa is None
+    if fa is None:
+        import pysam
+        fa = pysam.FastaFile(fasta)
+    try:
+        if model is None or motif is None:
+            if model is None:
+                from predict import Akita
+                model = Akita(weights, target=target)
+            if motif is None:
+                from perturb import read_motif
+                motif = read_motif(motif_path)
+        rows, skipped = _run_loci(
+            loci, classes, out_dir, log2_dir, fa, model, motif,
+            sinkhorn_iters=sinkhorn_iters, seed=seed, verbose=verbose)
+    finally:
+        # Only close what this call opened; a caller's handle is theirs.
+        if owned_fa:
+            fa.close()
 
+    if verbose:
+        n_loci = len(loci)
+        print(f"[ok] {len(rows)} count matrices from {n_loci} loci x "
+              f"{len(classes)} classes", flush=True)
+        for cls in classes:
+            n_skip = len(skipped[cls])
+            detail = f" ({', '.join(skipped[cls])})" if n_skip else ""
+            print(f"[ok] {cls}: {n_loci - n_skip}/{n_loci} loci applied, "
+                  f"{n_skip} skipped{detail}", flush=True)
+    return pd.DataFrame(rows, columns=["locus_id", "perturbation", "arm",
+                                       "cool_uri", "sample_id", "n_frac"])
+
+
+def _run_loci(loci, classes, out_dir, log2_dir, fa, model, motif, *,
+              sinkhorn_iters, seed, verbose):
+    """The locus x class loop. Returns ``(rows, skipped)``.
+
+    Split out so :func:`batch_simulate` can close a FASTA handle it opened
+    without closing one the caller owns.
+    """
     from simulate import simulate_region
 
+    memo_model = _MemoModel(model)
     rows = []
     # A class that cannot be applied at a locus is SKIPPED for that locus: no
     # pair is written and the locus contributes nothing to that class. The
@@ -234,8 +285,8 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                       f"len={length}", flush=True)
             meta = simulate_region(
                 chrom=chrom, start=start, length=length, perturb=cls,
-                out=prefix, fasta=fasta, motif_path=motif_path,
-                weights=weights, target=target,
+                out=prefix, fasta=None, motif_path=None,
+                weights=None, target=getattr(memo_model, "target", "HFF"),
                 seed=_seed_for(locus_id, cls, base=seed),
                 pseudo_coord=True, perturb_bp=None,
                 model=memo_model, fa=fa, motif=motif,
@@ -248,15 +299,21 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                 if verbose:
                     print(f"[warn] {stem}: no site qualified -- SKIPPING this "
                           f"locus for {cls}", file=sys.stderr, flush=True)
-                for suffix in (".ctrl.cool", ".pert.cool", ".json"):
-                    path = prefix + suffix
+                # Remove EVERY artifact of the skipped pair, not just the log2
+                # intermediates: a rerun into the same out_dir would otherwise
+                # leave last run's counts and sidecar looking like this run's.
+                for path in (prefix + ".ctrl.cool", prefix + ".pert.cool",
+                             prefix + ".json",
+                             prefix + ".index.json",
+                             os.path.join(out_dir, f"{stem}__ctrl.cool"),
+                             os.path.join(out_dir, f"{stem}__pert.cool")):
                     if os.path.exists(path):
                         os.remove(path)
                 continue
             for arm in ARMS:
                 src = meta[f"{arm}_cool"]
                 dst = os.path.join(out_dir, f"{stem}__{arm}.cool")
-                _convert_arm(src, dst, sinkhorn_iters)
+                _convert_arm(src, dst, sinkhorn_iters, chrom=chrom)
                 rows.append({
                     "locus_id": locus_id,
                     "perturbation": cls,
@@ -268,27 +325,24 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
             # Record where the counts came from alongside the log2 pair.
             with open(os.path.join(log2_dir, stem + ".index.json"), "w") as f:
                 json.dump({"locus_id": locus_id, "perturbation": cls,
+                           "chrom": chrom,
                            "sample_id_ctrl": f"{stem}__ctrl",
                            "sample_id_pert": f"{stem}__pert",
                            "edits": meta.get("edits", []),
                            "n_hits": _n_hits(meta),
                            "n_frac": n_frac,
-                           "genomic_start": start, "length": length,
+                           "genomic_start": start,
+                           "genomic_offset": 0,
+                           "length": length,
                            "bin_size": meta.get("bin_size")},
                           f, indent=2)
 
     if verbose:
-        print(f"[ok] {len(rows)} count matrices from {n_loci} loci x "
-              f"{len(classes)} classes in {time.time() - t_start:.1f}s; "
-              f"forward passes: {memo_model.misses} model, "
-              f"{memo_model.hits} cache hits", flush=True)
-        for cls in classes:
-            n_skip = len(skipped[cls])
-            detail = f" ({', '.join(skipped[cls])})" if n_skip else ""
-            print(f"[ok] {cls}: {n_loci - n_skip}/{n_loci} loci applied, "
-                  f"{n_skip} skipped{detail}", flush=True)
-    return pd.DataFrame(rows, columns=["locus_id", "perturbation", "arm",
-                                       "cool_uri", "sample_id", "n_frac"])
+        print(f"[ok] {n_loci} loci x {len(classes)} classes in "
+              f"{time.time() - t_start:.1f}s; forward passes: "
+              f"{memo_model.misses} model, {memo_model.hits} cache hits",
+              flush=True)
+    return rows, skipped
 
 
 def _n_hits(meta):

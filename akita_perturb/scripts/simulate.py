@@ -84,9 +84,16 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
     batch loads the network once instead of once per locus -- repeated TF loads
     were being killed by the login node."""
     rng = np.random.default_rng(seed)
-    fa = fa if fa is not None else pysam.FastaFile(fasta)
-    model = model if model is not None else Akita(weights, target=target)
-    motif = motif if motif is not None else read_motif(motif_path)
+    # Each input falls back independently; a supplied object is never replaced.
+    owned_fa = fa is None
+    if fa is None:
+        if fasta is None:
+            raise ValueError("supply fa, or a fasta path to open")
+        fa = pysam.FastaFile(fasta)
+    if model is None:
+        model = Akita(weights, target=target)
+    if motif is None:
+        motif = read_motif(motif_path)
 
     region = length
     n_bins = int(np.ceil(region / BIN_COARSE))
@@ -99,6 +106,8 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
     edit_bp = region // 2 if perturb_bp is None else perturb_bp
     if not 0 <= edit_bp < region:
         raise SystemExit(f"--perturb-bp {edit_bp} outside region [0,{region})")
+    # The window whose VALID span owns the site; its stitched contribution is
+    # what the edit is meant to change.
     edit_window = None
     for s in starts:
         g0, g1 = valid_span(s)
@@ -107,18 +116,23 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
             break
     if edit_window is None:
         raise SystemExit("no window covers the requested edit site")
-    # Region coordinate -> index into THIS window's 1 Mb fetch. ``fetch`` is
-    # called with ``start + s`` as its origin, so seq[i] is region base
-    # ``s + i`` and the index for ``edit_bp`` is just ``edit_bp - s``.
-    #
-    # This used to read ``SEQ_LEN // 2 + (edit_bp - (edit_window + FLANK))``,
-    # which adds the window centre to a value that is ALREADY window-relative.
-    # For a 1 Mb region the edit window starts at -FLANK, so the result was
-    # ``len(seq)`` itself -- one past the end. Every position-carrying edit
-    # (ctcf_delete, random_delete, random_insert) was drawn against a site
-    # that did not exist: delete_ctcf found no hit within 100 kb of it and
-    # returned (None, None), and the locus was skipped for the class.
-    edit_pos = edit_bp - edit_window
+
+    # Windows whose FETCH CONTAINS the site. With a 1 Mb region the two windows
+    # are at -FLANK and +FLANK and both fetches contain the centre, but only
+    # the first one's valid span does. Editing just that one left the LAST
+    # VALID_BP//2 = 131,072 bp of the region (the second window's exclusive
+    # tail) carrying no local perturbation at all: it differs from the control
+    # only by whatever global rescale the counts conversion applies. A detector
+    # cannot see an edit there and a region-wide metric is diluted by it, so
+    # every window that can represent the site gets the same edit.
+    edit_windows = [s for s in starts if s <= edit_bp < s + SEQ_LEN]
+    if not edit_windows:
+        raise SystemExit("no window fetch contains the requested edit site")
+    # Reset before every window that receives the edit, so each one draws the
+    # same jitter and orientation: the windows must carry the SAME edit at the
+    # SAME genomic position, and only their fetch origin differs.
+    rng_state = rng.bit_generator.state
+    n_applied = 0
 
     for s in starts:
         g0, g1 = valid_span(s)
@@ -129,11 +143,29 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
         m_ctrl = model.predict_window(seq)
 
         # ``shuffle`` rewrites the whole window, so it is applied everywhere;
-        # every other class edits one site and is applied once.
-        apply_here = (perturb == "shuffle") or (s == edit_window)
+        # every other class edits one site, in every window whose fetch can
+        # hold it.
+        apply_here = (perturb == "shuffle") or (s in edit_windows)
         if not apply_here:
             m_seq, edit = seq, None
         else:
+            # Region coordinate -> index into THIS window's 1 Mb fetch.
+            # ``fetch`` is called with ``start + s`` as its origin, so seq[i]
+            # is region base ``s + i`` and the index for ``edit_bp`` is just
+            # ``edit_bp - s`` -- DIFFERENT for each window.
+            #
+            # This used to read
+            # ``SEQ_LEN // 2 + (edit_bp - (edit_window + FLANK))``, which adds
+            # the window centre to a value that is ALREADY window-relative.
+            # For a 1 Mb region the edit window starts at -FLANK, so the result
+            # was ``len(seq)`` itself -- one past the end. Every
+            # position-carrying edit (ctcf_delete, random_delete,
+            # random_insert) was drawn against a site that did not exist:
+            # delete_ctcf found no hit within 100 kb of it and returned
+            # (None, None), and the locus was skipped for the class.
+            edit_pos = edit_bp - s
+            rng = np.random.default_rng()
+            rng.bit_generator.state = rng_state
             fn = dispatch_table()[perturb]
             # Identity and shuffle take no site; passing one is harmless (they
             # ignore it) but there is nothing to pass. CTCF edits need the
@@ -144,6 +176,8 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
                 m_seq, edit = fn(seq, motif, pos=edit_pos, rng=rng)
             else:
                 m_seq, edit = fn(seq, rng=rng, pos=edit_pos)
+            if edit is not None:
+                n_applied += 1
 
         m_pert = model.predict_window(m_seq) if edit is not None else m_ctrl
 
@@ -160,10 +194,25 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
             # ``identity`` (len 0) and ``shuffle`` (whole window) carry a
             # placeholder ``pos`` and no meaningful point, so they get no
             # coordinate rather than a made-up one.
+            key = (edit["type"], edit["len"])
             if 0 < edit["len"] < region:
                 edit["region_bp"] = s + edit["pos"]
                 edit["genomic_bp"] = start + edit["region_bp"]
-            edits.append(edit)
+                key = key + (edit["region_bp"],)
+            # Several windows may carry the same edit. The sidecar describes
+            # EDITS, not windows, so identical ones are recorded once.
+            if not any(e["type"] == key[0] and e["len"] == key[1]
+                       and (len(key) == 2 or e.get("region_bp") == key[2])
+                       for e in edits):
+                edits.append(edit)
+
+    # If the class reported an edit, at least one window must have applied it.
+    # A decline (e.g. ctcf_delete with no site in range) reports no edit and is
+    # skipped by the caller; a recorded edit that no window applied would mean
+    # the edit record and the maps disagree, which is the bug this loop was
+    # rewritten to prevent. ``shuffle`` edits every window and is exempt.
+    if edits and n_applied == 0:
+        raise AssertionError(f"{perturb}: edit recorded but never applied")
 
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     ctrl_path = out + ".ctrl.cool"
@@ -186,6 +235,11 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
     }
     with open(out + ".json", "w") as f:
         json.dump(meta, f, indent=2)
+    # Close only a handle this call opened; a caller's handle is theirs. (The
+    # batch runner owns its FASTA across the whole run and must not have it
+    # closed underneath it.)
+    if owned_fa:
+        fa.close()
     return meta
 
 

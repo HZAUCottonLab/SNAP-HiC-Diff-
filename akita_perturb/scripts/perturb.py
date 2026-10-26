@@ -116,10 +116,20 @@ MOTIF_REL_THRESHOLD = 0.8
 
 # ...but relative alone is degenerate on a window with no sequence: the peak is
 # 0, so every position "matches 80 % of the peak" and an all-N gap would report
-# a site. This absolute floor is the peak score observed in RANDOM DNA across a
-# 1 Mb scan (17.3 of a 26.1 maximum), rounded up, so nothing can be called a
-# site merely for being the least bad place in a featureless window.
-MOTIF_MIN_SCORE = 17.5
+# a site. The relative cut also stops being selective when the window peak is
+# itself noise -- a window peaking at 21.6 sets a cut of 17.3, and random DNA
+# puts 1-2 positions above 17.5 per 1 Mb.
+#
+# So there is an absolute floor too. Measured on 40 random 1 Mb windows (this
+# JASPAR matrix, uniform background, two seed families): per-window maxima
+# 17.1-21.0, median ~17.6; at a 17.5 floor most windows emitted a "site".
+# 21.5 clears every random window measured (max 21.01) with margin, and costs
+# real sites only in the 19-21 band -- at chr1:2,000,000 it keeps the
+# 24.0/23.4/22.1 sites and drops the 19.9/19.4 ones, which are
+# indistinguishable from random-window peaks. This is a trade, not an
+# elimination: a random window could still top 21.5, and weak real sites
+# below the floor are no longer deleted.
+MOTIF_MIN_SCORE = 21.5
 
 # Delete only a site this close to the requested position. Further out the edit
 # leaves the 1 Mb region the model scores and the pair stops measuring "a
@@ -258,8 +268,26 @@ def insert_ctcf(seq, motif, pos=None, rng=None):
         "type": "ctcf_insert", "pos": site, "len": len(m), "seq": m}
 
 
-def delete_ctcf(seq, motif, pos=None, rng=None, min_hit=12,
-                search_bp=MOTIF_SEARCH_BP):
+def _dedupe_overlaps(hits, width, min_overlap=None):
+    """Drop hits that overlap a stronger one, strongest first.
+
+    The same physical site can be reported more than once: both strands can
+    light up one motif, and a near-palindromic matrix scores a shifted copy of
+    a site almost as well. For counting and for choosing "the" site, those are
+    one event. Hits are considered strongest first, so the survivor is always
+    the best-scoring member of its cluster.
+    """
+    if min_overlap is None:
+        min_overlap = max(1, width // 2)
+    kept = []
+    for h in sorted(hits, key=lambda x: -x["score"]):
+        if all(min(h["end"], k["end"]) - max(h["start"], k["start"]) < min_overlap
+               for k in kept):
+            kept.append(h)
+    return sorted(kept, key=lambda x: x["start"])
+
+
+def delete_ctcf(seq, motif, pos=None, rng=None, search_bp=MOTIF_SEARCH_BP):
     """Delete the strongest CTCF site within ``search_bp`` of ``pos``.
 
     The previous implementation searched for the exact 19 bp consensus with
@@ -277,6 +305,11 @@ def delete_ctcf(seq, motif, pos=None, rng=None, min_hit=12,
     Returns ``(None, None)`` when no site qualifies. That is a SKIP, not a
     silent no-op: the caller must drop this locus from this class rather than
     emit a pair whose two arms are the same matrix.
+
+    ``n_hits`` in the returned edit is the number of DISTINCT sites within
+    ``search_bp``: hits from the two strands, or a shifted copy of one site,
+    are merged by :func:`_dedupe_overlaps` before both counting and choosing.
+    It is therefore a site count, not a raw per-offset match count.
     """
     pwm = _pwm_from_motif(motif)
     site = _pick_site(rng, len(seq), pos) if pos is not None else len(seq) // 2
@@ -285,6 +318,7 @@ def delete_ctcf(seq, motif, pos=None, rng=None, min_hit=12,
     hits = scan_pwm_hits(seq, pwm, min_distance=search_bp, centre=site)
     hits = [h for h in hits if abs((h["start"] + h["end"]) // 2 - site)
             <= search_bp]
+    hits = _dedupe_overlaps(hits, w)
     if not hits:
         return None, None
     # Nearest wins; among equally near sites the stronger one is the boundary
