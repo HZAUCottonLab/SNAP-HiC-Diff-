@@ -44,7 +44,7 @@ _LOG2_MIN = -1022.0
 _LOG2_MAX = 40.0
 
 
-def reconstruct_counts(log2_oe, c=1e6):
+def reconstruct_counts(log2_oe, c=1e6, balance="sinkhorn", sinkhorn_iters=30):
     """Reconstruct a symmetric int64 count matrix from predicted log2(O/E).
 
     Parameters
@@ -55,6 +55,17 @@ def reconstruct_counts(log2_oe, c=1e6):
         number; an asymmetric matrix is symmetrised by averaging.
     c : float
         Scale of the distance baseline, ``C`` in ``count = C * (1/d) * 2**x``.
+    balance : {"sinkhorn", "none"}
+        "sinkhorn" (default) pre-balances the counts with
+        :func:`sinkhorn_balance` before returning them, so that the ICE step
+        downstream has almost nothing left to correct. That matters for
+        differential work: ICE balances each arm of a pair independently, and
+        independent weights absorb part of the perturbation, which degrades the
+        control-vs-perturbed difference even when each arm looks fine on its
+        own. "none" is the plain single-pass reconstruction, kept for
+        comparison and for callers that want raw counts.
+    sinkhorn_iters : int
+        Sinkhorn iterations used when ``balance="sinkhorn"``.
 
     Returns
     -------
@@ -62,6 +73,8 @@ def reconstruct_counts(log2_oe, c=1e6):
         Symmetric, non-negative, with the d <= 1 band zeroed. Every row holds
         at least one non-zero pixel.
     """
+    if balance not in ("sinkhorn", "none"):
+        raise ValueError(f"balance must be 'sinkhorn' or 'none', got {balance!r}")
     x = np.asarray(log2_oe, dtype=np.float64)
     if x.ndim != 2 or x.shape[0] != x.shape[1]:
         raise ValueError(f"log2_oe must be square, got shape {x.shape}")
@@ -69,6 +82,57 @@ def reconstruct_counts(log2_oe, c=1e6):
     if n == 0:
         raise ValueError("log2_oe is empty")
 
+    counts = _counts_from_log2oe(x, c)
+    if balance == "sinkhorn":
+        counts = sinkhorn_balance(counts, iters=sinkhorn_iters)
+    return counts
+
+
+def sinkhorn_balance(counts, iters=30, target_max=1e6):
+    """Pre-balance counts with Sinkhorn scaling so ICE has nothing to correct.
+
+    Repeatedly scales rows and then columns towards uniform marginals on the
+    ``d >= MIN_DISTANCE`` band, which is exactly the band hictk balances
+    (``--ignore-diags 2``). For a symmetric matrix the row and column scalings
+    are the same vector, so the update is applied as ``D C D`` to keep the
+    result symmetric rather than scaling rows and columns independently.
+
+    The matrix is then rescaled so its largest count is ``target_max``, rounded
+    to int64 and empty rows are repaired. Rescaling to a fixed maximum matters:
+    hictk balance ice has a minimum count and a MAD-max filter, so a matrix
+    whose scale drifts with the prediction would change which bins get masked.
+
+    The scaling factors come out close to 1 (the reconstruction already has
+    uniform marginals by construction), which is the point: the per-arm weights
+    ICE then computes are near 1 as well, so they cannot absorb much of a
+    perturbation.
+    """
+    m = np.asarray(counts, dtype=np.float64).copy()
+    n = m.shape[0]
+    off_band = np.abs(np.subtract.outer(np.arange(n), np.arange(n))) >= MIN_DISTANCE
+    m = np.where(off_band & np.isfinite(m), m, 0.0)
+
+    for _ in range(int(iters)):
+        marginal = m.sum(axis=1)
+        scale = np.where(marginal > 0, 1.0 / np.sqrt(np.maximum(marginal, 1e-300)), 1.0)
+        m = m * np.outer(scale, scale)
+
+    peak = float(m.max()) if m.size else 0.0
+    if peak > 0:
+        m = m * (float(target_max) / peak)
+
+    out = np.rint(np.where(np.isfinite(m), m, 0.0))
+    np.clip(out, 0.0, float(np.iinfo(np.int64).max), out=out)
+    out = out.astype(np.int64)
+    out[~off_band] = 0
+    np.fill_diagonal(out, 0)
+    _repair_empty_rows(out)
+    return out
+
+
+def _counts_from_log2oe(x, c):
+    """One-pass ``count = C/d * 2**log2OE``. No I/O, no balancing."""
+    n = x.shape[0]
     finite = np.isfinite(x)
     # Each pixel is scored if at least one triangle carries a prediction. When
     # both do, they are averaged: a disagreement means the two triangles were
@@ -122,6 +186,122 @@ def _repair_empty_rows(counts):
         j = i + MIN_DISTANCE if i + MIN_DISTANCE < n else i - MIN_DISTANCE
         counts[i, j] = 1
         counts[j, i] = 1
+
+
+def balanced_oe_gain(counts, log2_oe, bin_size=4096):
+    """Measure how much of the input's O/E amplitude survives ICE.
+
+    Writes ``counts`` to a temporary .cool, runs ``hictk balance ice`` on it,
+    recovers log2(O/E) from the balanced matrix (per-diagonal expected, the
+    same convention ``check_roundtrip`` uses) and fits
+
+        log2(recovered) = gain * log2_oe
+
+    per diagonal, on diagonal-centred values, pooling the diagonals.
+
+    Returns ``(gain, n_pixels)``. A gain of 1 means the balancing step
+    reproduced the predicted amplitude exactly; below 1 means ICE flattened
+    part of it. The fit is on centred values because the recovered map is
+    mean-zero on each diagonal by construction, while the input is not: an
+    uncentred fit would be dominated by the distance trend rather than by the
+    attenuation.
+    """
+    import tempfile
+    from pathlib import Path
+
+    import cooler
+
+    counts = np.asarray(counts)
+    n = counts.shape[0]
+    with tempfile.TemporaryDirectory(prefix="akita_gain_") as td:
+        path = str(Path(td) / "counts.cool")
+        write_counts_cool(counts, path, bin_size=bin_size)
+        weights = _hictk_balance_ice(path)
+        balanced = cooler.Cooler(path).matrix(balance=False)[:]
+    if not np.isfinite(weights).any():
+        raise RuntimeError("ICE produced no finite weights; cannot measure gain")
+
+    balanced = balanced.astype(np.float64) * np.outer(weights, weights)
+    x = np.asarray(log2_oe, dtype=np.float64)
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    recovered = np.full((n, n), np.nan)
+    for k in range(MIN_DISTANCE, n):
+        band = d == k
+        vals = balanced[band]
+        good = np.isfinite(vals) & (vals > 0)
+        if good.any():
+            out = np.full(vals.shape, np.nan)
+            out[good] = np.log2(vals[good] / vals[good].mean())
+            recovered[band] = out
+    return diagonal_gain(recovered, x)
+
+
+def diagonal_gain(measured, reference, min_distance=MIN_DISTANCE):
+    """Per-diagonal-centred fit of ``measured`` against ``reference``.
+
+    Both maps are log2(O/E) on the same grid. Each diagonal is centred on its
+    own mean before pooling, because a recovered log2(O/E) is mean-zero per
+    diagonal by construction while the prediction is not; without centring the
+    fit would follow the distance trend instead of the amplitude.
+
+    Returns ``(gain, n_pixels)``. ``gain == 1`` means the amplitudes match.
+    """
+    y = np.asarray(measured, dtype=np.float64)
+    x = np.asarray(reference, dtype=np.float64)
+    if x.shape != y.shape or x.ndim != 2:
+        raise ValueError(f"shape mismatch: {y.shape} vs {x.shape}")
+    n = x.shape[0]
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+
+    num = 0.0
+    den = 0.0
+    npx = 0
+    for k in range(min_distance, n):
+        band = (d == k) & np.isfinite(y) & np.isfinite(x)
+        if band.sum() < 3:
+            continue
+        xc = x[band] - x[band].mean()
+        yc = y[band] - y[band].mean()
+        num += float(np.dot(xc, yc))
+        den += float(np.dot(xc, xc))
+        npx += int(band.sum())
+    if den <= 0:
+        raise RuntimeError("reference has no variance left to fit a gain against")
+    return num / den, npx
+
+
+def offband_std(log2_oe, min_distance=MIN_DISTANCE):
+    """Standard deviation of the finite off-band pixels: the map's amplitude."""
+    x = np.asarray(log2_oe, dtype=np.float64)
+    n = x.shape[0]
+    d = np.abs(np.subtract.outer(np.arange(n), np.arange(n)))
+    vals = x[(d >= min_distance) & np.isfinite(x)]
+    return float(vals.std()) if vals.size else float("nan")
+
+
+def _hictk_balance_ice(path, weight_name="GW_ICE", mode="gw"):
+    """Run ``hictk balance ice`` in place; return the weight vector."""
+    import shutil
+    import subprocess
+
+    import h5py
+
+    exe = shutil.which("hictk")
+    if exe is None:
+        raise RuntimeError(
+            "hictk not found on PATH; balancing needs it "
+            "(add /share/home/xhhuang24/biosoft/miniconda3/bin)"
+        )
+    # hictk balance ice has no --threads option in v2.2.0.
+    proc = subprocess.run([exe, "balance", "ice", "--mode", mode, str(path)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"hictk balance ice failed ({proc.returncode})\n"
+                           f"{proc.stdout}\n{proc.stderr}")
+    with h5py.File(path, "r") as h:
+        if "bins" not in h or weight_name not in h["bins"]:
+            raise RuntimeError(f"hictk wrote no {weight_name} weights")
+        return np.asarray(h["bins"][weight_name][:], dtype=np.float64)
 
 
 def _assert_no_empty_rows(counts):

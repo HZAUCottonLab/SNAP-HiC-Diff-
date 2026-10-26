@@ -24,3 +24,8 @@ akita_perturb/results/
 results_background/
 results_nullbg/
 tmp/*.chrom.sizes
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+.pytest_cache/
