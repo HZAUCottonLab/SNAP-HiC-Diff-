@@ -1,29 +1,46 @@
 #!/usr/bin/env python3
-"""Write a dense symmetric log2(O/E) matrix to a float .cool file.
+"""Write a dense symmetric matrix to a .cool file.
 
 The receiving pipeline is count-based, so two things must be recorded on the
 file rather than guessed downstream:
 
-  * values are FLOATS (``hictk load --count-as-float`` / cooler float64),
-  * values are already log2(O/E), so ICE balancing must be skipped.
+  * the storage type of the values (float64 log2(O/E) vs int64 counts),
+  * whether the values are already O/E (ICE must be skipped) or raw counts
+    that still need balancing.
 
-A ``.cool`` attribute carries both facts.
+A ``.cool`` attribute carries both facts. Akita predictions are stored as
+float log2(O/E); reconstructed counts pass ``count_dtype=np.int64`` and
+``value_type="counts"`` so that hictk accepts them.
 """
 import numpy as np
 import pandas as pd
 import cooler
 
 
-def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096):
+def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
+               count_dtype=np.float64, value_type="log2_oe",
+               balanced="already_oe"):
     """Persist one chromosome's matrix.
 
     Parameters
     ----------
-    mat : (n, n) float array
-        Symmetric log2(O/E). Zeros on the diagonal band are expected.
+    mat : (n, n) array
+        Symmetric log2(O/E) by default. Integer contact counts are supported
+        through ``count_dtype=np.int64`` so that reconstructed Akita maps and
+        predicted O/E maps share one writer.
     chrom : str
     chrom_offset : int
         Genomic coordinate of bin 0.
+    count_dtype : numpy dtype
+        Storage type of the ``count`` column. hictk rejects float counts
+        unless told otherwise, so reconstructed counts must be stored as
+        int64.
+    value_type : str
+        Stamped as the file attribute of the same name. "log2_oe" means the
+        values are O/E and ICE must be skipped; "counts" means the file is a
+        raw integer matrix that still needs balancing.
+    balanced : str
+        Stamped as the ``balanced`` attribute.
     """
     n = mat.shape[0]
     # A .cool is a complete, self-consistent genome: chromosomes are laid out
@@ -43,7 +60,7 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096):
 
     # cooler wants the upper triangle only
     iu = np.triu_indices(n, 0)
-    vals = mat[iu].astype(np.float64)
+    vals = mat[iu].astype(count_dtype)
     keep = np.isfinite(vals)
     pixels = pd.DataFrame({
         "bin1_id": iu[0][keep].astype(np.int64),
@@ -56,7 +73,7 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096):
         out_path,
         bins,
         pixels,
-        dtypes={"count": np.float64},
+        dtypes={"count": count_dtype},
         ordered=True,
         symmetric_upper=True,
         assembly=chrom,
@@ -67,8 +84,8 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096):
     import h5py
     with h5py.File(out_path, "r+") as h:
         h.attrs["generated-by"] = "akita_perturb"
-        h.attrs["value_type"] = "log2_oe"
-        h.attrs["balanced"] = "already_oe"
+        h.attrs["value_type"] = value_type
+        h.attrs["balanced"] = balanced
         h.attrs["genomic_offset"] = np.int64(chrom_offset)
     return out_path
 
