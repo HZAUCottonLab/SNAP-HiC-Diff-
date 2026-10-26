@@ -160,6 +160,27 @@ def test_manifest_declares_counts(tmp_path):
     assert required.issubset(manifest.columns)
 
 
+def test_in_repo_cool_uri_is_portable(tmp_path):
+    """A committed manifest must not name this worktree.
+
+    Snakemake opens ``cool_uri`` from the repo root, so a repo-relative path
+    resolves the same and keeps working after the branch merges and this
+    worktree is deleted.
+    """
+    in_repo = os.path.join(REPO, "akita_perturb", "results", "bench", "a.cool")
+    idx = pd.DataFrame([
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
+         "cool_uri": in_repo, "sample_id": "L00000__ctcf_insert__ctrl"},
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
+         "cool_uri": "/elsewhere/b.cool", "sample_id": "L00000__ctcf_insert__pert"},
+    ])
+    manifest = _manifest(write_bench_artifacts(idx, str(tmp_path)))
+    by_sample = dict(zip(manifest["sample_id"], manifest["cool_uri"]))
+    assert by_sample["L00000__ctcf_insert__ctrl"] == \
+        "akita_perturb/results/bench/a.cool"
+    assert by_sample["L00000__ctcf_insert__pert"] == "/elsewhere/b.cool"
+
+
 def test_config_has_exactly_the_five_presets_at_4096(tmp_path):
     """``build_window_scales`` raises on a missing OR an unused preset.
 

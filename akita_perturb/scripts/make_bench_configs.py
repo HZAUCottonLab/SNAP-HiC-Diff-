@@ -129,13 +129,18 @@ def _manifest_rows(frame):
 
     Sorted rather than index-ordered so a rerun over a differently ordered index
     produces a byte-identical file, which keeps the DAG from looking dirty.
+
+    ``cool_uri`` keeps the count matrices repo-relative when they live inside
+    the checkout -- the Snakemake rules open them from the repo root, so this
+    resolves identically, and unlike an absolute path it survives the worktree
+    the artifacts were generated in.
     """
     rows = []
     for row in frame.sort_values(["locus_id", "perturbation", "arm"],
                                  kind="mergesort").itertuples(index=False):
         rows.append({
             "sample_id": row.sample_id,
-            "cool_uri": os.path.abspath(row.cool_uri),
+            "cool_uri": _config_path(row.cool_uri),
             "assembly": ASSEMBLY,
             # Task 2 wrote integer counts via reconstruct_counts; ``log2_oe``
             # here would silently switch ICE balancing off.
