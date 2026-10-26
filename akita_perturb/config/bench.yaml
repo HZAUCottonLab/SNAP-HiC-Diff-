@@ -2,14 +2,23 @@
 # akita_perturb/scripts/make_bench_configs.py. Do not edit by hand; rerun the
 # generator instead.
 #
-# Two things this file cannot express, both required by the runner:
+# Two things this file deliberately does not settle, both required by the
+# runner:
 #
-#   1. CHROMOSOMES ARE NOT SET HERE. The Snakefile hardcodes
-#      `configfile: "config/chroms.yaml"`, and Snakefile-level configfiles are
-#      applied AFTER --configfile, so whatever `chroms` this file carried would
-#      be overwritten. The runner must pass the list explicitly:
+#   1. THE CHROMOSOME LIST. This file carries no `chroms` key on purpose, and
+#      the runner MUST pass it:
 #
 #          snakemake ... --configfile akita_perturb/config/bench.yaml --config chroms="['chr1']"
+#
+#      Precedence, as measured on snakemake 8.30: a `--configfile` WINS over a
+#      Snakefile-level `configfile:` and deep-merges over it; `--config`
+#      outranks both. So the overwriting fear is unfounded -- a `chroms` here
+#      would survive, because config/config.yaml does not set one. The problem
+#      is the other file: `config/chroms.yaml` is still deep-merged in, and its
+#      value is the 26 cotton chromosomes (HC04_A01..HC04_D13). Omit the flag
+#      and the DAG is silently built for a cotton genome -- no error, just the
+#      wrong chromosomes. Being explicit at the call site is also what keeps
+#      this config reusable for another chromosome.
 #
 #   2. THE KNN BACKGROUND PRESETS DO NOT EXIST YET. They point at
 #      akita_perturb/results/background/background_w*.tsv, which Task 6 builds
@@ -19,16 +28,23 @@
 #      are safe.
 #
 # Deliberate differences from config/config.yaml:
-#   * resolution 4096 -- Akita emits 2048 bp; 2x2 block-mean coarsening keeps
-#     the 100/200/300/400/500 kb window contract intact (25..125 bins).
+#   * resolution 4096 -- Akita emits 2048 bp; 2x2 block-mean coarsening. The
+#     BIN contract is unchanged (25/50/75/100/125 bins), so the windows are
+#     102.4 / 204.8 / 307.2 / 409.6 / 512 kb rather than the round 100..500 kb
+#     of the 4000 bp default. The bin contract is the one the analysis depends
+#     on; the kb labels are only a mental aid.
 #   * convert.resolutions carries 4096/8192/20000 (the TAD trio) plus 100000;
 #     tad.resolutions must be a subset of it or parse_tad_settings raises.
 #   * knn_empirical_pvalue.background_presets holds EXACTLY the five 4096 bp
 #     presets -- build_window_scales rejects both a missing and an unused one.
 #   * qc.dynamic_raw_sum_cpm_pct 0 -- percentile QC is meaningless on a dense
 #     synthetic field.
-#   * threads_per_job is 4 and every joblib n_jobs is 1: a pilot on a shared
-#     node, where two 80-core joblib pools is how the batch gets SIGKILLed.
+#   * The Meltron/IS chain is rescaled to 4096 (R17): source_resolution_bp 4096,
+#     is_distances_bp and is_change.scale_bands/spatial_cluster_tolerance_bp
+#     multiplied so the same BIN counts are preserved. The 4000-based values do
+#     not divide by 4096 and parse_cworld_is_settings rejects them.
+#   * Threads: the config-held `n_jobs` keys are 1, but the two THREAD-driven
+#     loky pools (compute_gap_qc, sliding_window) run at threads_per_job = 4.
 manifest: akita_perturb/manifest_bench.tsv
 outdir: akita_perturb/runs
 tmpdir: tmp
@@ -136,18 +152,18 @@ window_compare:
 meltron:
   cores: 4
   cworld_is:
-    source_resolution_bp: 4000
+    source_resolution_bp: 4096
     is_distances_bp:
-    - 32000
-    - 60000
-    - 92000
-    - 120000
-    - 152000
-    - 180000
-    - 212000
-    - 240000
-    - 272000
-    - 300000
+    - 32768
+    - 61440
+    - 94208
+    - 122880
+    - 155648
+    - 184320
+    - 217088
+    - 245760
+    - 278528
+    - 307200
     ids_divisor: 2
     chrom_job_threads: 2
     merge_job_threads: 2
@@ -161,7 +177,7 @@ is_change:
   raw_knn_pvalue_threshold: 0.05
   meltron_score_threshold: 5.0
   merge_gap_bp: 0
-  context_bp: 300000
+  context_bp: 307200
   local_radius_bins: 1
   min_local_valid_fraction: 0.6666666666666666
   flank_fraction_of_scale: 0.25
@@ -170,22 +186,22 @@ is_change:
   max_missing_run_bins: 1
   high_percentile: 0.95
   broad_percentile: 0.9
-  spatial_cluster_tolerance_bp: 12000
+  spatial_cluster_tolerance_bp: 12288
   min_primary_scale_bands: 2
   scale_bands:
     small:
-    - 32000
-    - 60000
-    - 92000
+    - 32768
+    - 61440
+    - 94208
     medium:
-    - 120000
-    - 152000
-    - 180000
+    - 122880
+    - 155648
+    - 184320
     large:
-    - 212000
-    - 240000
-    - 272000
-    - 300000
+    - 217088
+    - 245760
+    - 278528
+    - 307200
   diagnostic_plot_top_n: 50
 tad:
   resolutions:

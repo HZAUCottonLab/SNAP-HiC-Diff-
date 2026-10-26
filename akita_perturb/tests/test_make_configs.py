@@ -27,6 +27,8 @@ from akita_perturb.scripts.make_bench_configs import write_bench_artifacts
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
 
+from cworld_is_config import parse_cworld_is_settings  # noqa: E402
+from is_change_config import parse_is_change_settings  # noqa: E402
 from tad_config import parse_tad_settings  # noqa: E402
 from window_scale_config import build_window_scales  # noqa: E402
 
@@ -72,23 +74,58 @@ def test_pair_names_match_manifest(tmp_path):
     assert pairs[0]["sample_a"].endswith("_ctrl")
 
 
-def test_index_without_sample_id_still_pairs(tmp_path):
-    """The brief's snippet omits ``sample_id``; the naming rule must fill it in.
+def test_index_without_sample_id_is_rejected(tmp_path):
+    """Naming comes from the index; it is never re-derived here.
 
-    Task 2 always supplies it, but the documented signature accepts any index
-    carrying the four identifying columns, and a caller that built the frame by
-    hand should not silently get an empty manifest.
+    A synthesised name would let the manifest and the pairs disagree the moment
+    Task 2 changed its convention, and the disagreement only shows up as a
+    missing input hours into a run.
     """
     idx = pd.DataFrame([
         {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
-         "cool_uri": "/x/a.cool"},
+         "cool_uri": "/x/a.cool", "n_frac": 0.0},
         {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
-         "cool_uri": "/x/b.cool"},
+         "cool_uri": "/x/b.cool", "n_frac": 0.0},
+    ])
+    with pytest.raises(ValueError, match="sample_id"):
+        write_bench_artifacts(idx, str(tmp_path))
+
+
+def test_pairs_use_the_index_sample_id_verbatim(tmp_path):
+    """A non-canonical sample_id must reach the pair unchanged (I1)."""
+    idx = pd.DataFrame([
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
+         "cool_uri": "/x/a.cool", "sample_id": "SAMPLE_A_CTRL", "n_frac": 0.0},
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
+         "cool_uri": "/x/b.cool", "sample_id": "SAMPLE_B_PERT", "n_frac": 0.0},
     ])
     out = write_bench_artifacts(idx, str(tmp_path))
-    assert len(_pairs(out)) == 1
-    assert set(_manifest(out)["sample_id"]) == {
-        "L00000__ctcf_insert__ctrl", "L00000__ctcf_insert__pert"}
+    pairs = _pairs(out)
+    samples = set(_manifest(out)["sample_id"])
+    assert len(pairs) == 1
+    assert pairs[0]["sample_a"] == "SAMPLE_A_CTRL"
+    assert pairs[0]["sample_b"] == "SAMPLE_B_PERT"
+    assert pairs[0]["sample_a"] in samples and pairs[0]["sample_b"] in samples
+
+
+def test_null_n_frac_is_rejected(tmp_path):
+    """A blank n_frac would silently reinstate the centromeric loci (I3)."""
+    idx = _index(_row("L00000", "ctcf_insert", "ctrl", n_frac=0.0),
+                 _row("L00000", "ctcf_insert", "pert", n_frac=float("nan")))
+    with pytest.raises(ValueError, match="n_frac"):
+        write_bench_artifacts(idx, str(tmp_path))
+
+
+def test_missing_n_frac_column_is_rejected(tmp_path):
+    """No column at all is the same failure as a null, and harder to notice."""
+    idx = pd.DataFrame([
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
+         "cool_uri": "/x/a.cool", "sample_id": "L00000__ctcf_insert__ctrl"},
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
+         "cool_uri": "/x/b.cool", "sample_id": "L00000__ctcf_insert__pert"},
+    ])
+    with pytest.raises(ValueError, match="n_frac"):
+        write_bench_artifacts(idx, str(tmp_path))
 
 
 def test_single_arm_locus_produces_no_pair(tmp_path):
@@ -170,9 +207,11 @@ def test_in_repo_cool_uri_is_portable(tmp_path):
     in_repo = os.path.join(REPO, "akita_perturb", "results", "bench", "a.cool")
     idx = pd.DataFrame([
         {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
-         "cool_uri": in_repo, "sample_id": "L00000__ctcf_insert__ctrl"},
+         "cool_uri": in_repo, "sample_id": "L00000__ctcf_insert__ctrl",
+         "n_frac": 0.0},
         {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
-         "cool_uri": "/elsewhere/b.cool", "sample_id": "L00000__ctcf_insert__pert"},
+         "cool_uri": "/elsewhere/b.cool", "sample_id": "L00000__ctcf_insert__pert",
+         "n_frac": 0.0},
     ])
     manifest = _manifest(write_bench_artifacts(idx, str(tmp_path)))
     by_sample = dict(zip(manifest["sample_id"], manifest["cool_uri"]))
@@ -230,6 +269,50 @@ def test_tad_resolutions_is_a_subset_of_convert_resolutions(tmp_path):
     assert 4096 in {int(k) for k in tad.d["resolution_overrides"]}
 
 
+def test_meltron_and_is_change_rescaled_to_4096(tmp_path):
+    """R17: the whole IS chain moves to 4096, and both validators accept it.
+
+    At the 4000 bp defaults ``parse_cworld_is_settings`` raises: 32,000 % 4096
+    is 3808, and the same divisibility applies to
+    ``is_change.spatial_cluster_tolerance_bp``. Rescaling in BIN terms keeps
+    the chain's shape (8/15/23/30/38/45/53/60/68/75 bins) and makes it legal.
+    """
+    idx = _index(_row("L00000", "ctcf_insert", "ctrl"),
+                 _row("L00000", "ctcf_insert", "pert"))
+    config = _config(write_bench_artifacts(idx, str(tmp_path)))
+
+    assert config["meltron"]["cworld_is"]["source_resolution_bp"] == 4096
+    assert config["meltron"]["cworld_is"]["is_distances_bp"] == [
+        32768, 61440, 94208, 122880, 155648,
+        184320, 217088, 245760, 278528, 307200]
+
+    cworld = parse_cworld_is_settings(config)   # raises on any indivisible value
+    is_change = parse_is_change_settings(config, cworld)
+    assert is_change.resolution_bp == 4096
+    assert is_change.scales_bp == tuple(config["meltron"]["cworld_is"]["is_distances_bp"])
+    assert [v for band in is_change.scale_bands.values() for v in band] == \
+        list(is_change.scales_bp)
+
+
+def test_rescaled_is_distances_keep_their_bin_counts(tmp_path):
+    """The rescale is a rename in bins, not a change of scale set.
+
+    Each new distance is a whole number of 4096 bp bins and equals the original
+    4000 bp distance rounded to the nearest bin.
+    """
+    idx = _index(_row("L00000", "ctcf_insert", "ctrl"),
+                 _row("L00000", "ctcf_insert", "pert"))
+    config = _config(write_bench_artifacts(idx, str(tmp_path)))
+    distances = config["meltron"]["cworld_is"]["is_distances_bp"]
+    original = [32000, 60000, 92000, 120000, 152000,
+                180000, 212000, 240000, 272000, 300000]
+    assert len(distances) == 10
+    for new, old in zip(distances, original):
+        assert new % 4096 == 0 and new % 2 == 0
+        assert new // 4096 == round(old / 4000), (new, old)
+        assert abs(new - old) / old < 0.03
+
+
 def test_config_pilot_settings(tmp_path):
     """The knob values the brief fixes verbatim."""
     idx = _index(_row("L00000", "ctcf_insert", "ctrl"),
@@ -268,6 +351,28 @@ def test_in_repo_artifacts_are_spelled_repo_relative(tmp_path):
         == "akita_perturb/runs"
     # Outside the repo there is nothing portable to fall back to.
     assert M._config_path(str(tmp_path / "x.tsv")) == str(tmp_path / "x.tsv")
+
+
+def test_relative_input_paths_resolve_against_repo_root(tmp_path, monkeypatch):
+    """A relative cool_uri means "from the repo root", not "from my shell".
+
+    The generator may be run from anywhere; the config it writes is only ever
+    read by Snakemake from the repo root. Resolving against the cwd makes the
+    same call emit different output in different terminals.
+    """
+    from akita_perturb.scripts import make_bench_configs as M
+
+    monkeypatch.chdir(tmp_path)          # a completely unrelated directory
+    rel = "akita_perturb/results/bench/a.cool"
+    assert M._config_path(rel) == rel    # resolved via REPO, so unchanged
+    idx = pd.DataFrame([
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "ctrl",
+         "cool_uri": rel, "sample_id": "L00000__ctcf_insert__ctrl", "n_frac": 0.0},
+        {"locus_id": "L00000", "perturbation": "ctcf_insert", "arm": "pert",
+         "cool_uri": rel, "sample_id": "L00000__ctcf_insert__pert", "n_frac": 0.0},
+    ])
+    manifest = _manifest(write_bench_artifacts(idx, str(tmp_path / "out")))
+    assert set(manifest["cool_uri"]) == {rel}
 
 
 def test_artifacts_are_reproducible(tmp_path):

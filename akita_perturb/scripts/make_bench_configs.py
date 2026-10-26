@@ -15,18 +15,20 @@ What is emitted
 ``manifest``  one row per count matrix, ``<locus_id>__<class>__<arm>``, carrying
               ``n_frac`` so the evaluation can exclude centromeric loci while
               the exclusion stays auditable (loci are NOT filtered here).
-``pairs``     one comparison per (locus, class) holding BOTH arms. ``identity``
-              is kept -- it is the false-positive control -- and so is
-              ``random_insert``, which feeds the null-edit background.
+``pairs``     one comparison per (locus, class) holding BOTH arms, naming the
+              index's own ``sample_id`` values verbatim. ``identity`` is kept --
+              it is the false-positive control -- and so is ``random_insert``,
+              which feeds the null-edit background.
 ``config``    ``config/config.yaml`` with the Akita-specific overrides applied:
-              resolution 4096, a TAD trio the converter produces, and five KNN
-              background presets, all at 4096.
+              resolution 4096, a TAD trio the converter produces, five KNN
+              background presets at 4096, and the Meltron/IS chain rescaled to
+              the same bin size.
 
-Two limits of a config file, both recorded in its header
---------------------------------------------------------
-* The Snakefile hardcodes ``configfile: "config/chroms.yaml"``, so a generated
-  config CANNOT replace the chromosome list from inside itself. The runner must
-  pass ``--config chroms=...``.
+Two things a config file cannot settle, both recorded in its header
+-------------------------------------------------------------------
+* The chromosome list. ``--configfile`` beats the Snakefile's own
+  ``configfile:``, but ``config/chroms.yaml`` is still merged in with the 26
+  cotton chromosomes, so the runner must pass ``--config chroms=...``.
 * The KNN background presets point at files Task 6 creates. Nothing reads them
   until the KNN rule is requested, so a run must never ask for that rule before
   the pool exists.
@@ -59,6 +61,26 @@ WINDOW_BINS = [25, 50, 75, 100, 125]
 THREADS_PER_JOB = 4
 N_JOBS = 1
 
+#: The IS scale set in BIN terms (R17). The base config's set is 4000 bp-based
+#: (8/15/23/30/38/45/53/60/68/75 bins); ``parse_cworld_is_settings`` requires
+#: every distance to be divisible by ``source_resolution_bp`` and by
+#: ``ids_divisor`` (2), and 32,000 % 4096 is not 0. These values are the same
+#: bin counts times 4096, so the chain keeps its shape and becomes legal at the
+#: benchmark's resolution instead of being dropped.
+IS_DISTANCES_BP = [32768, 61440, 94208, 122880, 155648,
+                   184320, 217088, 245760, 278528, 307200]
+#: Must partition ``IS_DISTANCES_BP`` exactly, in order.
+SCALE_BANDS = {
+    "small": [32768, 61440, 94208],
+    "medium": [122880, 155648, 184320],
+    "large": [217088, 245760, 278528, 307200],
+}
+#: ``is_change`` requires context_bp >= the largest IS distance (307,200).
+CONTEXT_BP = 307200
+#: Must be divisible by ``source_resolution_bp``: 12,000 / 4096 is not an
+#: integer, 12,288 is exactly 3 bins.
+SPATIAL_CLUSTER_TOLERANCE_BP = 12288
+
 MANIFEST_NAME = "manifest_bench.tsv"
 CONFIG_NAME = "bench.yaml"
 PAIRS_NAME = "bench_pairs.yaml"
@@ -81,7 +103,15 @@ def _config_path(path):
     or git worktree -- happened to generate it, and a worktree path stops
     existing the moment the branch is merged. Paths outside the repo (a test's
     tmp dir) stay absolute, since they cannot be made portable at all.
+
+    A RELATIVE input is resolved against the repository root, never the current
+    directory: the caller of this generator may run from anywhere, while the
+    file it writes is only ever read by Snakemake from the repo root. Resolving
+    against the cwd makes the same call produce different output in different
+    terminals.
     """
+    if not os.path.isabs(path):
+        path = os.path.join(REPO, path)
     path = os.path.abspath(path)
     try:
         inside = os.path.relpath(path, REPO)
@@ -92,28 +122,35 @@ def _config_path(path):
     return inside.replace(os.sep, "/")
 
 
-def _index_columns(index):
-    """Validate the index and derive the columns the artifacts need.
+REQUIRED_INDEX_COLUMNS = ("locus_id", "perturbation", "arm", "sample_id",
+                          "cool_uri", "n_frac")
 
-    ``sample_id`` is used verbatim when the caller supplied one; Task 2 always
-    does. The documented signature also accepts a bare index (the brief's own
-    example omits it), in which case the naming rule fills it in.
+
+def _index_columns(index):
+    """Validate the index and select the columns the artifacts need.
+
+    ``sample_id`` is REQUIRED and used verbatim: the dispatch rule is that
+    naming comes from the index, and a pair must name exactly the sample the
+    manifest declares. Falling back to a synthesised name would let the two
+    silently disagree the moment Task 2 changes its convention.
+
+    ``n_frac`` is required and must be non-null for every row. It is how the
+    evaluation excludes centromeric loci (R9); a blank column would look like a
+    clean dataset and quietly reinstate the 22 N-filled loci Task 2 flagged.
     """
-    missing = {"locus_id", "perturbation", "arm", "cool_uri"} - set(index.columns)
+    missing = [name for name in REQUIRED_INDEX_COLUMNS if name not in index.columns]
     if missing:
         raise ValueError(
             "index is missing required column(s): " + ", ".join(sorted(missing)))
 
-    frame = index.loc[:, ["locus_id", "perturbation", "arm", "cool_uri"]].copy()
-    if "sample_id" in index.columns:
-        frame["sample_id"] = index["sample_id"]
-    else:
-        frame["sample_id"] = (frame["locus_id"].astype(str) + "__"
-                              + frame["perturbation"].astype(str) + "__"
-                              + frame["arm"].astype(str))
-    # ``n_frac`` is optional so a caller holding only the four identifying
-    # columns still gets a usable manifest; it is NaN for those rows.
-    frame["n_frac"] = index["n_frac"] if "n_frac" in index.columns else float("nan")
+    frame = index.loc[:, list(REQUIRED_INDEX_COLUMNS)].copy()
+
+    null_frac = frame["n_frac"].isna()
+    if null_frac.any():
+        raise ValueError(
+            "index has null n_frac for "
+            f"{int(null_frac.sum())} row(s); regenerating without it would "
+            "silently disable the centromere exclusion")
 
     bad_arm = sorted(set(frame["arm"]) - {"ctrl", "pert"})
     if bad_arm:
@@ -121,6 +158,13 @@ def _index_columns(index):
     dupes = frame["sample_id"][frame["sample_id"].duplicated()]
     if not dupes.empty:
         raise ValueError(f"duplicate sample_id in index: {sorted(set(dupes))[:3]}")
+    # (locus, class, arm) identifies a row; two rows with the same one but
+    # different sample_id would make the pair's sample ambiguous.
+    keyed = frame.duplicated(["locus_id", "perturbation", "arm"])
+    if keyed.any():
+        raise ValueError(
+            "index has more than one row for the same "
+            "(locus_id, perturbation, arm)")
     return frame
 
 
@@ -154,16 +198,32 @@ def _manifest_rows(frame):
 
 
 def _comparisons(frame):
-    """One pair per (locus, class) that has BOTH arms present."""
-    arms = frame.groupby(["locus_id", "perturbation"])["arm"].agg(set)
+    """One pair per (locus, class) that has BOTH arms present.
+
+    The sample names are READ FROM THE INDEX, keyed by ``(locus_id,
+    perturbation, arm)`` -- never rebuilt from the three fields. Naming comes
+    from ``sample_id`` and must not be reformatted; a pair that spell-checks a
+    name differently from the manifest points at a sample no rule will write.
+
+    Keying the pair itself by ``(locus_id, perturbation)`` (not by string
+    surgery on a sample name) keeps this working for any naming convention,
+    including one that drops the class from the sample or uses a different
+    separator.
+    """
+    by_key = {(row.locus_id, row.perturbation, row.arm): row.sample_id
+              for row in frame.itertuples(index=False)}
+    loci_classes = sorted({(locus_id, perturbation)
+                           for locus_id, perturbation, _ in by_key})
     pairs = []
-    for (locus_id, perturbation), have in arms.items():
-        if not {"ctrl", "pert"}.issubset(have):
+    for locus_id, perturbation in loci_classes:
+        ctrl = by_key.get((locus_id, perturbation, "ctrl"))
+        pert = by_key.get((locus_id, perturbation, "pert"))
+        if ctrl is None or pert is None:
             continue
         pairs.append({
             "name": f"{locus_id}__{perturbation}__ctrl_vs_pert",
-            "sample_a": f"{locus_id}__{perturbation}__ctrl",
-            "sample_b": f"{locus_id}__{perturbation}__pert",
+            "sample_a": ctrl,
+            "sample_b": pert,
         })
     pairs.sort(key=lambda p: p["name"])
     return pairs
@@ -239,6 +299,16 @@ def _build_config(manifest_path, pairs_path, outdir, result_root):
          "variance_thresholds": [20, 20, 30, 20, 20]},
     )
 
+    # R17: move the whole Meltron/IS chain onto the benchmark's bin size. The
+    # distance set is rescaled in BIN terms and the three is_change values that
+    # the parser checks against the resolution are rescaled with it.
+    config["meltron"]["cworld_is"]["source_resolution_bp"] = RESOLUTION
+    config["meltron"]["cworld_is"]["is_distances_bp"] = list(IS_DISTANCES_BP)
+    config["is_change"]["scale_bands"] = {name: list(scales)
+                                          for name, scales in SCALE_BANDS.items()}
+    config["is_change"]["context_bp"] = CONTEXT_BP
+    config["is_change"]["spatial_cluster_tolerance_bp"] = SPATIAL_CLUSTER_TOLERANCE_BP
+
     # Per-window QC percentiles assume sparse real counts; on a dense predicted
     # field they flag a random decile of windows (the pilot config's finding).
     config["qc"]["dynamic_raw_sum_cpm_pct"] = 0
@@ -250,14 +320,23 @@ CONFIG_HEADER = """\
 # akita_perturb/scripts/make_bench_configs.py. Do not edit by hand; rerun the
 # generator instead.
 #
-# Two things this file cannot express, both required by the runner:
+# Two things this file deliberately does not settle, both required by the
+# runner:
 #
-#   1. CHROMOSOMES ARE NOT SET HERE. The Snakefile hardcodes
-#      `configfile: "config/chroms.yaml"`, and Snakefile-level configfiles are
-#      applied AFTER --configfile, so whatever `chroms` this file carried would
-#      be overwritten. The runner must pass the list explicitly:
+#   1. THE CHROMOSOME LIST. This file carries no `chroms` key on purpose, and
+#      the runner MUST pass it:
 #
 #          snakemake ... --configfile {config} --config chroms="['chr1']"
+#
+#      Precedence, as measured on snakemake 8.30: a `--configfile` WINS over a
+#      Snakefile-level `configfile:` and deep-merges over it; `--config`
+#      outranks both. So the overwriting fear is unfounded -- a `chroms` here
+#      would survive, because config/config.yaml does not set one. The problem
+#      is the other file: `config/chroms.yaml` is still deep-merged in, and its
+#      value is the 26 cotton chromosomes (HC04_A01..HC04_D13). Omit the flag
+#      and the DAG is silently built for a cotton genome -- no error, just the
+#      wrong chromosomes. Being explicit at the call site is also what keeps
+#      this config reusable for another chromosome.
 #
 #   2. THE KNN BACKGROUND PRESETS DO NOT EXIST YET. They point at
 #      akita_perturb/results/background/background_w*.tsv, which Task 6 builds
@@ -267,16 +346,23 @@ CONFIG_HEADER = """\
 #      are safe.
 #
 # Deliberate differences from config/config.yaml:
-#   * resolution 4096 -- Akita emits 2048 bp; 2x2 block-mean coarsening keeps
-#     the 100/200/300/400/500 kb window contract intact (25..125 bins).
+#   * resolution 4096 -- Akita emits 2048 bp; 2x2 block-mean coarsening. The
+#     BIN contract is unchanged (25/50/75/100/125 bins), so the windows are
+#     102.4 / 204.8 / 307.2 / 409.6 / 512 kb rather than the round 100..500 kb
+#     of the 4000 bp default. The bin contract is the one the analysis depends
+#     on; the kb labels are only a mental aid.
 #   * convert.resolutions carries 4096/8192/20000 (the TAD trio) plus 100000;
 #     tad.resolutions must be a subset of it or parse_tad_settings raises.
 #   * knn_empirical_pvalue.background_presets holds EXACTLY the five 4096 bp
 #     presets -- build_window_scales rejects both a missing and an unused one.
 #   * qc.dynamic_raw_sum_cpm_pct 0 -- percentile QC is meaningless on a dense
 #     synthetic field.
-#   * threads_per_job is 4 and every joblib n_jobs is 1: a pilot on a shared
-#     node, where two 80-core joblib pools is how the batch gets SIGKILLed.
+#   * The Meltron/IS chain is rescaled to 4096 (R17): source_resolution_bp 4096,
+#     is_distances_bp and is_change.scale_bands/spatial_cluster_tolerance_bp
+#     multiplied so the same BIN counts are preserved. The 4000-based values do
+#     not divide by 4096 and parse_cworld_is_settings rejects them.
+#   * Threads: the config-held `n_jobs` keys are 1, but the two THREAD-driven
+#     loky pools (compute_gap_qc, sliding_window) run at threads_per_job = 4.
 """
 
 
@@ -296,6 +382,9 @@ def write_bench_artifacts(index, out_dir):
     index : DataFrame
         The table returned by :func:`batch_simulate` -- ``locus_id``,
         ``perturbation``, ``arm``, ``cool_uri``, ``sample_id`` and ``n_frac``.
+        All six are required, ``sample_id`` and ``n_frac`` included: the names
+        are taken verbatim from the index, and a null ``n_frac`` would quietly
+        defeat the centromere exclusion. Both conditions raise.
         Loci absent from this frame produce no manifest rows and no pair.
     out_dir : str
         Artifact root. The manifest lands at ``<out_dir>/manifest_bench.tsv``,

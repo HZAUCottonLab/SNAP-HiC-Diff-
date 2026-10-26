@@ -11,9 +11,3 @@ comparisons:
 - name: L00001__identity__ctrl_vs_pert
   sample_a: L00001__identity__ctrl
   sample_b: L00001__identity__pert
-- name: L00002__ctcf_insert__ctrl_vs_pert
-  sample_a: L00002__ctcf_insert__ctrl
-  sample_b: L00002__ctcf_insert__pert
-- name: L00002__identity__ctrl_vs_pert
-  sample_a: L00002__identity__ctrl
-  sample_b: L00002__identity__pert
