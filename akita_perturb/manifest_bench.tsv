@@ -1,0 +1,13 @@
+sample_id	cool_uri	assembly	value_type	arm	perturbation	locus_id	n_frac
+L00000__ctcf_insert__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00000__ctcf_insert__ctrl.cool	hg38	counts	ctrl	ctcf_insert	L00000	
+L00000__ctcf_insert__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00000__ctcf_insert__pert.cool	hg38	counts	pert	ctcf_insert	L00000	
+L00000__identity__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00000__identity__ctrl.cool	hg38	counts	ctrl	identity	L00000	
+L00000__identity__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00000__identity__pert.cool	hg38	counts	pert	identity	L00000	
+L00001__ctcf_insert__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00001__ctcf_insert__ctrl.cool	hg38	counts	ctrl	ctcf_insert	L00001	
+L00001__ctcf_insert__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00001__ctcf_insert__pert.cool	hg38	counts	pert	ctcf_insert	L00001	
+L00001__identity__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00001__identity__ctrl.cool	hg38	counts	ctrl	identity	L00001	
+L00001__identity__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00001__identity__pert.cool	hg38	counts	pert	identity	L00001	
+L00002__ctcf_insert__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00002__ctcf_insert__ctrl.cool	hg38	counts	ctrl	ctcf_insert	L00002	
+L00002__ctcf_insert__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00002__ctcf_insert__pert.cool	hg38	counts	pert	ctcf_insert	L00002	
+L00002__identity__ctrl	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00002__identity__ctrl.cool	hg38	counts	ctrl	identity	L00002	
+L00002__identity__pert	/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.claude/worktrees/gracious-shamir-1ebeaf/akita_perturb/results/bench/L00002__identity__pert.cool	hg38	counts	pert	identity	L00002	
