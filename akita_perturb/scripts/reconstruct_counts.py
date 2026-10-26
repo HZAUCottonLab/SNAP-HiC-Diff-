@@ -43,6 +43,12 @@ MIN_DISTANCE = 2
 _LOG2_MIN = -1022.0
 _LOG2_MAX = 40.0
 
+# Largest float strictly below 2**63, for use as a clip bound before an int64
+# cast. float(np.iinfo(np.int64).max - 1) is NOT correct here: the subtraction
+# happens in int64 and the conversion to float64 rounds straight back up to
+# 2**63, which is one past the largest representable int64.
+_INT64_CLIP = float(np.nextafter(2.0 ** 63, 0.0))
+
 
 def reconstruct_counts(log2_oe, c=1e6, balance="sinkhorn", sinkhorn_iters=30):
     """Reconstruct a symmetric int64 count matrix from predicted log2(O/E).
@@ -108,6 +114,12 @@ def sinkhorn_balance(counts, iters=30, target_max=1e6):
     uniform marginals by construction), which is the point: the per-arm weights
     ICE then computes are near 1 as well, so they cannot absorb much of a
     perturbation.
+
+    Repaired rows are the one exception: they are filled after the rescale,
+    with a single count, and are deliberately left unbalanced rather than
+    scaled up to a uniform marginal. That does give ICE one small row to
+    correct -- the intended trade, because the alternative is a fabricated
+    contact of ordinary strength standing in for a bin the model never scored.
     """
     m = np.asarray(counts, dtype=np.float64).copy()
     n = m.shape[0]
@@ -124,7 +136,7 @@ def sinkhorn_balance(counts, iters=30, target_max=1e6):
         m = m * (float(target_max) / peak)
 
     out = np.rint(np.where(np.isfinite(m), m, 0.0))
-    np.clip(out, 0.0, float(np.iinfo(np.int64).max - 1), out=out)
+    np.clip(out, 0.0, _INT64_CLIP, out=out)
     out = out.astype(np.int64)
     out[~off_band] = 0
     np.fill_diagonal(out, 0)
@@ -159,7 +171,7 @@ def _counts_from_log2oe(x, c, repair=True):
     val = np.where(np.isfinite(val), val, 0.0)
 
     counts = np.rint(val)
-    np.clip(counts, 0.0, float(np.iinfo(np.int64).max - 1), out=counts)
+    np.clip(counts, 0.0, _INT64_CLIP, out=counts)
     counts = counts.astype(np.int64)
     # The diagonal band is excluded by contract, not just by construction.
     counts[~off_band] = 0

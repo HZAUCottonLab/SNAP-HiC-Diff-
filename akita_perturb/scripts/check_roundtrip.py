@@ -457,7 +457,9 @@ def scan(root, min_delta=0.85, balance="sinkhorn", bin_size=4096):
     diagnostic: it cannot see arm-level distortion, which is exactly what a
     differential benchmark has to survive.
 
-    Returns ``(pair_rows, arm_rows, failures)``.
+    Returns ``(pair_rows, arm_rows, failures, warnings)``. ``warnings`` holds
+    pairs between ``min_delta`` and :data:`WARN_DELTA`: they pass, but are
+    called out so a near miss is never folded into a green table.
     """
     root = Path(root)
     pairs = discover_pairs(root)

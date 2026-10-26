@@ -418,3 +418,26 @@ def test_repair_never_writes_inside_the_excluded_band():
         for a, b in zip(i, j):
             assert abs(int(a) - int(b)) >= 2, f"n={n}: pixel ({a},{b}) is in-band"
         assert (np.diag(counts) == 0).all()
+
+
+def test_clip_bound_is_strictly_below_two_to_the_63():
+    """M2: the float clip bound must be inside int64, not one past it.
+
+    ``float(np.iinfo(np.int64).max - 1)`` is exactly 2**63: the subtraction
+    happens in int64 and the conversion rounds back up. Clipping to that value
+    then casting to int64 is out of range.
+    """
+    from akita_perturb.scripts.reconstruct_counts import _INT64_CLIP
+
+    assert _INT64_CLIP < 2.0 ** 63
+    assert _INT64_CLIP == float(np.nextafter(2.0 ** 63, 0.0))
+    assert float(np.iinfo(np.int64).max - 1) == 2.0 ** 63  # the trap
+    assert np.int64(_INT64_CLIP) == np.iinfo(np.int64).max - 1023
+
+    # A value at the bound must still land inside int64 and stay non-negative.
+    huge = np.full((10, 10), np.inf)
+    huge[0, 2] = huge[2, 0] = _INT64_CLIP
+    out = np.clip(np.where(np.isfinite(huge), huge, 0.0), 0.0, _INT64_CLIP)
+    cast = out.astype(np.int64)
+    assert (cast >= 0).all()
+    assert cast.max() <= np.iinfo(np.int64).max
