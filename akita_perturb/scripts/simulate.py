@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "vendor", "basenji"))
 import numpy as np
 import pysam
 
-from perturb import (read_meme, insert_ctcf, delete_ctcf, delete_random,
+from perturb import (read_motif, insert_ctcf, delete_ctcf, delete_random,
                      insert_random, shuffle, identity)
 from predict import Akita, SEQ_LEN, coarsen_2x2
 from tile import Stitcher, window_starts, valid_span, BIN_COARSE, FLANK
@@ -37,6 +37,30 @@ PERTURBATIONS = {
     "random_insert": insert_random,
     "shuffle": shuffle,
 }
+
+# ``simulate.py`` is reachable under two names: ``simulate`` (this directory is
+# on sys.path, which is how the scripts and batch_simulate.py import it) and
+# ``akita_perturb.scripts.simulate`` (which is how the tests import it). Python
+# keys modules by name, so that is TWO module objects over one file, each with
+# its own PERTURBATIONS -- a patch on one was invisible to the other, and a
+# class stubbed out to decline its edit still got applied. Registering both
+# names for whichever copy imported first makes them the same object.
+if __name__ in sys.modules:
+    for _alias in ("simulate", "akita_perturb.scripts.simulate"):
+        sys.modules.setdefault(_alias, sys.modules[__name__])
+
+
+def dispatch_table():
+    """The PERTURBATIONS table :func:`simulate_region` actually consults.
+
+    Looked up through the canonical module rather than the local global so
+    that a caller which patched either import path sees its patch take effect.
+    """
+    for alias in ("akita_perturb.scripts.simulate", "simulate"):
+        mod = sys.modules.get(alias)
+        if mod is not None:
+            return mod.PERTURBATIONS
+    return PERTURBATIONS
 
 
 def fetch(fa, chrom, start, end):
@@ -62,7 +86,7 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
     rng = np.random.default_rng(seed)
     fa = fa if fa is not None else pysam.FastaFile(fasta)
     model = model if model is not None else Akita(weights, target=target)
-    motif = motif if motif is not None else read_meme(motif_path)
+    motif = motif if motif is not None else read_motif(motif_path)
 
     region = length
     n_bins = int(np.ceil(region / BIN_COARSE))
@@ -83,7 +107,18 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
             break
     if edit_window is None:
         raise SystemExit("no window covers the requested edit site")
-    edit_pos = SEQ_LEN // 2 + (edit_bp - (edit_window + FLANK))
+    # Region coordinate -> index into THIS window's 1 Mb fetch. ``fetch`` is
+    # called with ``start + s`` as its origin, so seq[i] is region base
+    # ``s + i`` and the index for ``edit_bp`` is just ``edit_bp - s``.
+    #
+    # This used to read ``SEQ_LEN // 2 + (edit_bp - (edit_window + FLANK))``,
+    # which adds the window centre to a value that is ALREADY window-relative.
+    # For a 1 Mb region the edit window starts at -FLANK, so the result was
+    # ``len(seq)`` itself -- one past the end. Every position-carrying edit
+    # (ctcf_delete, random_delete, random_insert) was drawn against a site
+    # that did not exist: delete_ctcf found no hit within 100 kb of it and
+    # returned (None, None), and the locus was skipped for the class.
+    edit_pos = edit_bp - edit_window
 
     for s in starts:
         g0, g1 = valid_span(s)
@@ -93,17 +128,22 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
 
         m_ctrl = model.predict_window(seq)
 
+        # ``shuffle`` rewrites the whole window, so it is applied everywhere;
+        # every other class edits one site and is applied once.
         apply_here = (perturb == "shuffle") or (s == edit_window)
         if not apply_here:
             m_seq, edit = seq, None
-        elif perturb == "identity":
-            m_seq, edit = identity(seq)
-        elif perturb == "shuffle":
-            m_seq, edit = shuffle(seq, rng=rng)
-        elif perturb in ("ctcf_insert", "ctcf_delete"):
-            m_seq, edit = PERTURBATIONS[perturb](seq, motif, pos=edit_pos, rng=rng)
         else:
-            m_seq, edit = PERTURBATIONS[perturb](seq, rng=rng, pos=edit_pos)
+            fn = dispatch_table()[perturb]
+            # Identity and shuffle take no site; passing one is harmless (they
+            # ignore it) but there is nothing to pass. CTCF edits need the
+            # motif and the scanned site; the rest take the site and an rng.
+            if perturb in ("identity", "shuffle"):
+                m_seq, edit = fn(seq, rng=rng)
+            elif perturb in ("ctcf_insert", "ctcf_delete"):
+                m_seq, edit = fn(seq, motif, pos=edit_pos, rng=rng)
+            else:
+                m_seq, edit = fn(seq, rng=rng, pos=edit_pos)
 
         m_pert = model.predict_window(m_seq) if edit is not None else m_ctrl
 
@@ -116,8 +156,13 @@ def simulate_region(chrom, start, length, perturb, out, fasta, motif_path,
         if edit is not None:
             edit = dict(edit)
             edit["window_start"] = s
-            edit["region_bp"] = s + FLANK + (edit["pos"] - SEQ_LEN // 2)
-            edit["genomic_bp"] = start + edit["region_bp"]
+            # Inverse of the mapping above: seq index i is region base s + i.
+            # ``identity`` (len 0) and ``shuffle`` (whole window) carry a
+            # placeholder ``pos`` and no meaningful point, so they get no
+            # coordinate rather than a made-up one.
+            if 0 < edit["len"] < region:
+                edit["region_bp"] = s + edit["pos"]
+                edit["genomic_bp"] = start + edit["region_bp"]
             edits.append(edit)
 
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)

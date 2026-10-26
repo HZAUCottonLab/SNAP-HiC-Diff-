@@ -62,16 +62,27 @@ class Akita:
     def predict_window(self, seq_1mb):
         """Return 448x448 log2(O/E) for one 1 Mb window.
 
-        A perturbation that inserts bases yields a sequence longer than 1 Mb.
-        Akita's input length is fixed, so the excess is removed by a CENTER
-        crop: the perturbation site sits at the tile centre by construction, so
-        cropping symmetrically keeps the edit in place and moves each flank by
-        at most ``(len - SEQ_LEN) / 2`` bp -- far below one 2048 bp bin.
+        Akita's input length is fixed, so a perturbed sequence is brought back
+        to ``SEQ_LEN`` SYMMETRICALLY AROUND ITS CENTRE. The edit site sits at
+        the window centre by construction, so keeping the centre fixed keeps the
+        edit in place and moves each flank by at most ``|len - SEQ_LEN| / 2`` bp
+        -- far below one 2048 bp fine bin, so no bin sees a different base.
+
+        Both directions matter. An insertion makes the sequence longer and the
+        excess is cropped. A DELETION makes it shorter, and that case used to
+        raise ``ValueError`` outright, which broke every ``*_delete`` window
+        end to end. A short window is padded with ``N`` at the centre instead:
+        N is the one-hot "unknown" input the chromosome edges already use, and
+        it only ever substitutes for bases the caller removed.
         """
-        if len(seq_1mb) > SEQ_LEN:
-            excess = len(seq_1mb) - SEQ_LEN
+        excess = len(seq_1mb) - SEQ_LEN
+        if excess > 0:
             left = excess // 2
             seq_1mb = seq_1mb[left:left + SEQ_LEN]
+        elif excess < 0:
+            left = (-excess) // 2
+            right = -excess - left
+            seq_1mb = "N" * left + seq_1mb + "N" * right
         if len(seq_1mb) != SEQ_LEN:
             raise ValueError(f"expected {SEQ_LEN} bp, got {len(seq_1mb)}")
         oh = one_hot(seq_1mb)

@@ -51,6 +51,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "vendor", "basenji"))
 
 import cooler
+import numpy as np
 import pandas as pd
 
 from select_loci import DEFAULT_LENGTH, DEFAULT_START, select_loci
@@ -88,7 +89,6 @@ class _MemoModel:
         self.misses = 0
 
     def predict_window(self, seq):
-        seq = _fit_to_input_length(seq)
         if seq in self._cache:
             self.hits += 1
             return self._cache[seq]
@@ -107,41 +107,16 @@ class _MemoModel:
         return getattr(self._model, name)
 
 
-def _fit_to_input_length(seq):
-    """Restore a too-short window to Akita's input length by symmetric N-pad.
-
-    A deletion class removes ``size`` bases from the edit window, so that
-    window's sequence comes back shorter than one model input and
-    ``predict_window`` raises ``ValueError``. (It handles only the oversize
-    case, where the excess is centre-cropped.) Both deletion classes were
-    therefore unusable through this path.
-
-    Padding is symmetric and at the window CENTRE, because that is where the
-    edit sits and where the model's fixed-size contract expects signal: each
-    flank shifts by ``(len - SEQ_LEN) / 2`` bp -- at most 50 bp, far below one
-    2048 bp fine bin, so no bin sees a different base. N is the one-hot
-    "unknown" input, which is what the chromosome edges already use.
-    """
-    from predict import SEQ_LEN
-
-    excess = len(seq) - SEQ_LEN
-    if excess >= 0:
-        return seq  # predict_window centre-crops oversize input itself
-    left = (-excess) // 2
-    right = -excess - left
-    return "N" * left + seq + "N" * right
-
-
 def _load_inputs(fasta, weights, motif_path, target):
     """Load the FASTA, network and motif once. Imported lazily so that the
     selection-only side of the benchmark stays importable without TensorFlow."""
     import pysam
-    from perturb import read_meme
+    from perturb import read_motif
     from predict import Akita
 
     fa = pysam.FastaFile(fasta)
     model = Akita(weights, target=target)
-    motif = read_meme(motif_path)
+    motif = read_motif(motif_path)
     return fa, model, motif
 
 
@@ -149,6 +124,24 @@ def _seed_for(locus_id, perturbation, base=0):
     """Stable per-(locus, class) seed, so a rerun reproduces the same edits."""
     digest = hashlib.sha256(f"{locus_id}|{perturbation}".encode()).digest()
     return int(base + int.from_bytes(digest[:4], "big") % 2 ** 31)
+
+
+def n_fraction(fa, chrom, start, end):
+    """Fraction of N bases in ``[start, end)``, case-insensitively.
+
+    Akita has no genome to predict from inside an assembly gap: chr1 carries
+    ~18 Mb of N in its centromeric array, and the loci that land there are
+    extrapolations, not measurements. The value travels with every sample so
+    the evaluation can exclude those loci (Task 7) while the exclusion stays
+    auditable in the manifest (Task 3). It is deliberately NOT used to drop
+    loci here -- the tiling is the plan's, and silently changing it would make
+    the benchmark harder to reproduce.
+    """
+    seq = fa.fetch(chrom, int(start), int(end)).upper()
+    if not seq:
+        return 0.0
+    n = np.frombuffer(seq.encode("ascii", "replace"), dtype=np.uint8)
+    return float((n == ord("N")).mean())
 
 
 def _convert_arm(log2_path, out_path, sinkhorn_iters):
@@ -217,12 +210,11 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
     from simulate import simulate_region
 
     rows = []
-    # A class whose edit function declines (``delete_ctcf`` returns None when no
-    # exact motif instance exists) leaves the arm identical to the control:
-    # simulate_region then reuses the control map and records no edit. That is
-    # data that looks like a perturbation but is not one, so it is counted and
-    # reported rather than passed downstream silently.
-    no_edit = {cls: 0 for cls in classes}
+    # A class that cannot be applied at a locus is SKIPPED for that locus: no
+    # pair is written and the locus contributes nothing to that class. The
+    # alternative -- emitting the control twice -- looks like a perturbation
+    # that detected nothing, which is worse than a missing sample.
+    skipped = {cls: [] for cls in classes}
     n_loci = len(loci)
     t_start = time.time()
     for i, row in enumerate(loci.itertuples(index=False), start=1):
@@ -230,6 +222,10 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
         chrom = row.chrom
         start = int(row.start)
         length = int(row.end) - start
+        n_frac = n_fraction(fa, chrom, start, start + length)
+        if verbose and n_frac > 0.5:
+            print(f"[warn] {locus_id} {chrom}:{start} is {100 * n_frac:.0f}% N "
+                  f"-- degenerate, flagged via n_frac", flush=True)
         for cls in classes:
             stem = f"{locus_id}__{cls}"
             prefix = os.path.join(log2_dir, stem)
@@ -244,12 +240,19 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                 pseudo_coord=True, perturb_bp=None,
                 model=memo_model, fa=fa, motif=motif,
             )
-            if not meta.get("edits"):
-                no_edit[cls] += 1
+            # ``identity`` is DEFINED to change nothing; every other class must
+            # report an edit. No edit from those means the class did not apply
+            # (delete_ctcf found no qualifying site in range).
+            if cls != "identity" and not meta.get("edits"):
+                skipped[cls].append(locus_id)
                 if verbose:
-                    print(f"[warn] {stem}: edit function produced no change "
-                          f"-- this arm equals its control", file=sys.stderr,
-                          flush=True)
+                    print(f"[warn] {stem}: no site qualified -- SKIPPING this "
+                          f"locus for {cls}", file=sys.stderr, flush=True)
+                for suffix in (".ctrl.cool", ".pert.cool", ".json"):
+                    path = prefix + suffix
+                    if os.path.exists(path):
+                        os.remove(path)
+                continue
             for arm in ARMS:
                 src = meta[f"{arm}_cool"]
                 dst = os.path.join(out_dir, f"{stem}__{arm}.cool")
@@ -260,6 +263,7 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                     "arm": arm,
                     "cool_uri": dst,
                     "sample_id": f"{stem}__{arm}",
+                    "n_frac": n_frac,
                 })
             # Record where the counts came from alongside the log2 pair.
             with open(os.path.join(log2_dir, stem + ".index.json"), "w") as f:
@@ -267,6 +271,8 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                            "sample_id_ctrl": f"{stem}__ctrl",
                            "sample_id_pert": f"{stem}__pert",
                            "edits": meta.get("edits", []),
+                           "n_hits": _n_hits(meta),
+                           "n_frac": n_frac,
                            "genomic_start": start, "length": length,
                            "bin_size": meta.get("bin_size")},
                           f, indent=2)
@@ -276,12 +282,21 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
               f"{len(classes)} classes in {time.time() - t_start:.1f}s; "
               f"forward passes: {memo_model.misses} model, "
               f"{memo_model.hits} cache hits", flush=True)
-        for cls, n_bad in no_edit.items():
-            if n_bad:
-                print(f"[warn] {cls}: {n_bad}/{n_loci} loci had NO edit "
-                      f"applied (degenerate, equals control)", flush=True)
+        for cls in classes:
+            n_skip = len(skipped[cls])
+            detail = f" ({', '.join(skipped[cls])})" if n_skip else ""
+            print(f"[ok] {cls}: {n_loci - n_skip}/{n_loci} loci applied, "
+                  f"{n_skip} skipped{detail}", flush=True)
     return pd.DataFrame(rows, columns=["locus_id", "perturbation", "arm",
-                                       "cool_uri", "sample_id"])
+                                       "cool_uri", "sample_id", "n_frac"])
+
+
+def _n_hits(meta):
+    """Site count reported by a scan-based edit, if the class used one."""
+    for edit in meta.get("edits") or []:
+        if "n_hits" in edit:
+            return edit["n_hits"]
+    return None
 
 
 def _perturbation_names():

@@ -48,7 +48,7 @@ def main():
     # login node after a handful of loci.
     import pysam
     from predict import Akita
-    from perturb import read_meme
+    from perturb import read_motif
     from simulate import simulate_region
 
     fasta = os.path.join(ROOT, "akita_perturb", "ref", "hg38.fa")
@@ -57,7 +57,7 @@ def main():
 
     fa = pysam.FastaFile(fasta)
     model = Akita(weights, target="HFF")
-    motif = read_meme(motif_path)
+    motif = read_motif(motif_path)
 
     rows = []
     n_done = 0

@@ -70,11 +70,39 @@ def test_n_must_be_positive(bad):
         select_loci(n=bad)
 
 
-def test_batch_output_is_counts_not_log_ratio(tmp_path):
+def test_undersized_window_predicts_is_448_square(akita_inputs):
+    """FIX 3: a deletion shortens the sequence by construction, and
+    predict_window used to raise on undersize input, breaking every *_delete
+    class end to end. It must pad and return the normal 448x448 map."""
+    from akita_perturb.scripts.predict import CORP, SEQ_LEN
+
+    _fa, model, _motif = akita_inputs
+    short = "ACGT" * (SEQ_LEN // 4 - 25)  # 1,048,476 bp: 100 bp short
+    assert len(short) == SEQ_LEN - 100
+    mat = model.predict_window(short)
+    assert mat.shape == (CORP, CORP)
+
+
+def test_n_frac_propagates_to_the_index(tmp_path, akita_inputs):
+    """FIX 2: loci inside the centromere are degenerate and Task 7 excludes
+    them, so the fraction of N has to reach the index (and, via Task 3, the
+    manifest) rather than being dropped here."""
+    from akita_perturb.scripts.batch_simulate import batch_simulate
+
+    _fa, model, motif = akita_inputs
+    index = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                           model=model, motif=motif)
+    assert "n_frac" in index.columns
+    assert (index["n_frac"] >= 0).all() and (index["n_frac"] <= 1).all()
+
+
+def test_batch_output_is_counts_not_log_ratio(tmp_path, akita_inputs):
     # A log2(O/E) map has negative pixels by definition; integer counts never do.
     from akita_perturb.scripts.batch_simulate import batch_simulate
 
-    index = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path))
+    _fa, model, motif = akita_inputs
+    index = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                           model=model, motif=motif)
     assert len(index) == 2  # ctrl + pert
     assert set(index["arm"]) == {"ctrl", "pert"}
     for cool in index["cool_uri"]:
@@ -83,23 +111,62 @@ def test_batch_output_is_counts_not_log_ratio(tmp_path):
         assert (px >= 0).all()
 
 
-def test_degenerate_class_is_reported(tmp_path, capsys):
-    """A class whose edit function declines must be announced, not passed off as
-    a perturbation.
+def test_all_N_window_reports_n_frac_one():
+    """A synthetic gap window must be unambiguously flagged for exclusion."""
+    import os
+    import tempfile
 
-    ctcf_delete searches for an exact motif instance and returns None when it
-    finds none; simulate_region then reuses the control map, so both arms are
-    byte-identical. Downstream that is indistinguishable from an identity
-    control -- real, silent damage to the benchmark -- so the batch runner has
-    to say so. Measured on hg38 chr1, no 1 Mb window carries the consensus
-    verbatim, so this fires for every locus today.
+    import pysam
+
+    from akita_perturb.scripts.batch_simulate import n_fraction
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "gap.fa")
+        with open(path, "w") as f:
+            f.write(">chr1\n" + "N" * 20_000 + "\n")
+        pysam.faidx(path)
+        fa = pysam.FastaFile(path)
+        assert n_fraction(fa, "chr1", 0, 20_000) == 1.0
+        fa.close()
+
+
+def test_ctcf_delete_is_no_longer_an_identity_copy(tmp_path, akita_inputs):
+    """FIX 1: with a PWM scan the class has to actually change the map.
+
+    Before, the exact-consensus search found nothing on real chr1 and
+    simulate_region silently reused the control, so the perturbed arm was
+    bit-identical to its control -- a scored class reporting perfect
+    specificity and zero sensitivity by construction.
     """
     from akita_perturb.scripts.batch_simulate import batch_simulate
 
-    index = batch_simulate(select_loci(n=1), ["ctcf_delete"], str(tmp_path))
-    err = capsys.readouterr().err
-    assert "no change" in err or "NO edit" in err, err
-    ctrl = cooler.Cooler(index[index["arm"] == "ctrl"]["cool_uri"].iloc[0])
-    pert = cooler.Cooler(index[index["arm"] == "pert"]["cool_uri"].iloc[0])
-    assert np.array_equal(ctrl.matrix(balance=False)[:],
-                          pert.matrix(balance=False)[:])
+    _fa, model, motif = akita_inputs
+    index = batch_simulate(select_loci(n=1), ["ctcf_delete"], str(tmp_path),
+                           model=model, motif=motif)
+    pair = index[index["locus_id"] == "L00000"]
+    assert len(pair) == 2, "L00000 has a CTCF site; it must not be skipped"
+    ctrl = cooler.Cooler(pair[pair["arm"] == "ctrl"]["cool_uri"].iloc[0])
+    pert = cooler.Cooler(pair[pair["arm"] == "pert"]["cool_uri"].iloc[0])
+    a = ctrl.matrix(balance=False)[:]
+    b = pert.matrix(balance=False)[:]
+    assert not np.array_equal(a, b), "ctcf_delete left the map unchanged"
+    assert (b != a).sum() > a.size // 100, "change is too small to be an edit"
+
+
+def test_class_that_cannot_apply_is_skipped_not_duplicated(tmp_path, capsys,
+                                                           monkeypatch,
+                                                           akita_inputs):
+    """A skipped class writes no pair; it must not fall back to a control copy."""
+    import akita_perturb.scripts.simulate as simulate_mod
+    from akita_perturb.scripts.batch_simulate import batch_simulate
+
+    _fa, model, motif = akita_inputs
+    # simulate.py imported delete_ctcf by name, so patch the dispatch table it
+    # actually calls.
+    monkeypatch.setitem(simulate_mod.PERTURBATIONS, "ctcf_delete",
+                        lambda *a, **k: (None, None))
+    index = batch_simulate(select_loci(n=1), ["ctcf_delete"], str(tmp_path),
+                           model=model, motif=motif)
+    assert len(index) == 0, "a skipped class must not yield a pair"
+    out = capsys.readouterr().out
+    assert "0/1 loci applied, 1 skipped" in out, out
