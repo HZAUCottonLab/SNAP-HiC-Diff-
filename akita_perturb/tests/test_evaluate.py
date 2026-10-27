@@ -530,11 +530,28 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
         # against the INDEX's own count rather than a number written here: at
         # 300 loci ctcf_delete is ~26 and a hardcoded 4 would fail for the
         # wrong reason, or worse, pass while the denominator drifted.
+        #
+        # The comparison is `<=`, not `==`, and completion is not required.
+        # `runs/` is the live pipeline output directory and is legitimately
+        # half-written whenever a run is in flight -- that is what the `partial`
+        # status exists for. Asserting completion here made this test pass or
+        # fail on whether a scheduler job happened to be running, which says
+        # nothing about the code under test. What must hold is that the
+        # denominator comes from the index and that a shortfall is REPORTED
+        # rather than silently shrinking the row.
         index_counts = ev.expected_loci(INDEX)["*"]
         by_class = t1.groupby("perturbation")["n_loci"].max().to_dict()
-        assert by_class == {k: int(v) for k, v in index_counts.items()}
-        assert (t1["n_loci_expected"] == t1["n_loci"]).all()
-        assert set(t1["status"]) == {"complete"}
+        for cls, expected in index_counts.items():
+            assert cls in by_class, f"{cls} missing from table 1"
+            assert by_class[cls] <= int(expected), (
+                f"{cls}: scored {by_class[cls]} > index's {expected}")
+            assert (t1.loc[t1["perturbation"] == cls, "n_loci_expected"]
+                    == int(expected)).all()
+        assert set(t1["status"]) <= {"complete", "partial"}
+        incomplete = t1.loc[t1["status"] == "partial", "perturbation"]
+        for cls in set(incomplete):
+            assert by_class[cls] < int(index_counts[cls]), (
+                f"{cls} is 'partial' but its count matches the index")
         # Every detector gets its own row per class cell, and the CSV says
         # which kind it is: an operating point's recall is 1.0 by construction
         # and must not be read as if it were a ranking rule's.
