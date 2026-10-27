@@ -240,7 +240,13 @@ def run_bench(config: str, targets: list, jobs: int = DEFAULT_JOBS) -> int:
     jobs = max(int(jobs), MIN_JOBS)
 
     _clear_locks()
-    code, plan = _run_snakemake(targets, config, jobs, extra=("--dry-run",))
+    # ONE target is enough to gate the cotton failure. That failure is a
+    # property of the resolved chromosome list, not of any particular output:
+    # with the override missing, a single target already plans 16 HC04_
+    # chromosomes (measured), and with it every target plans only chr1. Planning
+    # all 1226 costs ~7.2 s/target -- ~2.4 h per scale -- for no additional
+    # signal, which is long enough that a run looks hung.
+    code, plan = _run_snakemake(targets[:1], config, jobs, extra=("--dry-run",))
     if code != 0:
         # snakemake's diagnostic is the whole point of collecting the output;
         # swallowing it turns a one-line parse error into a mystery exit code.
