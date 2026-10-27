@@ -1,6 +1,7 @@
 #!/bin/bash
 #DSUB -n akita_sim300
 #DSUB -R cpu=4,mem=32G
+#DSUB -T 21600
 #DSUB -o %J.sim300.out
 #DSUB -e %J.sim300.err
 set -euo pipefail
