@@ -360,3 +360,22 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
     # carries the boundary spans and so carries the point too.
     assert len(marked) == 13
     plt.close(figure)
+
+
+def test_render_locus_closes_its_figure_when_the_chip_raises():
+    """A stale table must not leave one half-built figure per locus registered.
+
+    `_save` closes on the success path. The chip is read before `_save`, so a
+    `KeyError` there used to escape with the figure still in matplotlib's
+    registry, and `main`'s per-locus handler then drew a placeholder on top of
+    it.
+    """
+    locus = {"comparison": "A__vs__B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
+             "point_source": "summit", "evidence_tier": "high"}
+    before = set(plt.get_fignums())
+    with pytest.raises(KeyError, match="point_state"):
+        plotter.render_locus(
+            _synthetic_panels(), SETTINGS, locus, "A", "B", [], [], 0, 16000,
+            {"png": "unused.png"}, point_bp=6000,
+        )
+    assert set(plt.get_fignums()) == before

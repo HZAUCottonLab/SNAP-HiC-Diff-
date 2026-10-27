@@ -313,43 +313,51 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
         ("Gaussian", panels["gaussian_a"], panels["gaussian_b"], True, DIVERGING_CMAP),
     ]
     figure = plt.figure(figsize=(2.1 * len(column_specs) + 2.1, 6.4), constrained_layout=True)
-    grid = figure.add_gridspec(3, len(column_specs) + 1, height_ratios=[0.10, 1.0, 1.0])
+    # Every exit from here must close the figure: `plt.figure` registers it, and
+    # `main`'s per-locus handler renders a placeholder of its own, so a figure
+    # abandoned by a raised error would stay in the registry for the whole batch.
+    # `_save` closes on the success path; this handler covers the failure path.
+    try:
+        grid = figure.add_gridspec(3, len(column_specs) + 1, height_ratios=[0.10, 1.0, 1.0])
 
-    for column, (title, values_a, values_b, signed, cmap) in enumerate(column_specs):
-        norm = shared_norm(values_a, values_b, settings.colour_percentiles, signed)
-        top = figure.add_subplot(grid[1, column])
-        bottom = figure.add_subplot(grid[2, column], sharex=top, sharey=top)
+        for column, (title, values_a, values_b, signed, cmap) in enumerate(column_specs):
+            norm = shared_norm(values_a, values_b, settings.colour_percentiles, signed)
+            top = figure.add_subplot(grid[1, column])
+            bottom = figure.add_subplot(grid[2, column], sharex=top, sharey=top)
+            if norm is not None:
+                image = _draw(top, values_a, start, end, norm, cmap, boundaries_a, point_bp)
+                _draw(bottom, values_b, start, end, norm, cmap, boundaries_b, point_bp)
+                _colourbar(figure, figure.add_subplot(grid[0, column]), image)
+            else:
+                top.text(0.5, 0.5, "no data", ha="center", va="center", transform=top.transAxes)
+                bottom.text(0.5, 0.5, "no data", ha="center", va="center", transform=bottom.transAxes)
+            top.set_title(title, fontsize=10, pad=14)
+            if column == 0:
+                top.set_ylabel(sample_a)
+                bottom.set_ylabel(sample_b)
+
+        delta = panels["delta"]
+        axis = figure.add_subplot(grid[1:, len(column_specs)])
+        norm = shared_norm(delta, delta, settings.delta_percentiles, True)
         if norm is not None:
-            image = _draw(top, values_a, start, end, norm, cmap, boundaries_a, point_bp)
-            _draw(bottom, values_b, start, end, norm, cmap, boundaries_b, point_bp)
-            _colourbar(figure, figure.add_subplot(grid[0, column]), image)
+            image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a, point_bp)
+            _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
         else:
-            top.text(0.5, 0.5, "no data", ha="center", va="center", transform=top.transAxes)
-            bottom.text(0.5, 0.5, "no data", ha="center", va="center", transform=bottom.transAxes)
-        top.set_title(title, fontsize=10, pad=14)
-        if column == 0:
-            top.set_ylabel(sample_a)
-            bottom.set_ylabel(sample_b)
+            axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
+        axis.set_title("Δ (B−A)", fontsize=10, pad=14)
 
-    delta = panels["delta"]
-    axis = figure.add_subplot(grid[1:, len(column_specs)])
-    norm = shared_norm(delta, delta, settings.delta_percentiles, True)
-    if norm is not None:
-        image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a, point_bp)
-        _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
-    else:
-        axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
-    axis.set_title("Δ (B−A)", fontsize=10, pad=14)
-
-    figure.suptitle(
-        "{}  {}:{}-{}  ·  {}".format(
-            locus.get("comparison", ""), locus.get("chrom", ""),
-            int(locus.get("event_start", 0)), int(locus.get("event_end", 0)),
-            state_chip(locus),
-        ),
-        fontsize=9,
-    )
-    _save(figure, output_paths, settings.dpi)
+        figure.suptitle(
+            "{}  {}:{}-{}  ·  {}".format(
+                locus.get("comparison", ""), locus.get("chrom", ""),
+                int(locus.get("event_start", 0)), int(locus.get("event_end", 0)),
+                state_chip(locus),
+            ),
+            fontsize=9,
+        )
+        _save(figure, output_paths, settings.dpi)
+    except BaseException:
+        plt.close(figure)
+        raise
 
 
 def _save(figure, output_paths, dpi):
