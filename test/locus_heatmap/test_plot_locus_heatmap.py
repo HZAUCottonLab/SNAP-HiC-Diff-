@@ -54,6 +54,27 @@ def test_interval_clips_at_zero_and_chromosome_end():
     assert end == 20_000
 
 
+# ── comparison parsing ────────────────────────────────────────────────────────
+
+def test_sample_pair_accepts_the_pipeline_comparison_name():
+    """The rule passes the comparison name from `data/window_compare_pairs.yaml`.
+
+    That name is `H1398_vs_L134` — a single underscore before `vs` — because it
+    also names the results directory. Splitting only on `__vs__` killed every
+    batch of the real run with a `ValueError`.
+    """
+    assert plotter.sample_pair("H1398_vs_L134") == ("H1398", "L134")
+
+
+def test_sample_pair_accepts_the_double_underscore_form():
+    assert plotter.sample_pair("H1398__vs__L134") == ("H1398", "L134")
+
+
+def test_sample_pair_rejects_a_name_without_a_separator():
+    with pytest.raises(ValueError, match="H1398"):
+        plotter.sample_pair("H1398")
+
+
 # ── presence handling ─────────────────────────────────────────────────────────
 
 def test_densify_keeps_reported_ln_oe_of_zero_as_present(tmp_path):

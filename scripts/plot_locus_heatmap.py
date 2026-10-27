@@ -556,6 +556,26 @@ def _load_events(path):
     return pd.read_csv(path, sep="\t")
 
 
+def sample_pair(comparison):
+    """Split a comparison name into its two sample ids.
+
+    Two identifier shapes reach this script. The rule's `comparison` wildcard
+    carries the pipeline comparison name from `data/window_compare_pairs.yaml`
+    (`H1398_vs_L134`), which also names the results directory. Some callers use
+    the `A__vs__B` form that the change-call scripts build. The double
+    underscore is checked first: `_vs_` is a substring of `__vs__`, so trying it
+    first would split `H1398__vs__L134` into `H1398_` and `_L134`.
+    """
+    for separator in ("__vs__", "_vs_"):
+        if separator in comparison:
+            sample_a, sample_b = comparison.split(separator, 1)
+            return sample_a, sample_b
+    raise ValueError(
+        f"comparison {comparison!r} has no '__vs__' or '_vs_' separator; "
+        "expected a name such as 'H1398_vs_L134'"
+    )
+
+
 def main(argv=None):
     args = parse_args(argv)
     import yaml
@@ -601,7 +621,7 @@ def main(argv=None):
         "b": genome_total_or_zero(args.raw_b, cache),
     }
     events = _load_events(args.boundary_events)
-    sample_a, sample_b = args.comparison.split("__vs__", 1)
+    sample_a, sample_b = sample_pair(args.comparison)
 
     rows = []
     for locus in batch.to_dict("records"):
