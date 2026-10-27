@@ -22,8 +22,9 @@ def locus_row(index, tier="primary", region_id=None, rank=None, chrom="chr1"):
         "is_change_type": "transition",
         "confidence_tier": tier,
         "rank_within_region": rank if rank is not None else 1,
-        "position_state": "gained_in_B",
-        "strength_state": "not_applicable",
+        "point_state": "gained_in_B",
+        "point_source": "summit",
+        "point_bp": 1_000_000 + index * 4000,
         "evidence_tier": "high",
     }
 
@@ -82,10 +83,108 @@ def test_order_is_deterministic_regardless_of_input_order(tmp_path):
 
 def test_missing_annotation_columns_are_named(tmp_path):
     row = locus_row(0)
-    del row["position_state"]
+    del row["evidence_tier"]
     path = write_loci(tmp_path / "loci.tsv", [row])
-    with pytest.raises(ValueError, match="position_state"):
+    with pytest.raises(ValueError, match="evidence_tier"):
         load_primary(path)
+
+
+def test_missing_point_state_is_named(tmp_path):
+    row = locus_row(0)
+    del row["point_state"]
+    path = write_loci(tmp_path / "loci.tsv", [row])
+    with pytest.raises(ValueError, match="point_state"):
+        load_primary(path)
+
+
+def test_batches_are_stratified_across_states(tmp_path):
+    rows = []
+    for i in range(12):
+        r = locus_row(i)
+        r["point_state"] = ["strengthened_in_B", "weakened_in_B", "lost_in_B",
+                            "gained_in_B", "not_at_boundary", "gained_in_B"][i % 6]
+        rows.append(r)
+    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
+                            tmp_path / "out", ("png",), 4)
+    first = set(batches.loc[batches.batch_id == "b0000", "point_state"])
+    assert {"strengthened_in_B", "weakened_in_B", "lost_in_B", "gained_in_B"} <= first
+
+
+def test_unknown_state_is_rejected(tmp_path):
+    row = locus_row(0)
+    row["point_state"] = "complex"
+    with pytest.raises(ValueError, match="unknown point_state"):
+        load_primary(write_loci(tmp_path / "l.tsv", [row]))
+
+
+def test_states_absent_from_this_dataset_are_accepted(tmp_path):
+    for state in ("shifted_in_B", "boundary_in_both"):
+        row = locus_row(0)
+        row["point_state"] = state
+        assert len(load_primary(write_loci(tmp_path / f"{state}.tsv", [row]))) == 1
+
+
+def test_point_bp_survives_batching(tmp_path):
+    rows = [locus_row(0), locus_row(1)]
+    rows[1]["point_bp"] = 2_345_678
+    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
+                            tmp_path / "out", ("png",), 50)
+    assert 2_345_678 in set(batches["point_bp"])
+
+
+def test_first_batch_mixes_states_when_input_is_blocked(tmp_path):
+    rows = []
+    for i in range(6):
+        r = locus_row(i)
+        r["point_state"] = "strengthened_in_B"
+        rows.append(r)
+    for i, state in enumerate(
+        ["weakened_in_B", "lost_in_B", "gained_in_B", "not_at_boundary", "lost_in_B", "gained_in_B"],
+        start=6,
+    ):
+        r = locus_row(i)
+        r["point_state"] = state
+        rows.append(r)
+    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
+                            tmp_path / "out", ("png",), 4)
+    first = set(batches.loc[batches.batch_id == "b0000", "point_state"])
+    assert {"strengthened_in_B", "weakened_in_B", "lost_in_B", "gained_in_B"} <= first
+
+
+def test_mixed_states_keep_ceil_batch_count(tmp_path):
+    """Uneven states must not inflate the job count past ceil(N / per_batch)."""
+    weights = [40, 30, 25, 22, 5, 8, 7]
+    rows = []
+    index = 0
+    for state, weight in zip(
+        ["strengthened_in_B", "weakened_in_B", "lost_in_B", "gained_in_B",
+         "shifted_in_B", "boundary_in_both", "not_at_boundary"],
+        weights,
+    ):
+        for _ in range(weight):
+            row = locus_row(index)
+            row["point_state"] = state
+            rows.append(row)
+            index += 1
+    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
+                            tmp_path / "out", ("png",), 50)
+    assert len(batches) == 137
+    assert batches["batch_id"].nunique() == 3
+    assert batches["batch_id"].value_counts().sort_index().tolist() == [50, 50, 37]
+    assert batches["batch_id"].drop_duplicates().tolist() == ["b0000", "b0001", "b0002"]
+
+
+def test_batch_ids_stay_contiguous_when_states_are_unequal(tmp_path):
+    rows = []
+    for i in range(11):
+        r = locus_row(i)
+        r["point_state"] = "strengthened_in_B" if i < 9 else "lost_in_B"
+        rows.append(r)
+    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
+                            tmp_path / "out", ("png",), 4)
+    ids = batches["batch_id"].drop_duplicates().tolist()
+    assert ids == ["b{:04d}".format(i) for i in range(len(ids))]
+    assert batches.groupby("batch_id").size().min() > 0
 
 
 def test_empty_table_produces_empty_batches(tmp_path):

@@ -15,7 +15,7 @@ from plot_is_change_loci import locus_manifest_id
 BATCH_COLUMNS = (
     "batch_id", "locus_id", "comparison", "region_id", "chrom",
     "event_start", "event_end", "summit", "is_change_type",
-    "rank_within_region", "position_state", "strength_state", "evidence_tier",
+    "rank_within_region", "point_state", "point_source", "point_bp", "evidence_tier",
     "png", "pdf",
 )
 
@@ -28,7 +28,20 @@ MANIFEST_COLUMNS = (
 INPUT_COLUMNS = (
     "comparison", "region_id", "chrom", "event_start", "event_end", "summit",
     "is_change_type", "confidence_tier", "rank_within_region",
-    "position_state", "strength_state", "evidence_tier",
+    "point_state", "point_source", "point_bp", "evidence_tier",
+)
+
+# Declared in classification precedence order: a locus at a boundary in both
+# samples is only "strengthened" or "weakened" when the caller says which way.
+# That order also fixes the round-robin deal used by `assign_batches`.
+POINT_STATES = (
+    "strengthened_in_B",
+    "weakened_in_B",
+    "lost_in_B",
+    "gained_in_B",
+    "shifted_in_B",
+    "boundary_in_both",
+    "not_at_boundary",
 )
 
 STATUSES = (
@@ -54,6 +67,33 @@ def require_annotated_columns(frame: pd.DataFrame, path) -> None:
         raise ValueError(
             "annotated loci {} missing columns: {}".format(path, ", ".join(sorted(missing)))
         )
+    require_known_states(frame, path)
+
+
+def require_known_states(frame: pd.DataFrame, path=None) -> None:
+    """Reject any `point_state` the classifier could not have produced.
+
+    A table written by the previous annotation method carries no `point_state`
+    at all and is caught as a missing column; one that carries a value outside
+    `POINT_STATES` is a different contract and must not be silently batched as
+    if it were this one. Matching is exact: a padded or renamed value is an
+    error to be fixed upstream, never coerced here.
+
+    `shifted_in_B` and `boundary_in_both` do not occur in the current dataset
+    but are part of the vocabulary, so they are accepted like any other.
+    """
+    if "point_state" not in frame.columns:
+        raise ValueError("missing point_state column")
+    observed = frame["point_state"]
+    unknown = sorted(set(observed.dropna().astype(str)) - set(POINT_STATES))
+    blank = int(observed.isna().sum())
+    if blank:
+        unknown.append("<blank>")
+    if unknown:
+        where = "" if path is None else " in {}".format(path)
+        raise ValueError(
+            "unknown point_state: {}{}".format(", ".join(unknown), where)
+        )
 
 
 def sort_loci(frame: pd.DataFrame) -> pd.DataFrame:
@@ -65,13 +105,47 @@ def sort_loci(frame: pd.DataFrame) -> pd.DataFrame:
     ).reset_index(drop=True)
 
 
+def state_round_slots(states) -> list:
+    """Deal-order position for every row, round-robin across the states present.
+
+    Each round takes one locus from every state present, in `POINT_STATES`
+    order. A frame whose loci all share one state therefore degenerates to the
+    frame's own order, so existing contiguous batch boundaries survive.
+
+    Only the states present are dealt: `POINT_STATES` is the full accepted
+    vocabulary, not a guarantee that every state occurs in a given dataset.
+    """
+    seen = set(states)
+    present = [state for state in POINT_STATES if state in seen]
+    rank = {state: index for index, state in enumerate(present)}
+    width = len(present)
+    dealt = {state: 0 for state in present}
+    slots = []
+    for state in states:
+        position = dealt[state]
+        dealt[state] += 1
+        slots.append(position * width + rank[state])
+    return slots
+
+
 def assign_batches(frame: pd.DataFrame, loci_per_batch: int) -> pd.DataFrame:
     if loci_per_batch <= 0:
         raise ValueError("loci_per_batch must be positive")
     frame = frame.copy()
+    require_known_states(frame)
+    if frame.empty:
+        frame["batch_id"] = pd.Series(dtype="object")
+        return frame
+    slots = pd.Series(state_round_slots(frame["point_state"].tolist()), index=frame.index)
+    # A state that runs dry leaves unused slot numbers, so the raw deal order
+    # has holes. Rank it densely first: the deal order is preserved, every
+    # batch but the last fills to `loci_per_batch`, and the id sequence stays
+    # `b0000..b00NN` with no gaps. When every state is the same size the slots
+    # are already gapless and this changes nothing.
+    deal = slots.rank(method="first").astype(int) - 1
     frame["batch_id"] = [
-        "b{:0{width}d}".format(index // loci_per_batch, width=BATCH_DIGITS)
-        for index in range(len(frame))
+        "b{:0{width}d}".format(value // loci_per_batch, width=BATCH_DIGITS)
+        for value in deal
     ]
     return frame
 
