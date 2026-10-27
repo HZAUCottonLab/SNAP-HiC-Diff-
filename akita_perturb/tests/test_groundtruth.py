@@ -31,7 +31,27 @@ import groundtruth as gt  # noqa: E402
 
 BENCH20 = os.path.join(os.path.dirname(HERE), "results", "bench20")
 INDEX = os.path.join(BENCH20, "index.tsv")
+#: The COMMITTED pairs file belongs to whatever index was generated last, and
+#: that is now the 300-locus one. A test that pairs bench20's index with it is
+#: asserting against two different datasets, so tests that need pairs derive
+#: them from the index they actually use (see `_pairs_for`).
 PAIRS = os.path.join(os.path.dirname(HERE), "config", "bench_pairs.yaml")
+
+
+def _pairs_for(index_path, out_dir):
+    """Build pairs+manifest+config for ``index_path`` under ``out_dir``.
+
+    Returns the pairs path. Keeps a test self-contained: the artifacts it
+    validates are the ones its own index describes, rather than whichever
+    dataset `config/bench_pairs.yaml` currently holds.
+    """
+    import tempfile
+
+    from make_bench_configs import write_bench_artifacts
+
+    frame = pd.read_csv(index_path, sep="\t")
+    written = write_bench_artifacts(frame, out_dir or tempfile.mkdtemp())
+    return written["pairs"]
 
 have_bench20 = pytest.mark.skipif(
     not os.path.isfile(INDEX), reason="bench20 index not generated")
@@ -628,7 +648,13 @@ def test_end_to_end_background_is_all_null_and_validated(tmp_path):
     sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
     from scripts.validate_knn_background import validate_background
 
-    rc = bbb.main(["--index", INDEX, "--out-dir", str(tmp_path),
+    # Pairs derived from THIS test's index, never the committed file: that one
+    # tracks whichever dataset was generated last, so pairing it with bench20's
+    # index caught a genuine mismatch (pairs naming L00020, which bench20 does
+    # not have) that said nothing about the code.
+    pairs = _pairs_for(INDEX, str(tmp_path))
+    rc = bbb.main(["--index", INDEX, "--pairs", pairs,
+                   "--out-dir", str(tmp_path),
                    "--scales", "w25", "--allow-short"])
     assert rc == 0
     path = tmp_path / "background_w25.tsv"
