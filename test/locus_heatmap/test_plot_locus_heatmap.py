@@ -362,6 +362,213 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
     plt.close(figure)
 
 
+# ── batch reuse ───────────────────────────────────────────────────────────────
+#
+# One batch is one process. Without a cache, every locus re-opens the same four
+# coolers and re-loads the same whole-chromosome ln(O/E) npz, which on a real
+# genome is what pushed a 50-locus job through its 5 GB ceiling.
+
+def _write_oe_band(path, n_bins=250):
+    """A sparse ln(O/E) with finite values at distance 2..5 from the diagonal."""
+    rows, cols, data = [], [], []
+    for i in range(n_bins):
+        for j in range(i + 2, min(i + 6, n_bins)):
+            value = 0.01 * i + 0.1 * (j - i)
+            rows.extend([i, j])
+            cols.extend([j, i])
+            data.extend([value, value])
+    sp.save_npz(str(path), sp.csr_matrix((data, (rows, cols)), shape=(n_bins, n_bins)))
+
+
+class _FakeSelector:
+    def __init__(self, value):
+        self.value = value
+
+    def fetch(self, region):
+        _, span = region.split(":")
+        start, end = (int(part) for part in span.split("-"))
+        bins = (end - start) // 4000
+        return np.full((bins, bins), self.value, dtype=float)
+
+
+class _FakeCooler:
+    def __init__(self, path, opens, chrom_sizes):
+        opens[path] = opens.get(path, 0) + 1
+        self.chromsizes = pd.Series(chrom_sizes)
+        self.info = {"sum": 1_000_000.0}
+
+    def matrix(self, balance=False):
+        return _FakeSelector(1.0)
+
+
+def _batch_fixture(tmp_path):
+    """Five loci, three on chr1 then two on chr2, plus one file per input family."""
+    root = tmp_path / "batch"
+    (root / "oe").mkdir(parents=True)
+    (root / "out").mkdir()
+    chrom_sizes = {"chr1": 1_000_000, "chr2": 1_000_000}
+
+    oe = {}
+    for sample in ("A", "B"):
+        oe[sample] = {}
+        for chrom in ("chr1", "chr2"):
+            path = root / "oe" / f"{sample}__{chrom}_oe.npz"
+            _write_oe_band(path)
+            oe[sample][chrom] = str(path)
+
+    raw = {s: {c: str(root / "raw" / f"{s}__{c}.raw.cool") for c in chrom_sizes}
+           for s in ("A", "B")}
+    iced = {s: {c: str(root / "balanced" / f"{s}__{c}_iced.cool") for c in chrom_sizes}
+            for s in ("A", "B")}
+
+    rows = []
+    loci = [("chr1", 100_000), ("chr1", 200_000), ("chr1", 300_000),
+            ("chr2", 100_000), ("chr2", 200_000)]
+    for index, (chrom, start) in enumerate(loci):
+        rows.append({
+            "batch_id": "b0000",
+            "locus_id": f"locus{index}",
+            "comparison": "A__vs__B",
+            "region_id": f"region{index}",
+            "chrom": chrom,
+            "event_start": start,
+            "event_end": start + 8_000,
+            "point_state": "gained_in_B",
+            "point_source": "summit",
+            "point_bp": start + 4_000,
+            "evidence_tier": "high",
+            "png": str(root / "out" / f"locus{index}.png"),
+        })
+    batches = root / "batches.tsv"
+    pd.DataFrame(rows).to_csv(batches, sep="\t", index=False)
+
+    config = root / "config.yaml"
+    config.write_text(
+        "resolution: 4000\n"
+        "locus_heatmap:\n"
+        "  enabled: true\n"
+        "  loci_per_batch: 50\n"
+        "  context_bp: 8000\n"
+        "  resolution: 4000\n"
+        "  panels: [raw, iced, ln_oe, gap_filled, zscore, gaussian, delta]\n"
+        "  colour_percentiles: [2, 98]\n"
+        "  delta_percentiles: [1, 99]\n"
+        "  dpi: 60\n"
+        "  formats: [png]\n"
+        "  gap_scale: w100\n"
+        "  max_bins: 2000\n"
+    )
+    return root, batches, config, chrom_sizes, raw, iced, oe
+
+
+def test_a_batch_opens_and_loads_each_input_once(monkeypatch, tmp_path):
+    """Per-chromosome work belongs to the chromosome, not to every locus on it.
+
+    Three loci on chr1 and two on chr2 must cost one cooler open and one npz
+    load per (path, chromosome). Re-doing them per locus is the defect: ~200
+    cooler opens and ~100 whole-chromosome sparse loads in a 50-locus batch.
+    """
+    root, batches, config, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
+
+    opens = {}
+    monkeypatch.setattr(
+        plotter.cooler, "Cooler",
+        lambda path: _FakeCooler(path, opens, chrom_sizes),
+    )
+    loads = {}
+    real_load_npz = sp.load_npz
+
+    def counting_load_npz(path, *args, **kwargs):
+        loads[str(path)] = loads.get(str(path), 0) + 1
+        return real_load_npz(path, *args, **kwargs)
+
+    monkeypatch.setattr(plotter.sp, "load_npz", counting_load_npz)
+
+    manifest = root / "batch_b0000.manifest.tsv"
+    plotter.main([
+        "--batches", str(batches),
+        "--batch-id", "b0000",
+        "--manifest", str(manifest),
+        "--config", str(config),
+        "--comparison", "A__vs__B",
+        "--raw-a", *raw["A"].values(),
+        "--raw-b", *raw["B"].values(),
+        "--iced-a", *iced["A"].values(),
+        "--iced-b", *iced["B"].values(),
+        "--oe-a", *oe["A"].values(),
+        "--oe-b", *oe["B"].values(),
+    ])
+
+    assert {path: count for path, count in loads.items() if count != 1} == {}
+    assert set(loads) == set(oe["A"].values()) | set(oe["B"].values())
+    assert {path: count for path, count in opens.items() if count != 1} == {}
+    assert set(opens) == set(raw["A"].values()) | set(raw["B"].values()) \
+        | set(iced["A"].values()) | set(iced["B"].values())
+
+    rendered = pd.read_csv(manifest, sep="\t")
+    assert list(rendered["status"]) == ["ok"] * 5
+    assert all(Path(path).exists() for path in rendered["png"])
+
+
+def test_a_cached_locus_assembles_the_same_panels_as_an_uncached_one(monkeypatch, tmp_path):
+    """Reuse is a performance fix, not a redesign: the panels must not move."""
+    root, _, _, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
+    monkeypatch.setattr(
+        plotter.cooler, "Cooler", lambda path: _FakeCooler(path, {}, chrom_sizes)
+    )
+    locus = {
+        "locus_id": "locus0", "comparison": "A__vs__B", "region_id": "region0",
+        "chrom": "chr1", "event_start": 100_000, "event_end": 108_000,
+        "point_state": "gained_in_B", "point_source": "summit",
+        "point_bp": 104_000, "evidence_tier": "high",
+    }
+    inputs = {
+        "raw": {"a": raw["A"], "b": raw["B"]},
+        "iced": {"a": iced["A"], "b": iced["B"]},
+        "oe": {"a": oe["A"], "b": oe["B"]},
+        "gaps": {"a": {}, "b": {}},
+        "sizes": chrom_sizes,
+    }
+
+    uncached = plotter.assemble_panels(
+        locus, SETTINGS, 1.0, inputs, "A", "B", {"a": 1e6, "b": 1e6}
+    )
+    cached = plotter.assemble_panels(
+        locus, SETTINGS, 1.0, inputs, "A", "B", {"a": 1e6, "b": 1e6},
+        plotter.BatchCache(),
+    )
+
+    assert uncached["status"] == cached["status"] == "ok"
+    assert uncached["start"] == cached["start"] and uncached["end"] == cached["end"]
+    assert set(uncached["panels"]) == set(cached["panels"])
+    for key, expected in uncached["panels"].items():
+        actual = cached["panels"][key]
+        assert expected.shape == actual.shape, key
+        assert np.array_equal(np.isnan(expected), np.isnan(actual)), key
+        assert np.allclose(expected, actual, equal_nan=True), key
+
+
+def test_the_matrix_cache_holds_one_chromosome_at_a_time(tmp_path):
+    """Holding every chromosome would hold the genome; the batch moves on."""
+    paths = {
+        ("chr1", "A"): tmp_path / "A__chr1_oe.npz",
+        ("chr1", "B"): tmp_path / "B__chr1_oe.npz",
+        ("chr2", "A"): tmp_path / "A__chr2_oe.npz",
+    }
+    for path in paths.values():
+        sp.save_npz(str(path), sp.csr_matrix((6, 6)))
+
+    cache = plotter.BatchCache()
+    first = cache.oe_matrix(str(paths[("chr1", "A")]), "chr1")
+    cache.oe_matrix(str(paths[("chr1", "B")]), "chr1")
+    assert len(cache.matrices) == 2
+    assert cache.oe_matrix(str(paths[("chr1", "A")]), "chr1") is first
+
+    cache.oe_matrix(str(paths[("chr2", "A")]), "chr2")
+    assert list(path for path, _ in cache.matrices) == [str(paths[("chr2", "A")])]
+    assert cache.oe_matrix(str(paths[("chr2", "A")]), "chr2") is not first
+
+
 def test_render_locus_closes_its_figure_when_the_chip_raises():
     """A stale table must not leave one half-built figure per locus registered.
 

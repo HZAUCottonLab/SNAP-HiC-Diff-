@@ -39,6 +39,48 @@ class MissingWeightError(RuntimeError):
     """A balanced cooler exists but carries no ICE weights."""
 
 
+class BatchCache:
+    """Per-batch reuse of the expensive, per-chromosome inputs.
+
+    One batch is one process. Loading the whole chromosome's ln(O/E) for every
+    locus, and opening the same cooler for every locus, is what took a real
+    50-locus job through its memory ceiling before it wrote a single figure.
+
+    Cooler handles are kept for the process lifetime: `cooler.Cooler` reads only
+    the chromosome sizes and the info group, and every `matrix(...).fetch(...)`
+    opens and closes the HDF5 file itself, so a retained handle holds no open
+    file and no pixel data. The sparse ln(O/E) matrices are far larger, so they
+    are dropped as soon as the batch moves off their chromosome: the batch holds
+    one chromosome, never all of them.
+    """
+
+    def __init__(self):
+        self.coolers = {}
+        self.matrices = {}
+
+    def cooler(self, path):
+        handle = self.coolers.get(path)
+        if handle is None:
+            handle = self.coolers[path] = cooler.Cooler(path)
+        return handle
+
+    def oe_matrix(self, path, chrom):
+        key = (path, chrom)
+        matrix = self.matrices.get(key)
+        if matrix is None:
+            # A batch deals loci round-robin across point states, so its
+            # chromosomes need not be contiguous: returning to chr1 after chr2
+            # re-loads it. That costs at most one load per contiguous run, and
+            # keeps the peak at one chromosome instead of the genome.
+            self._release_chromosomes_other_than(chrom)
+            matrix = self.matrices[key] = sp.load_npz(path).tocsr()
+        return matrix
+
+    def _release_chromosomes_other_than(self, chrom):
+        for key in [key for key in self.matrices if key[1] != chrom]:
+            del self.matrices[key]
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batches", required=True)
@@ -75,11 +117,11 @@ def _index_by_chrom(paths, suffix):
     return indexed
 
 
-def genome_raw_total(paths):
+def genome_raw_total(paths, cache=None):
     """Genome-wide raw pixel total, summed across per-chromosome coolers."""
     total = 0.0
     for path in paths:
-        handle = cooler.Cooler(path)
+        handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
         total += float(handle.info.get("sum", 0.0))
     return total
 
@@ -95,13 +137,16 @@ def locus_interval(locus, settings, chrom_sizes):
     return start, end
 
 
-def _densify_ln_oe(path, chrom, lo, hi, resolution):
+def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None):
     """Slice one chromosome's sparse ln(O/E) and mark presence explicitly.
 
     The stored matrix holds only pixels where O/E was computable and positive;
     a zero in the densified array means "absent", not "ln(O/E) = 0".
     """
-    matrix = sp.load_npz(path).tocsr()
+    if cache is not None:
+        matrix = cache.oe_matrix(path, chrom)
+    else:
+        matrix = sp.load_npz(path).tocsr()
     n_bins = matrix.shape[0]
     lo_bin = lo // resolution
     hi_bin = min(hi // resolution, n_bins)
@@ -403,7 +448,8 @@ def _boundaries_for(events, locus, chrom, start, end, side):
     return sorted(spans)
 
 
-def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals):
+def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals,
+                    cache=None):
     chrom = locus["chrom"]
     if chrom not in inputs["sizes"]:
         return {"start": 0, "end": 0, "status": "missing_cooler", "panels": {}}
@@ -429,11 +475,13 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
                 result["status"] = "missing_cooler"
                 return result
     ln_oe_a = _mask_diagonal(
-        _densify_ln_oe(inputs["oe"]["a"][chrom], chrom, start, end, settings.resolution),
+        _densify_ln_oe(inputs["oe"]["a"][chrom], chrom, start, end, settings.resolution,
+                       cache),
         DIAGONAL_SKIP,
     )
     ln_oe_b = _mask_diagonal(
-        _densify_ln_oe(inputs["oe"]["b"][chrom], chrom, start, end, settings.resolution),
+        _densify_ln_oe(inputs["oe"]["b"][chrom], chrom, start, end, settings.resolution,
+                       cache),
         DIAGONAL_SKIP,
     )
     if not np.isfinite(ln_oe_a).any() or not np.isfinite(ln_oe_b).any():
@@ -455,10 +503,10 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
     hard_b = hard_gap_mask(gap_b, n_bins)
     delta[hard_a | hard_b] = np.nan
 
-    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"])
-    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"])
-    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end)
-    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end)
+    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"], cache)
+    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"], cache)
+    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end, cache)
+    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end, cache)
 
     if raw_a is None or iced_b is None or raw_b is None or iced_a is None:
         result["status"] = "no_coverage"
@@ -476,10 +524,10 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
     return result
 
 
-def _raw_block(path, chrom, start, end, total):
+def _raw_block(path, chrom, start, end, total, cache=None):
     if not total or not np.isfinite(total):
         return None
-    handle = cooler.Cooler(path)
+    handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
     matrix = np.asarray(handle.matrix(balance=False).fetch(f"{chrom}:{start}-{end}"), dtype=float)
     if matrix.size == 0:
         return None
@@ -487,8 +535,8 @@ def _raw_block(path, chrom, start, end, total):
     return matrix
 
 
-def _iced_block(path, chrom, start, end):
-    handle = cooler.Cooler(path)
+def _iced_block(path, chrom, start, end, cache=None):
+    handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
     try:
         matrix = np.asarray(
             handle.matrix(balance=True).fetch(f"{chrom}:{start}-{end}"), dtype=float
@@ -539,11 +587,19 @@ def main(argv=None):
         },
         "sizes": {},
     }
+    # One cache for the whole batch: the coolers are opened here or on the
+    # first locus that needs them, and every later locus reuses them. The
+    # whole-chromosome ln(O/E) matrices move in and out of it as the batch
+    # walks through the chromosomes.
+    cache = BatchCache()
     for path in args.iced_a + args.iced_b:
-        handle = cooler.Cooler(path)
+        handle = cache.cooler(path)
         inputs["sizes"].update({str(k): int(v) for k, v in handle.chromsizes.items()})
 
-    raw_totals = {"a": genome_raw_total(args.raw_a), "b": genome_total_or_zero(args.raw_b)}
+    raw_totals = {
+        "a": genome_raw_total(args.raw_a, cache),
+        "b": genome_total_or_zero(args.raw_b, cache),
+    }
     events = _load_events(args.boundary_events)
     sample_a, sample_b = args.comparison.split("__vs__", 1)
 
@@ -571,7 +627,7 @@ def main(argv=None):
         }
         try:
             assembled = assemble_panels(
-                locus, settings, args.sigma, inputs, sample_a, sample_b, raw_totals
+                locus, settings, args.sigma, inputs, sample_a, sample_b, raw_totals, cache
             )
             row["status"] = assembled["status"]
             if assembled["status"] == "ok":
@@ -618,8 +674,8 @@ def main(argv=None):
     print(f"batch {args.batch_id}: {len(rows)} loci")
 
 
-def genome_total_or_zero(paths):
-    return genome_raw_total(paths) if paths else 0.0
+def genome_total_or_zero(paths, cache=None):
+    return genome_raw_total(paths, cache) if paths else 0.0
 
 
 if __name__ == "__main__":
