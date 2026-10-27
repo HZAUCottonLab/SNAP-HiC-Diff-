@@ -67,3 +67,16 @@ def test_config_block_is_present_and_enabled():
     assert block["context_bp"] == 300000
     assert block["resolution"] == config["resolution"]
     assert block["formats"] == ["png", "pdf"]
+
+
+def test_scan_uses_the_point_state_table_path():
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    assert 'annotated_locus_path(w.comparison, "primary")' in rules
+
+
+def test_config_requires_point_state_panels_only():
+    import yaml
+
+    cfg = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
+    assert "point_state" not in cfg["locus_heatmap"]  # derived, not configured
+    assert cfg["locus_heatmap"]["enabled"] is True

@@ -7,11 +7,11 @@
 ## Intent
 
 The pipeline already ends at a table of candidate rearrangement loci: IS-change
-peaks that survived boundary review, each carrying a *position* verdict
-(`position_state`) and a *strength* verdict (`strength_state`). That table is
-the answer, but it is not evidence. A reader who wants to believe a locus —
-or to reject it — needs to see the two contact maps side by side, at the same
-scale, with the difference made explicit.
+peaks that survived boundary review, each carrying one classification verdict
+(`point_state`) that says whether the locus point falls inside a boundary in
+each sample. That table is the answer, but it is not evidence. A reader who
+wants to believe a locus — or to reject it — needs to see the two contact maps
+side by side, at the same scale, with the difference made explicit.
 
 This rule exists to turn each locus into that picture: one figure per locus,
 arranged so that the same panel means the same thing across every locus, and
@@ -30,29 +30,75 @@ Input is the boundary-annotated primary table produced on `master` by
 results/multiscale/r4000/{comparison}/is_change/{comparison}_is_change_loci.boundary_annotated.tsv
 ```
 
-`<path>:annotated_locus_path()` in `Snakefile`. Its columns are the 22 primary
-columns from `scripts/call_is_change_loci.py:32` (`PRIMARY_COLUMNS`) plus the 18
-annotation columns from `scripts/is_boundary_io.py:44` (`ANNOTATION_COLUMNS`).
+`<path>:annotated_locus_path()` in `Snakefile`. Its columns are the 23 primary
+columns from `scripts/call_is_change_loci.py:32` (`PRIMARY_COLUMNS`) plus the
+annotation columns from `scripts/is_boundary_io.py:44` (`ANNOTATION_COLUMNS`),
+plus the point-state columns from `scripts/is_boundary_point_state.py:23`
+(`POINT_STATE_COLUMNS`).
 
-The two classification columns are **separate vocabularies and must not be
-merged into one label**:
+### The classification: one verdict, not two
 
-| User's word | Column | Values that mean it |
+A locus is a *point* (its summit, or its event start when no summit was
+refined). A boundary is an *interval* whose width follows the resolution that
+called it, so matching centres manufactures ties the data does not contain.
+The classifier therefore asks one question — is the locus point inside a
+boundary in sample A, in sample B, in both, or neither — and answers it with a
+single column, `point_state`:
+
+| User's word | `point_state` | When |
 |---|---|---|
-| 丢失 | `position_state` | `lost_in_B` |
-| 获得 | `position_state` | `gained_in_B` |
-| 增强 | `strength_state` | `strengthened_in_B` |
-| 减弱 | `strength_state` | `weakened_in_B` |
+| 丢失 | `lost_in_B` | point inside a boundary in A only |
+| 获得 | `gained_in_B` | point inside a boundary in B only |
+| 增强 | `strengthened_in_B` | inside a boundary in both; `insulation_direction` is `stronger_in_B` |
+| 减弱 | `weakened_in_B` | inside a boundary in both; `insulation_direction` is `weaker_in_B` |
+| — | `boundary_in_both` | inside a boundary in both, direction unstated |
+| — | `shifted_in_B` | a `lost_in_B` / `gained_in_B` pair within the jitter tolerance, i.e. one boundary that moved |
+| — | `not_at_boundary` | inside a boundary in neither sample |
 
-`position_state` also takes `conserved`, `shifted`, `complex`, `ambiguous`,
-`no_boundary_association`. `strength_state` also takes `stable_strength`,
-`discordant_or_unevaluable`, `not_applicable`.
+There is no second vocabulary and no cross-column constraint: the old
+`position_state` + `strength_state` pair, and the rule that a strength verdict
+was only meaningful when the position verdict was `conserved`, are gone.
+"Boundary kept, strength changed" is now one state on its own
+(`strengthened_in_B` / `weakened_in_B`), not a combination of two.
 
-**Constraint carried by upstream code** (`scripts/is_boundary_annotation.py:178`):
-`strength_state` is only meaningful when `position_state == "conserved"`.
-Elsewhere it is `not_applicable` or `discordant_or_unevaluable`. A locus can
-therefore be "boundary kept, strength weakened", and the figure caption must
-say both.
+The full vocabulary is seven values. All seven are accepted by the scanner
+(`POINT_STATES`, `scripts/locus_heatmap_common.py:37`); a value outside it, or
+a table with no `point_state` column at all, is a hard error rather than
+something to batch and label silently.
+
+**Real distribution** in the current dataset (1572 primary loci, all
+`confidence_tier: primary`, comparison `H1398_vs_L134`):
+
+| `point_state` | loci |
+|---|---|
+| `strengthened_in_B` | 756 |
+| `weakened_in_B` | 259 |
+| `lost_in_B` | 233 |
+| `gained_in_B` | 178 |
+| `not_at_boundary` | 146 |
+| `shifted_in_B` | 0 |
+| `boundary_in_both` | 0 |
+
+The two zero rows are the states the classifier can emit but this table does
+not contain. They stay in the accepted vocabulary so that other data carrying
+them is batched and labelled like any other state, rather than being rejected
+as an unknown value.
+
+All 1572 loci are plotted, `not_at_boundary` included — a locus that sits on no
+boundary still gets its figure, and the figure says so.
+
+### Why the figure also shows `point_source`
+
+The classified point is the summit for 1477 loci, but 95 have no refined summit
+and the classifier fell back to `event_start`. Those 95 points are
+coarser: an event start can sit up to a whole event away from the signal
+maximum the reader sees in the heatmap. If the figure marked one point and
+labelled it with the other's provenance, it would contradict itself.
+
+So the figure marks the point that was actually classified (`point_bp`) and
+prints which source produced it (`point_source`) next to the state. A reader
+looking at an `event_start` figure knows the verdict rests on the event edge,
+not the peak.
 
 ## The figure
 
@@ -198,7 +244,9 @@ pre-computes one norm per column and re-renders.
 - White lines marking each sample's own boundary intervals inside the plotted
   window (as in the reference template). A's boundaries on the A row, B's on
   the B row — never cross-drawn, since the two samples' boundaries coincide
-  only when `position_state == conserved`.
+  only when the locus point falls inside a boundary in both
+  (`strengthened_in_B`, `weakened_in_B`, `boundary_in_both`) and only for the
+  intervals that contain it, not for every boundary in the window.
 
   Source: `results/tad_boundary_events/{comparison}.boundary_events.tsv`, the
   same table the existing plotter reads via `--boundary-events`
@@ -208,8 +256,18 @@ pre-computes one norm per column and re-renders.
   the overlay needs. The annotated loci table alone is insufficient: it holds
   only the one matched event's boundary ids, not every boundary in a 940 kb
   window.
-- A small state chip in the corner of the A row: `position_state` /
-  `strength_state` / `evidence_tier`, colour-coded by state family.
+- A state chip in the figure suptitle, reading
+  `{comparison}  {chrom}:{start}-{end}  ·  {point_state} / {point_source} / {evidence_tier}`
+  (`state_chip()`, `scripts/plot_locus_heatmap.py:264`). It is text, not a
+  coloured badge: the point state is the label a reader checks against the
+  picture, and a colour family on top of it would be a second encoding to
+  learn. The chip is indexed, not `.get(..., "")` — a row without
+  `point_state` fails that locus visibly instead of rendering a blank chip
+  that reads like a cosmetic glitch.
+- The classified point itself is marked on every panel by a black dashed
+  crosshair at `point_bp` (`POINT_COLOUR`). The mark is placed where the
+  classifier actually looked, so a `point_source: event_start` figure shows a
+  crosshair on the event edge rather than on the summit.
 - IS curves are **not** in this figure. They are diagnostic content and are
   already produced by `plot_is_change_loci`. Putting 10 IS panels under a
   7-column grid makes the figure unpagable.
