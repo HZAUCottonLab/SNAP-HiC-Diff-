@@ -305,6 +305,39 @@ def test_table2_auroc_by_effect_bin():
     assert t2.iloc[0]["n_neg"] == 2 and t2.iloc[0]["auroc"] == pytest.approx(1.0)
 
 
+def test_table2_reports_every_metric_as_a_change_score():
+    """A metric where LOW means changed must score like one where HIGH does.
+
+    SSIM, Spearman and NCC all fall as two maps diverge. Left raw, the
+    strongest ctcf_delete bin scored SSIM 0.024 -- which reads as a broken
+    metric when it is the second-best one seen backwards. The applied sign is
+    recorded in ``direction`` so the number can be undone.
+    """
+    rows = [
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=0, window_end=1000, MSE=0.90, SSIM=0.10,
+             truth_effect=0.30),
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=500, window_end=1500, MSE=0.80, SSIM=0.20,
+             truth_effect=0.28),
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=2000, window_end=3000, MSE=0.01, SSIM=0.99,
+             truth_effect=float("nan")),
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=2500, window_end=3500, MSE=0.02, SSIM=0.98,
+             truth_effect=float("nan")),
+    ]
+    t = ev.table2_effect_auroc(pd.DataFrame(rows), metrics=("MSE", "SSIM"))
+    by = {(r["metric"], r["effect_bin"]): r for r in t.to_dict("records")}
+    mse = by[("MSE", "[0.30,inf)")]
+    assert mse["auroc"] == pytest.approx(1.0)
+    assert mse["direction"] == "higher"
+    # Smaller SSIM = more changed, so the same pair ranks perfectly.
+    ssim = by[("SSIM", "[0.20,0.30)")]
+    assert ssim["auroc"] == pytest.approx(1.0)
+    assert ssim["direction"] == "lower"
+
+
 def test_table2_never_invents_a_bin_with_no_positives():
     rows = [dict(scale="w25", perturbation="ctcf_insert", locus="L1",
                  chrom="chr1", window_start=0, window_end=1000,
@@ -403,7 +436,7 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
 
     with tempfile.TemporaryDirectory() as tmp:
         out = ev.write_tables(run_root=RUNS, truth_dir=TRUTH, out_dir=tmp,
-                              scales=["w25"], detector="tw", alpha=0.05)
+                              scales=["w25"])
         names = {os.path.basename(p) for p in out}
         assert names == {"table1_class_scale.csv", "table2_effect_auroc.csv",
                          "table3_calibration.csv", "table4_null_fpr.csv"}
@@ -417,12 +450,29 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
         by_class = t1.groupby("perturbation")["n_loci"].max().to_dict()
         assert by_class["ctcf_delete"] == 4
         assert by_class["ctcf_insert"] == 20
+        # Every detector gets its own row per class cell.
+        assert set(t1["detector"]) == {d["label"] for d in ev.DETECTORS}
+
+        t2 = pd.read_csv(os.path.join(tmp, "table2_effect_auroc.csv"))
+        assert not t2.empty and set(t2["direction"]) == {"higher", "lower"}
 
         t3 = pd.read_csv(os.path.join(tmp, "table3_calibration.csv"))
         assert set(t3["status"]) == {"awaiting_knn_stage"}
 
         t4 = pd.read_csv(os.path.join(tmp, "table4_null_fpr.csv"))
-        assert (t4["fpr"] == 0.0).all()
+        by_det = t4.set_index("detector")
+        # The significance rule never fires on a pair whose two arms are the
+        # same sequence: 49 windows x 20 loci, MSE exactly 0, p exactly 1.
+        assert by_det.loc["tw@0.05", "fpr"] == 0.0
+        # A top-k detector ALWAYS returns k windows per comparison, so on a
+        # null it must flag exactly k of them. That is the floor any top-k
+        # operating point pays and the reason table 1 reads it beside recall.
+        n_comparisons = 20           # identity loci in bench20
+        for k in (1, 3, 5, 10):
+            row = by_det.loc[f"topk_MSE_k{k}"]
+            assert row["n_flagged"] == k * n_comparisons
+            assert row["fpr"] == pytest.approx(k * n_comparisons /
+                                               row["n_windows"])
 
 
 @have_bench
@@ -431,9 +481,9 @@ def test_end_to_end_is_deterministic():
 
     with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
         ev.write_tables(run_root=RUNS, truth_dir=TRUTH, out_dir=a,
-                        scales=["w25"], detector="tw", alpha=0.05)
+                        scales=["w25"])
         ev.write_tables(run_root=RUNS, truth_dir=TRUTH, out_dir=b,
-                        scales=["w25"], detector="tw", alpha=0.05)
+                        scales=["w25"])
         for name in ("table1_class_scale.csv", "table2_effect_auroc.csv",
                      "table4_null_fpr.csv"):
             with open(os.path.join(a, name)) as fa, open(os.path.join(b, name)) as fb:

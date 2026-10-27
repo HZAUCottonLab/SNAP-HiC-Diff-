@@ -398,7 +398,7 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
     small one, and an AUROC averaged over both describes neither.
     """
     cols = ["scale", "perturbation", "effect_bin", "metric", "n_pos", "n_neg",
-            "auroc"]
+            "auroc", "direction"]
     frame = windows if isinstance(windows, pd.DataFrame) else pd.DataFrame(windows)
     if frame.empty:
         return pd.DataFrame(columns=cols)
@@ -420,13 +420,23 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
             for metric in metrics:
                 if metric not in mixed.columns:
                     continue
-                value = auroc(mixed[metric].to_numpy(), labels)
+                scores = pd.to_numeric(mixed[metric], errors="coerce").to_numpy()
+                # Report every metric AS A CHANGE SCORE, so 0.5 is "no
+                # information" and >0.5 is "separates". Taken raw, SSIM scores
+                # 0.024 on the strong ctcf_delete bin -- which reads as a
+                # broken metric when it is in fact the second-best one, seen
+                # backwards. The sign is applied, and recorded.
+                if not HIGHER_MEANS_CHANGED.get(metric, True):
+                    scores = -scores
+                value = auroc(scores, labels)
                 if not np.isfinite(value):
                     continue
                 rows.append({"scale": scale, "perturbation": cls,
                              "effect_bin": label, "metric": metric,
                              "n_pos": int(len(pos)), "n_neg": n_neg,
-                             "auroc": value})
+                             "auroc": value,
+                             "direction": ("higher" if HIGHER_MEANS_CHANGED.get(
+                                 metric, True) else "lower")})
     return pd.DataFrame(rows, columns=cols)
 
 
@@ -472,7 +482,7 @@ def table3_calibration(windows, bins=(0.0, 0.01, 0.05, 0.1, 0.2, 0.5, 1.0)):
 
 
 def table4_null_fpr(identity_metrics, detector="tw", alpha=0.05, metric="MSE",
-                    k=3):
+                    k=3, detectors=None):
     """False-positive rate of the detector on the ``identity`` control.
 
     ``identity_metrics`` is ``{scale: {comparison: metrics_frame}}``. A pair
@@ -486,26 +496,34 @@ def table4_null_fpr(identity_metrics, detector="tw", alpha=0.05, metric="MSE",
     construction rather than by the detector's discrimination. The same rule
     applied to a real perturbation fires on every window (49 of 49 at w25),
     which is recorded in table 1 next to it.
+
+    ``detectors`` -- the full spec list; when given, one row per scale x
+    detector. Otherwise the single ``detector/alpha/metric/k`` is scored.
     """
+    if detectors is None:
+        detectors = ({"label": detector, "detector": detector,
+                      "metric": metric, "k": k, "alpha": alpha},)
     rows = []
-    for scale, comparisons in sorted(identity_metrics.items()):
-        flagged = 0
-        total = 0
-        for name, metrics in sorted(comparisons.items()):
-            if CONTROL_CLASS not in str(name):
-                raise AssertionError(
-                    f"table4: {name!r} is not an {CONTROL_CLASS} comparison; "
-                    "the false-positive control must stay the control")
-            det = build_detections(metrics, detector=detector, metric=metric,
-                                   k=k, alpha=alpha)
-            flagged += int(len(det))
-            total += int(len(metrics))
-        rows.append({"perturbation": CONTROL_CLASS, "scale": scale,
-                     "detector": detector,
-                     "alpha" if detector == "tw" else "k":
-                         alpha if detector == "tw" else k,
-                     "n_windows": total, "n_flagged": flagged,
-                     "fpr": (flagged / total) if total else 0.0})
+    for spec in detectors:
+        for scale, comparisons in sorted(identity_metrics.items()):
+            flagged = 0
+            total = 0
+            for name, metrics in sorted(comparisons.items()):
+                if CONTROL_CLASS not in str(name):
+                    raise AssertionError(
+                        f"table4: {name!r} is not an {CONTROL_CLASS} "
+                        "comparison; the false-positive control must stay the "
+                        "control")
+                det = build_detections(metrics, detector=spec["detector"],
+                                       metric=spec["metric"], k=spec["k"],
+                                       alpha=spec["alpha"])
+                flagged += int(len(det))
+                total += int(len(metrics))
+            rows.append({"perturbation": CONTROL_CLASS, "scale": scale,
+                         "detector": spec["label"],
+                         "alpha": spec["alpha"], "k": spec["k"],
+                         "n_windows": total, "n_flagged": flagged,
+                         "fpr": (flagged / total) if total else 0.0})
     return pd.DataFrame(rows)
 
 
@@ -533,10 +551,33 @@ def truth_index(truth_dir):
 
 
 def load_truth(path):
-    """One truth TSV as ``chrom/start/end`` (``row_effect_max`` kept if present)."""
+    """One truth TSV as ``chrom/start/end``, keeping ``row_effect_max``.
+
+    The effect column is what table 2 stratifies on, so it must survive this
+    read: dropping it here left every window with a NaN effect and table 2 came
+    out empty on a run where all 44 truth files carried the column.
+    """
     frame = pd.read_csv(path, sep="\t")
-    return _clean_intervals(frame, path) if not frame.empty else _clean_intervals(
-        pd.DataFrame(columns=["chrom", "start", "end"]), path)
+    if frame.empty:
+        return pd.DataFrame(columns=["chrom", "start", "end", "row_effect_max"])
+    frame = _as_intervals(frame, path)
+    need = {"chrom", "start", "end"}
+    missing = need.difference(frame.columns)
+    if missing:
+        raise ValueError(f"{path} missing columns: {sorted(missing)}")
+    frame = frame.copy()
+    frame["start"] = pd.to_numeric(frame["start"], errors="coerce")
+    frame["end"] = pd.to_numeric(frame["end"], errors="coerce")
+    frame = frame.dropna(subset=["start", "end"])
+    frame = frame[frame["end"] > frame["start"]]
+    frame["start"] = frame["start"].astype(np.int64)
+    frame["end"] = frame["end"].astype(np.int64)
+    frame["chrom"] = frame["chrom"].astype(str)
+    if "row_effect_max" not in frame.columns:
+        frame["row_effect_max"] = np.nan
+    frame["row_effect_max"] = pd.to_numeric(frame["row_effect_max"],
+                                            errors="coerce")
+    return frame[["chrom", "start", "end", "row_effect_max"]].reset_index(drop=True)
 
 
 def discover_scales(run_root, scales=None):
@@ -612,7 +653,6 @@ def _score_one(metrics, truth, scale, cls, locus, detector, metric, k, alpha,
 
 
 def _window_rows(metrics, truth, scale, cls, locus, pad_bp):
-    metrics = _as_intervals(metrics, "metrics")
     """One row per window, carrying the effect of the region it covers.
 
     ``truth_effect`` is the maximum ``row_effect_max`` over the padded regions
@@ -621,6 +661,7 @@ def _window_rows(metrics, truth, scale, cls, locus, pad_bp):
     labelled by the stronger of them, because it is the one it is most likely
     to have been triggered by.
     """
+    metrics = _as_intervals(metrics, "metrics")
     det = _clean_intervals(metrics, "metrics")
     reg = _clean_intervals(truth, "truth")
     effect = (pd.to_numeric(truth["row_effect_max"], errors="coerce")
@@ -679,14 +720,39 @@ DEFAULT_OUT = os.path.join(AKITA, "results", "scores")
 DEFAULT_INDEX = os.path.join(AKITA, "results", "bench20", "index.tsv")
 
 
-def collect(run_root, truth_dir, scales=None, detector="tw", metric="MSE",
-            k=3, alpha=0.05, pad_bp=DEFAULT_PAD_BP, knn_dir=None,
-            index=None):
-    """Score every available comparison. Returns the four tables' inputs.
+#: The detectors every table is built for, in report order.
+#:
+#: ``tw@0.05`` is the pipeline's own configured detection and the only one
+#: whose precision/recall has a fixed operating point. ``topk MSE k=N`` is the
+#: ranking rule, reported at four k so the precision/recall trade-off is
+#: visible instead of hidden behind one arbitrary cut. Both are real: the tw
+#: rule is what the pipeline ships, the topk rule is what its numbers can
+#: support at this window count.
+DETECTORS = (
+    {"label": "tw@0.05", "detector": "tw", "metric": "MSE", "k": 3,
+     "alpha": 0.05},
+    {"label": "topk_MSE_k1", "detector": "topk", "metric": "MSE", "k": 1,
+     "alpha": 0.05},
+    {"label": "topk_MSE_k3", "detector": "topk", "metric": "MSE", "k": 3,
+     "alpha": 0.05},
+    {"label": "topk_MSE_k5", "detector": "topk", "metric": "MSE", "k": 5,
+     "alpha": 0.05},
+    {"label": "topk_MSE_k10", "detector": "topk", "metric": "MSE", "k": 10,
+     "alpha": 0.05},
+)
 
-    A comparison with a metrics file but no truth file is NOT scored and NOT
-    warned about individually: the truth directory is the list of scored pairs,
-    and ``random_insert`` is absent from it by design.
+
+def collect(run_root, truth_dir, scales=None, detectors=DETECTORS,
+            pad_bp=DEFAULT_PAD_BP, knn_dir=None):
+    """Score every available comparison under every detector.
+
+    A comparison with a metrics file but no truth file is NOT scored: the truth
+    directory is the list of scored pairs, and ``random_insert`` is absent from
+    it by design (see ``groundtruth.UNSCORED``).
+
+    Returns ``records`` (one per detector x locus), ``windows`` (one frame per
+    locus, detector-independent, for table 2), ``calibration`` rows, and the
+    ``identity`` comparisons kept aside for table 4.
     """
     truth = truth_index(truth_dir)
     found = discover_scales(run_root, scales=scales)
@@ -708,16 +774,18 @@ def collect(run_root, truth_dir, scales=None, detector="tw", metric="MSE",
             if len(parts) < 2:
                 continue
             locus, cls = parts[0], parts[1]
-            if cls in (CONTROL_CLASS, NULL_CLASS):
-                continue
             if cls not in SCORED_CLASSES:
                 continue
             path = truth.get((locus, cls))
             if path is None:
                 continue
             reg = load_truth(path)
-            records.append(_score_one(metrics, reg, scale, cls, locus,
-                                      detector, metric, k, alpha, pad_bp))
+            for spec in detectors:
+                rec = _score_one(metrics, reg, scale, cls, locus,
+                                 spec["detector"], spec["metric"], spec["k"],
+                                 spec["alpha"], pad_bp)
+                rec["detector"] = spec["label"]
+                records.append(rec)
             windows.append(_window_rows(metrics, reg, scale, cls, locus,
                                         pad_bp))
             calibration.extend(_knn_windows(knn_dir, scale, name))
@@ -726,18 +794,15 @@ def collect(run_root, truth_dir, scales=None, detector="tw", metric="MSE",
             "calibration": calibration, "identity": identity}
 
 
-def write_tables(run_root, truth_dir, out_dir, scales=None, detector="tw",
-                 metric="MSE", k=3, alpha=0.05, pad_bp=DEFAULT_PAD_BP,
-                 knn_dir=None, index=None):
+def write_tables(run_root, truth_dir, out_dir, scales=None, detectors=DETECTORS,
+                 pad_bp=DEFAULT_PAD_BP, knn_dir=None, index=None):
     """Build the four CSVs. Returns their paths, in table order."""
-    data = collect(run_root, truth_dir, scales=scales, detector=detector,
-                   metric=metric, k=k, alpha=alpha, pad_bp=pad_bp,
-                   knn_dir=knn_dir, index=index)
+    data = collect(run_root, truth_dir, scales=scales, detectors=detectors,
+                   pad_bp=pad_bp, knn_dir=knn_dir)
     expected = expected_loci(index) if index else {}
     if expected:
-        records = data["records"]
         # The index count is per class; apply it to every scale actually scored.
-        scales_seen = sorted({r["scale"] for r in records})
+        scales_seen = sorted({r["scale"] for r in data["records"]})
         expected = {s: expected.get("*", {}) for s in scales_seen}
 
     t1 = table1_class_scale(data["records"], expected_loci=expected)
@@ -745,8 +810,7 @@ def write_tables(run_root, truth_dir, out_dir, scales=None, detector="tw",
                if data["windows"] else pd.DataFrame())
     t2 = table2_effect_auroc(windows)
     t3 = table3_calibration(data["calibration"])
-    t4 = table4_null_fpr(data["identity"], detector=detector, alpha=alpha,
-                         metric=metric, k=k)
+    t4 = table4_null_fpr(data["identity"], detectors=detectors)
 
     os.makedirs(out_dir, exist_ok=True)
     paths = []
@@ -769,14 +833,16 @@ def main(argv=None):
                     help="simulation index TSV, for the per-class denominators")
     ap.add_argument("--scales", nargs="*", default=None,
                     help="window scales (default: every one with metrics)")
-    ap.add_argument("--detector", choices=("tw", "topk"), default="tw",
-                    help="'tw': the pipeline's significance rule (tw_pvalue < "
-                         "alpha, the configured detection); 'topk': rank by "
-                         "metric and take the k highest")
+    ap.add_argument("--detector", choices=("tw", "topk", "both", "all"),
+                    default="all",
+                    help="'tw': only the pipeline's significance rule; "
+                         "'topk': only the ranking rule at --k; 'both': the two; "
+                         "'all' (default): tw plus topk at k=1,3,5,10")
     ap.add_argument("--metric", default="MSE",
                     help="metric ranked by the topk detector")
     ap.add_argument("--k", type=int, default=3,
-                    help="windows kept by the topk detector")
+                    help="windows kept by the topk detector when --detector is "
+                         "'topk' or 'both'")
     ap.add_argument("--alpha", type=float, default=0.05,
                     help="tw_pvalue threshold for the tw detector")
     ap.add_argument("--pad-bp", type=int, default=DEFAULT_PAD_BP,
@@ -786,10 +852,23 @@ def main(argv=None):
                          "absent today, so table 3 is marked awaiting_knn_stage")
     args = ap.parse_args(argv)
 
+    if args.detector == "all":
+        detectors = DETECTORS
+    elif args.detector == "both":
+        detectors = [DETECTORS[0],
+                     {"label": f"topk_{args.metric}_k{args.k}",
+                      "detector": "topk", "metric": args.metric,
+                      "k": args.k, "alpha": args.alpha}]
+    else:
+        detectors = [{"label": (f"tw@{args.alpha}"
+                                if args.detector == "tw"
+                                else f"topk_{args.metric}_k{args.k}"),
+                      "detector": args.detector, "metric": args.metric,
+                      "k": args.k, "alpha": args.alpha}]
+
     paths = write_tables(run_root=args.run, truth_dir=args.truth,
                          out_dir=args.out, scales=args.scales,
-                         detector=args.detector, metric=args.metric, k=args.k,
-                         alpha=args.alpha, pad_bp=args.pad_bp,
+                         detectors=detectors, pad_bp=args.pad_bp,
                          knn_dir=args.knn_dir, index=args.index)
     for path in paths:
         frame = pd.read_csv(path)
