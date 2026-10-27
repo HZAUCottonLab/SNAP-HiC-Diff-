@@ -3,10 +3,12 @@
 Two properties are load-bearing and both are measured rather than assumed:
 
 1. The truth is derived in the COUNT domain the pipeline sees, with the 1/d
-   distance trend removed. On the raw-count row effect a CTCF insertion selects
-   bins 14-44 and 250-255 and MISSES the edit at bin 128; near-diagonal pixels
-   carry ~297,000 counts against ~5,500 at d = 100, so raw counts measure
-   distance, not effect. Both behaviours are pinned here.
+   distance trend removed. On the bench20 CTCF pair the raw-count row effect
+   selects bins 16-25, 30-41, 252-255 and the per-diagonal O/E effect selects
+   10-12, 28-39, 120-126, 252-255 -- the second is the only one that surfaces
+   the neighbourhood of the insertion (edit at bin 128). Neither unpadded mask
+   contains bin 128; ``build``'s ``pad_bins=2`` is what brings 118-128 over it.
+   Both behaviours are pinned here.
 
 2. The background pool is built only from ``random_insert``, the unscored
    class. A class that is both background and test inflates its own p-values,
@@ -129,9 +131,11 @@ def test_distance_trend_dominates_raw_counts_but_not_the_oe_effect():
     Two changes are applied: a 10% one on a NEAR-diagonal row (where counts are
     ~1/d large) and a 30% one on a FAR row (where they are small). On raw
     counts the small near-diagonal change wins, so a rank threshold would pick
-    it and miss the larger real one -- exactly what happened on the bench20
-    CTCF pair, where the raw row effect selected bins 14-44 and missed the edit
-    at bin 128. Per-diagonal O/E removes the trend and the far change wins.
+    it and miss the larger real one -- the same effect that, on the bench20
+    CTCF pair, makes the raw row effect report the diagonal rather than the
+    insertion's neighbourhood (raw: 16-25, 30-41, 252-255; O/E: 10-12, 28-39,
+    120-126, 252-255). Per-diagonal O/E removes the trend and the far change
+    wins.
     """
     n = 256
     ctrl = _counts(n)
@@ -305,7 +309,17 @@ def test_load_counts_leaves_a_counts_matrix_untouched():
 def test_truth_on_a_real_pair_lands_on_the_edit():
     """The measured acceptance property: an insertion's truth covers its edit.
 
-    L00000's CTCF insertion sits at region_bp 524288 = bin 128.
+    L00000's CTCF insertion sits at region_bp 524288 = bin 128 (read from
+    ``log2/L00000__ctcf_insert.index.json``, whose ``region_bp`` is the
+    region-relative coordinate -- the sidecar's ``pos`` field is in the EDIT
+    WINDOW's coordinates, 589824, and using it directly would test a bin the
+    edit is not in).
+
+    This passes WITH ``pad_bins=2``: the unpadded mask stops at bin 126 and the
+    padding carries the region to 128. That is by design -- an edit's own bin
+    moves less than its neighbourhood -- and ``test_padding_not_signal_reaches_
+    the_edit`` below states the dependence explicitly rather than leaving it
+    implicit.
     """
     res = gt.build(
         os.path.join(BENCH20, "L00000__ctcf_insert__ctrl.cool"),
@@ -314,6 +328,30 @@ def test_truth_on_a_real_pair_lands_on_the_edit():
     assert any(r["start"] <= edit_bp < r["end"] for r in res["regions"]), (
         f"no truth region covers the edit at {edit_bp}: {res['regions']}"
     )
+
+
+@have_bench20
+def test_padding_not_signal_reaches_the_edit():
+    """What the acceptance test above actually depends on.
+
+    Stated as its own property so nobody reads more into the other test than
+    the numbers support: the unpadded affected mask on this pair ends at bin
+    126 and does not contain the edit at 128. Padding is what closes the gap,
+    and if the padding were ever removed the acceptance test would fail for a
+    reason that has nothing to do with the statistic.
+    """
+    ctrl = gt.load_counts(os.path.join(BENCH20, "L00000__ctcf_insert__ctrl.cool"))
+    pert = gt.load_counts(os.path.join(BENCH20, "L00000__ctcf_insert__pert.cool"))
+    mask, row = gt.affected_bins(ctrl, pert)
+    merged = gt.merge_runs(mask)
+    edit_bin = 524288 // 4096
+    assert not merged[edit_bin], (
+        "the unpadded mask now contains the edit bin; the padding caveat in "
+        "test_truth_on_a_real_pair_lands_on_the_edit is stale and should go"
+    )
+    padded = gt.regions(merged, 4096, "chr1", 0, pad_bins=2, row_effect=row)
+    assert any(r["start"] // 4096 <= edit_bin <= r["end"] // 4096 - 1
+               for r in padded), "padding no longer reaches the edit either"
 
 
 @have_bench20

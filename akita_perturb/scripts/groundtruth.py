@@ -25,14 +25,35 @@ computed here from the count matrices after the same O/E re-derivation -- never
 straight from the predicted log2 map.
 
 Taking the delta on RAW counts is wrong for a second, measured reason. Contact
-counts scale as 1/d, so a near-diagonal pixel carries ~297,000 counts where a
-d = 100 pixel carries ~5,500 (bench20, L00000). A row-mean |delta| over raw
-counts is therefore dominated by whatever happened on the diagonal: on the
-CTCF-insertion pair it selected bins 14-44 and 250-255 and MISSED the edit at
-bin 128 entirely. Re-deriving per-diagonal O/E from the counts first -- which
-is what the pipeline's own window metrics compare -- puts the affected bins at
-118-135, spanning the edit. Same count matrix, same domain; the distance trend
-is removed rather than the signal.
+counts scale as 1/d, so a near-diagonal pixel carries orders of magnitude more
+counts than a far one (bench20, L00000: the diagonal-region samples here are
+~298,000 against a row median in the low thousands). A row-mean |delta| over
+raw counts is therefore dominated by whatever happened on the diagonal.
+
+Measured on the CTCF-insertion pair of L00000 (edit at region_bp 524288,
+bin 128), the two domains select DIFFERENT bins:
+
+    raw counts : 16-25, 30-41, 252-255
+    this domain: 10-12, 28-39, 120-126, 252-255
+
+The 120-126 run is present only in the second: it is the region of the map that
+actually responds to the insertion, and raw counts never surface it. Neither
+domain's unpadded mask contains bin 128 itself -- the edit's own bin moves far
+less than its neighbourhood, which is the premise of this whole benchmark -- so
+``build`` pads by ``pad_bins`` (2 by default) and it is that padding which
+brings 118-128 over the edit. Padding is part of the definition, not a
+convenience: without it no domain would report a region containing the edit.
+
+This is the same count matrix in the same domain the pipeline scores. It is not
+bit-identical to the pipeline's own O/E, for two reasons worth stating because
+they bound how the truth may be read: the pipeline takes ln where this takes
+log2 (a constant factor; it matters only when the absolute ``min_effect`` binds,
+and on this pair it does not -- the q90 relative bar of 0.080 dominates the
+0.02 floor either way), and the pipeline's expectation comes from cooltools'
+``expected-cis`` on the ICE-balanced matrix rather than an arithmetic diagonal
+mean. ICE is a near-no-op here: the counts are Sinkhorn pre-balanced before
+they are written (R4), so a fresh ICE run returns a single constant weight
+across all 256 bins -- a global rescale, which cancels in O/E.
 """
 import argparse
 import os

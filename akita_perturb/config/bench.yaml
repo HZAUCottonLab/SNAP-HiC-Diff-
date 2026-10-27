@@ -109,7 +109,7 @@ knn_empirical_pvalue:
     window_bins: 125
     step_bins: 25
     file: akita_perturb/results/background/background_w125.tsv
-  knn_k: 10000
+  knn_k: 2000
   knn_metric: euclidean
   scaler: robust
   score_columns:

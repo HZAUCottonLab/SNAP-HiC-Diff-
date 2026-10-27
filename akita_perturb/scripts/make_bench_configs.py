@@ -50,6 +50,24 @@ REPO = os.path.dirname(AKITA)                     # repo root
 BASE_CONFIG = os.path.join(REPO, "config", "config.yaml")
 
 ASSEMBLY = "hg38"
+#: Neighbours the KNN empirical p-value queries per test window.
+#:
+#: The base config's 10000 is calibrated for a whole-genome background pool of
+#: many samples. This benchmark's pool is ONE null class (`random_insert`) over
+#: 300 loci, so the pool is 300 x (windows per locus) and the largest scale is
+#: the binding one: w125 has 11 windows inside a 1 Mb locus, i.e. ~3300 rows
+#: against a 10000 requirement, and ``validate_knn_background`` treats that as
+#: a hard error, not a warning. Only w25 (52 windows, ~15600 rows) would clear
+#: it, and ``build_is_change_candidates`` requires knn_enriched at EVERY scale,
+#: so the run could never reach candidate_union.bed.
+#:
+#: 2000 is what this plan assumed all along (Task 6's row floor of 3000 is
+#: stated as "the minimum when knn_k is 2000"), and it leaves the thinnest
+#: scale 1.6x of headroom. The cost is the p-value floor: with k neighbours the
+#: smallest resolvable empirical p-value is 1/(k+1), so 2000 caps the
+#: calibration table at ~5e-4 instead of ~1e-4. That floor belongs in the
+#: report, not in a wider k the pool cannot support.
+KNN_K = 2000
 #: Must match the bin size Task 2 writes. ``tad.resolutions`` is a subset of
 #: ``convert.resolutions`` by validator contract, so all three are listed there.
 RESOLUTION = 4096
@@ -294,6 +312,9 @@ def _build_config(manifest_path, pairs_path, outdir, result_root):
     config["tad"]["run_root"] = _config_path(os.path.join(outdir, "tad_runs"))
     config["window_compare"]["pairs_file"] = pairs_path
     config["knn_empirical_pvalue"]["background_presets"] = _background_presets(result_root)
+    # See KNN_K: the base config's 10000 exceeds what a 300-locus, one-class
+    # null pool can supply at four of the five scales.
+    config["knn_empirical_pvalue"]["knn_k"] = KNN_K
     _scaled_threads(config)
 
     # The 4096 entry is what the 4 kb default cannot supply: the D parameter set
