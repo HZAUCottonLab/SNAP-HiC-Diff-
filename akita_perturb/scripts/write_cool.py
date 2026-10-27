@@ -74,8 +74,13 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
     # bin carries a repaired single contact and whose other pixels in that row
     # round to zero at the reconstruction's 1/d baseline). Dropping them is
     # semantically identical -- cooler reads an absent cell as 0 -- and it is
-    # the only form .cool has for "no contact". A dense log2(O/E) map has no
-    # zeros here (2**x > 0), so the log2 path is unaffected.
+    # the only form .cool has for "no contact".
+    #
+    # NOTE for the log2 path: the stored value is ``x``, not ``2**x``, so
+    # ``x == 0`` here means O/E == 1.0 -- a perfectly ordinary cell -- and it
+    # IS dropped by this filter. Numerically harmless (an absent cell reads
+    # back as exactly the same 0.0), but it changes the sparsity structure, so
+    # anything that reads ``.nnz`` off a log2 map is affected.
     pixels = pixels[pixels["count"] != 0]
 
     cooler.create_cooler(

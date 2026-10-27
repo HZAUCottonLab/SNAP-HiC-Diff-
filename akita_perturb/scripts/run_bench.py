@@ -62,6 +62,9 @@ DEFAULT_CONFIG = os.path.join(AKITA, "config", "bench.yaml")
 DEFAULT_PAIRS = os.path.join(AKITA, "config", "bench_pairs.yaml")
 DEFAULT_OUTDIR = os.path.join(AKITA, "runs")
 DEFAULT_RESULTS = os.path.join(AKITA, "results")
+#: No ``DEFAULT_OUTDIR``: every path that depends on the run tree is read from
+#: the config's own ``outdir``, so a second copy of that constant could only
+#: drift from it.
 THROUGHPUT_NAME = "bench_throughput.tsv"
 
 #: The only chromosome this benchmark is defined on. Passed on every call and
@@ -163,11 +166,14 @@ def _clear_locks():
         subprocess.run(["rm", "-rf", locks], check=True)
 
 
-def _run_snakemake(targets, config, jobs, extra=(), dry=False, log_path=None):
-    """Run (or dry-run) snakemake and hand back ``(returncode, output)``."""
+def _run_snakemake(targets, config, jobs, extra=()):
+    """Run (or dry-run) snakemake and hand back ``(returncode, output)``.
+
+    A dry run is requested through ``extra=("--dry-run",)`` rather than a
+    ``dry`` flag: there is one way to build the argv, so the two callers differ
+    only in that tuple.
+    """
     argv = _snakemake_argv(targets, config, jobs, extra)
-    if dry:
-        argv.insert(-len(targets), "--dry-run")
 
     env = dict(os.environ)
     # The login node has killed wide BLAS/loky imports of cooltools; the pilot
@@ -180,12 +186,6 @@ def _run_snakemake(targets, config, jobs, extra=(), dry=False, log_path=None):
 
     proc = subprocess.run(argv, cwd=REPO, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if log_path:
-        os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
-        with open(log_path, "a") as f:
-            f.write("$ " + " ".join(argv) + "\n")
-            f.write(proc.stdout)
-            f.write("\n")
     return proc.returncode, proc.stdout
 
 
@@ -255,43 +255,116 @@ def _seconds(field):
     return float(field)
 
 
-def _rule_of(path):
-    """Rule name from ``.../benchmark/<rule>/...``.
+#: Benchmark DIRECTORY -> rule, where a directory holds exactly one rule. The
+#: directory alone is not enough: ``benchmark/expected/`` holds two rules
+#: (``*_cooltools.tsv`` and ``*_to_npz.tsv``) and ``window_compare/<comparison>/``
+#: holds four, so keying on the directory blended 336 jobs from two different
+#: rules into one row and reported a mean of unlike jobs.
+RULE_BY_DIR = {
+    "extract_balance": "extract_and_balance_sample",
+    "oe": "compute_oe_matrix",
+    "gap_qc": "compute_gap_qc",
+    "windows": "sliding_window",
+}
 
-    The benchmark files sit under ``<benchmark>/<rule>/`` for the shared chain
-    and under ``<scale>/benchmark/<rule>/...`` for the per-scale rules; the
-    component after the last ``benchmark`` is the rule in both shapes.
+#: Benchmark FILENAME -> rule, for the directories that hold more than one.
+#: Matched by suffix after stripping the sample/comparison prefix.
+RULE_BY_FILE = {
+    "_cooltools.tsv": "extract_expected_tsv",
+    "_to_npz.tsv": "extract_expected_npz",
+    "compute_covariates.tsv": "compute_window_pair_covariates",
+    "compare_gaussian.tsv": "compare_gaussian_smoothed_windows",
+    "compare_tw.tsv": "compare_iced_windows_tw",
+    "merge_metrics.tsv": "merge_window_pair_metrics",
+}
+
+
+def _rule_of(path):
+    """Rule name for one benchmark TSV, from its directory and filename.
+
+    Both are needed, and the directory alone is WRONG for two of the six
+    directories: ``benchmark/expected/`` receives ``*_cooltools.tsv`` from
+    ``extract_expected_tsv`` and ``*_to_npz.tsv`` from ``extract_expected_npz``,
+    and ``benchmark/window_compare/<comparison>/`` receives four distinct rule
+    outputs. Keying only on the directory merged them into a single row whose
+    ``s_per_job`` was a mean over unlike work.
+
+    Returns ``None`` for a file this table does not know, so a new rule shows
+    up as a missing row rather than as a silently blended one.
     """
     parts = path.split(os.sep)
     idx = [i for i, part in enumerate(parts) if part == "benchmark"]
     if not idx or idx[-1] + 1 >= len(parts):
         return None
-    return parts[idx[-1] + 1]
+    name = parts[-1]
+    # Filenames win: they are the only thing that separates same-directory rules.
+    for suffix, rule in RULE_BY_FILE.items():
+        if name.endswith(suffix):
+            return rule
+    # Then the directory, for dirs with a single rule. window_compare's
+    # subdirectories are named after the comparison, not the rule, so a
+    # window_compare file reaching here means its suffix is not in the table.
+    for directory, rule in RULE_BY_DIR.items():
+        if directory in parts:
+            return rule
+    return None
 
 
-def harvest_throughput(benchmark_root, n_jobs, out_path):
-    """Sum every benchmark TSV under ``benchmark_root`` into one table.
+def harvest_throughput(benchmark_root, out_path, scales=None):
+    """Sum the benchmark TSVs under ``benchmark_root`` into one table.
+
+    ``scales`` limits the walk to ``<root>/window_scales/r*/<scale>/``. Without
+    it every scale that was ever run in this outdir accumulates into the same
+    table, so a second run at another scale silently rewrites the numbers a
+    300-locus estimate was already derived from. ``None`` keeps the whole-root
+    walk for a deliberate all-scales harvest.
 
     ``wall_s`` is the SUM across that rule's jobs and ``s_per_job`` the mean --
     which is what a 300-locus estimate needs (``300 / 20`` times the mean, not
     times the sum). Files that record NaN (a job killed mid-write) are skipped
     rather than counted as zero, because a zero would deflate the estimate.
     """
+    # The shared chain (extract_balance/expected/oe) sits at the root; the
+    # per-scale rules sit under window_scales/. With `scales` given the root
+    # walk must PRUNE window_scales entirely, or every other scale's files are
+    # still collected through the parent and the filter does nothing.
+    roots = [(benchmark_root, True)]
+    scale_root = os.path.join(benchmark_root, "window_scales")
+    if scales and os.path.isdir(scale_root):
+        roots += [
+            (os.path.join(scale_root, entry, scale), False)
+            for entry in sorted(os.listdir(scale_root))
+            if os.path.isdir(os.path.join(scale_root, entry))
+            for scale in scales
+        ]
+    elif os.path.isdir(scale_root):
+        roots.append((scale_root, False))
+
     rows = []
-    for root, _dirs, files in os.walk(benchmark_root):
-        rule = _rule_of(root)
-        for name in files:
-            if not name.endswith(".tsv") or rule is None:
-                continue
-            path = os.path.join(root, name)
-            with open(path, newline="") as f:
-                records = list(csv.DictReader(f, delimiter="\t"))
-            if not records:
-                continue
-            value = _seconds(records[0].get("s"))
-            if value is None or value != value:      # NaN-safe
-                continue
-            rows.append((rule, value))
+    for root, prune_scales in roots:
+        if not os.path.isdir(root):
+            continue
+        for walk_root, dirs, files in os.walk(root):
+            if prune_scales:
+                dirs[:] = [d for d in dirs if d != "window_scales"]
+            for name in files:
+                if not name.endswith(".tsv"):
+                    continue
+                path = os.path.join(walk_root, name)
+                # Per FILE, not per directory: `expected/` and `window_compare/`
+                # each hold several rules' outputs and only the filename tells
+                # them apart. Keying on the directory merged them into one mean.
+                rule = _rule_of(path)
+                if rule is None:
+                    continue
+                with open(path, newline="") as f:
+                    records = list(csv.DictReader(f, delimiter="\t"))
+                if not records:
+                    continue
+                value = _seconds(records[0].get("s"))
+                if value is None or value != value:      # NaN-safe
+                    continue
+                rows.append((rule, value))
 
     totals = {}
     for rule, value in rows:
@@ -367,16 +440,22 @@ def main():
     code = run_bench(args.config, targets, args.jobs)
     print(f"[run] snakemake exit code {code}")
 
-    harvest_throughput(os.path.join(REPO, _config_outdir(args.config)),
-                       args.jobs, args.throughput)
-    print(f"[ok] throughput -> {args.throughput}")
+    # Only a successful run may overwrite the table: a run killed halfway
+    # leaves benchmark files for the jobs that DID finish, and writing those
+    # would replace a good table with a partial one that still looks complete.
+    if code == 0:
+        harvest_throughput(os.path.join(REPO, _config_outdir(args.config)),
+                           args.throughput, scales=scales)
+        print(f"[ok] throughput -> {args.throughput}")
+    else:
+        print("[skip] throughput not rewritten: the run did not succeed")
 
     present = [t for t in targets if os.path.exists(os.path.join(REPO, t))]
     print(f"[ok] {len(present)}/{len(targets)} comparison outputs present")
     if args.expect is not None and len(present) != args.expect:
         print(f"[fail] expected {args.expect} outputs", file=sys.stderr)
         return 1
-    return code if code == 0 else code
+    return code
 
 
 def _config_outdir(config_path):

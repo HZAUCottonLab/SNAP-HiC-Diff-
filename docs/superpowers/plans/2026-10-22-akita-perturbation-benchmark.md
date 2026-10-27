@@ -15,7 +15,10 @@
 - **不得修改** `Snakefile`、`rules/*.smk`、`scripts/` 下任何文件来实现 Akita 支持。`akita_perturb/` 只能通过配置文件与 manifest 驱动现有流程。
 - Akita 权重固定为 `akita_perturb/weights/model_best_v1.h5`（v1, 2019），细胞系固定 `HFF`（索引 0）。
 - 分辨率固定 **4096 bp**：Akita 原生 2048 bp，2×2 块**取均值**粗化；求和的会把场放大四倍。
-- `tad.resolutions` 固定 `[4096, 8192, 20000]`，`convert.resolutions` 必须包含 4096。
+- `tad.resolutions` 固定 `[4096, 8192, 20480]`，`convert.resolutions` 必须包含 4096。
+  **Task 4 实测修正**：粗层级必须是 4096 的整数倍，因为 `cooler zoomify` 由基础矩阵逐级 coarsen，无法整除的层级会被拒绝
+  （`Resolution 20000 cannot be derived from the base resolutions: {4096}`）。原计划的 20000/100000 是 4000 基准下的 5×/25×，
+  移植到 4096 后即 20480/102400。`convert.resolutions` 因此是 `[4096, 8192, 20480, 102400]`。
 - 计数还原常数 `C = 1e6`；距离期望 `E(d) = 1/d`（d 以 bin 计，diagonal offset 2 以内不定义）。
 - 还原后的计数必须是**整数**（`np.rint(...).astype(np.int64)`），因为 `hictk load` 默认拒绝浮点。
 - 300 个位点全部位于 chr1，间隔 822,434 bp，窗口 1,048,576 bp，起始位置 `2,000,000 + k·822,434`；相邻位点重叠 226,142 bp，覆盖不留空隙。
