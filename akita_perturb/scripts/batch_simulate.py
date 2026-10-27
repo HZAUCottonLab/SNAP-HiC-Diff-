@@ -172,7 +172,8 @@ def _convert_arm(log2_path, out_path, sinkhorn_iters, chrom="chr1"):
 def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                    fasta=DEFAULT_FASTA, motif_path=DEFAULT_MOTIF,
                    weights=DEFAULT_WEIGHTS, target=DEFAULT_TARGET,
-                   seed=0, fa=None, model=None, motif=None, verbose=True):
+                   seed=0, fa=None, model=None, motif=None, verbose=True,
+                   resume=False):
     """Simulate ``classes`` at every locus and return the sample index.
 
     Parameters
@@ -231,7 +232,8 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
                 motif = read_motif(motif_path)
         rows, skipped = _run_loci(
             loci, classes, out_dir, log2_dir, fa, model, motif,
-            sinkhorn_iters=sinkhorn_iters, seed=seed, verbose=verbose)
+            sinkhorn_iters=sinkhorn_iters, seed=seed, verbose=verbose,
+            resume=resume)
     finally:
         # Only close what this call opened; a caller's handle is theirs.
         if owned_fa:
@@ -251,7 +253,7 @@ def batch_simulate(loci, classes, out_dir, *, sinkhorn_iters=30,
 
 
 def _run_loci(loci, classes, out_dir, log2_dir, fa, model, motif, *,
-              sinkhorn_iters, seed, verbose):
+              sinkhorn_iters, seed, verbose, resume=False):
     """The locus x class loop. Returns ``(rows, skipped)``.
 
     Split out so :func:`batch_simulate` can close a FASTA handle it opened
@@ -280,6 +282,31 @@ def _run_loci(loci, classes, out_dir, log2_dir, fa, model, motif, *,
         for cls in classes:
             stem = f"{locus_id}__{cls}"
             prefix = os.path.join(log2_dir, stem)
+            # A resumed run reuses a pair only when EVERY artifact of it is on
+            # disk: both count matrices and the sidecar that records the edit.
+            # A half-written pair fails this test and is recomputed, so a
+            # resumed run can never mix one run's control with another's.
+            if resume and all(os.path.exists(p) for p in (
+                    os.path.join(out_dir, f"{stem}__ctrl.cool"),
+                    os.path.join(out_dir, f"{stem}__pert.cool"),
+                    os.path.join(log2_dir, stem + ".index.json"))):
+                if verbose:
+                    print(f"[skip] {stem}: already complete", flush=True)
+                with open(os.path.join(log2_dir, stem + ".index.json")) as f:
+                    sidecar = json.load(f)
+                for arm in ARMS:
+                    rows.append({
+                        "locus_id": locus_id,
+                        "perturbation": cls,
+                        "arm": arm,
+                        "cool_uri": os.path.join(out_dir, f"{stem}__{arm}.cool"),
+                        "sample_id": f"{stem}__{arm}",
+                        "n_frac": sidecar.get("n_frac", n_frac),
+                    })
+                # A completed pair that carried an edit is not a skip.
+                if cls != "identity" and not sidecar.get("edits"):
+                    skipped[cls].append(locus_id)
+                continue
             if verbose:
                 print(f"[sim] {i}/{n_loci} {stem} <- {chrom}:{start} "
                       f"len={length}", flush=True)
@@ -372,13 +399,18 @@ def main():
     ap.add_argument("--sinkhorn-iters", type=int, default=30)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--index-out", help="write the sample index TSV here")
+    ap.add_argument("--resume", action="store_true",
+                    help="reuse any (locus, class) pair whose two count "
+                         "matrices and sidecar are all on disk; a killed "
+                         "300-locus run is ~5 h of CPU to repeat otherwise")
     args = ap.parse_args()
 
     classes = [c.strip() for c in args.classes.split(",") if c.strip()]
     loci = select_loci(n=args.n_loci, chrom=args.chrom,
                        length=args.length, start=args.start)
     index = batch_simulate(loci, classes, args.out_dir,
-                           sinkhorn_iters=args.sinkhorn_iters, seed=args.seed)
+                           sinkhorn_iters=args.sinkhorn_iters, seed=args.seed,
+                           resume=args.resume)
     if args.index_out:
         index.to_csv(args.index_out, sep="\t", index=False)
         print(f"[ok] index -> {args.index_out}")

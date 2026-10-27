@@ -330,3 +330,50 @@ def test_real_model_tail_is_not_a_constant_rescale(tmp_path, akita_inputs):
         f"only {float((x[covered] != y[covered]).mean()):.0%} of the tail "
         f"changed; the second window's edit did not take"
     )
+
+
+def test_resume_reuses_a_complete_pair_without_touching_the_model(
+        tmp_path, akita_inputs):
+    """R26: a killed 300-locus run must not cost 5 h of CPU to repeat.
+
+    The second call is handed a model that raises on ANY forward pass, so the
+    only way it can return the same two samples is by reading them off disk.
+    """
+    from akita_perturb.scripts.batch_simulate import batch_simulate
+
+    _fa, model, motif = akita_inputs
+    first = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                           model=model, motif=motif, verbose=False)
+    assert len(first) == 2
+
+    class ExplodingModel:
+        def predict_window(self, seq):
+            raise AssertionError("resume re-ran the model")
+
+    second = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                            model=ExplodingModel(), motif=motif, resume=True,
+                            verbose=False)
+    assert sorted(second["sample_id"]) == sorted(first["sample_id"])
+    assert sorted(second["cool_uri"]) == sorted(first["cool_uri"])
+
+
+def test_resume_recomputes_a_pair_missing_one_artifact(tmp_path, akita_inputs):
+    """A half-written pair is not complete: resume must rebuild it."""
+    import os
+
+    from akita_perturb.scripts.batch_simulate import batch_simulate
+
+    _fa, model, motif = akita_inputs
+    first = batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                           model=model, motif=motif, verbose=False)
+    victim = [p for p in first["cool_uri"] if p.endswith("__pert.cool")][0]
+    os.remove(victim)
+
+    class ExplodingModel:
+        def predict_window(self, seq):
+            raise AssertionError("resume re-ran the model")
+
+    with pytest.raises(AssertionError, match="resume re-ran the model"):
+        batch_simulate(select_loci(n=1), ["ctcf_insert"], str(tmp_path),
+                       model=ExplodingModel(), motif=motif, resume=True,
+                       verbose=False)
