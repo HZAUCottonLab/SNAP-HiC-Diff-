@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -254,3 +255,108 @@ def test_boundaries_only_inside_the_window_are_kept():
 
 def test_boundaries_missing_table_returns_empty():
     assert plotter._boundaries_for(None, None, "chr1", 0, 1000, "a") == []
+
+
+# ── point state chip ──────────────────────────────────────────────────────────
+
+def test_state_chip_uses_point_state_not_position_state():
+    locus = {"comparison": "A__vs__B", "chrom": "chr1", "event_start": 0, "event_end": 8000,
+             "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high",
+             "position_state": "complex", "strength_state": "not_applicable"}
+    title = plotter.state_chip(locus)
+    assert title == "gained_in_B / summit / high"
+    assert "complex" not in title
+
+
+def test_state_chip_fails_loudly_without_point_state():
+    """A stale table must break the figure, not render a plausible blank."""
+    locus = {"point_state": "", "point_source": "", "evidence_tier": "high",
+             "position_state": "complex", "strength_state": "not_applicable"}
+    del locus["point_state"]
+    with pytest.raises(KeyError, match="point_state"):
+        plotter.state_chip(locus)
+
+
+# ── point marker ──────────────────────────────────────────────────────────────
+
+def test_point_marker_is_drawn_at_point_bp():
+    fig, ax = plt.subplots(2, 1)
+    plotter._draw(ax[0], np.zeros((4, 4)), 0, 16000, None, "YlOrRd", [], point_bp=8000)
+    xs = [line.get_xdata()[0] for line in ax[0].get_lines()]
+    assert 8000 in xs
+    plt.close(fig)
+
+
+def test_point_marker_spans_both_axes():
+    fig, ax = plt.subplots(2, 1)
+    plotter._draw(ax[0], np.zeros((4, 4)), 0, 16000, None, "YlOrRd", [], point_bp=8000)
+    vertical = [line for line in ax[0].get_lines()
+                if line.get_xdata()[0] == 8000 and len(set(line.get_xdata())) == 1]
+    horizontal = [line for line in ax[0].get_lines()
+                  if line.get_ydata()[0] == 8000 and len(set(line.get_ydata())) == 1]
+    assert len(vertical) == 1 and len(horizontal) == 1
+    assert vertical[0].get_linestyle() == "--"
+    assert horizontal[0].get_linestyle() == "--"
+    plt.close(fig)
+
+
+def test_point_marker_is_absent_without_a_point():
+    fig, ax = plt.subplots(2, 1)
+    plotter._draw(ax[0], np.zeros((4, 4)), 0, 16000, None, "YlOrRd", [])
+    assert ax[0].get_lines() == []
+    plt.close(fig)
+
+
+def test_point_bp_prefers_the_column_over_summit():
+    locus = {"event_start": 4000, "event_end": 8000, "summit": 6000,
+             "point_source": "summit", "point_bp": 7000}
+    assert plotter.point_bp_for(locus) == 7000
+
+
+def test_point_bp_falls_back_to_summit_then_event_start():
+    summit = {"event_start": 4000, "event_end": 8000, "summit": 6000,
+              "point_source": "summit"}
+    unrefined = {"event_start": 4000, "event_end": 8000, "summit": float("nan"),
+                 "point_source": "event_start"}
+    assert plotter.point_bp_for(summit) == 6000
+    assert plotter.point_bp_for(unrefined) == 4000
+
+
+def test_point_bp_ignores_an_empty_column_value():
+    locus = {"event_start": 4000, "event_end": 8000, "summit": 6000,
+             "point_source": "summit", "point_bp": float("nan")}
+    assert plotter.point_bp_for(locus) == 6000
+
+
+# ── rendered figure ───────────────────────────────────────────────────────────
+
+def _synthetic_panels():
+    rng = np.random.default_rng(3)
+    base = rng.normal(size=(4, 4))
+    base = (base + base.T) / 2
+    panels = {"delta": base}
+    for key in ("raw", "iced", "ln_oe", "filled", "zscore", "gaussian"):
+        panels[key + "_a"] = base
+        panels[key + "_b"] = base + 0.1
+    return panels
+
+
+def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tmp_path):
+    captured = {}
+    monkeypatch.setattr(plotter, "_save", lambda figure, paths, dpi: captured.update(figure=figure))
+    locus = {"comparison": "A__vs__B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
+             "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high"}
+    plotter.render_locus(
+        _synthetic_panels(), SETTINGS, locus, "A", "B", [], [], 0, 16000,
+        {"png": str(tmp_path / "x.png")}, point_bp=6000,
+    )
+    figure = captured["figure"]
+    assert "gained_in_B / summit / high" in figure._suptitle.get_text()
+    marked = [
+        axis for axis in figure.axes
+        if any(line.get_xdata()[0] == 6000 for line in axis.get_lines())
+    ]
+    # Six columns, two sample rows each, plus the delta column, which already
+    # carries the boundary spans and so carries the point too.
+    assert len(marked) == 13
+    plt.close(figure)

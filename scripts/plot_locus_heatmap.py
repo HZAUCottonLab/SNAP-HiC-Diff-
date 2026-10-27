@@ -30,6 +30,7 @@ SEQUENTIAL_CMAP = "YlOrRd"
 DIVERGING_CMAP = "RdBu_r"
 MASKED_COLOUR = "0.85"
 BOUNDARY_COLOUR = "white"
+POINT_COLOUR = "black"
 DIAGONAL_SKIP = 1
 HARD_GAP_BINS = 3
 
@@ -230,7 +231,7 @@ def shared_norm(values_a, values_b, percentiles, signed):
 
 # ── figure ────────────────────────────────────────────────────────────────────
 
-def _draw(axis, matrix, start, end, norm, cmap, boundaries):
+def _draw(axis, matrix, start, end, norm, cmap, boundaries, point_bp=None):
     cmap_object = plt.get_cmap(cmap).copy()
     cmap_object.set_bad(MASKED_COLOUR)
     image = axis.imshow(
@@ -247,11 +248,50 @@ def _draw(axis, matrix, start, end, norm, cmap, boundaries):
         axis.axvline(finish, color=BOUNDARY_COLOUR, lw=0.8)
         axis.axhline(begin, color=BOUNDARY_COLOUR, lw=0.8)
         axis.axhline(finish, color=BOUNDARY_COLOUR, lw=0.8)
+    if point_bp is not None:
+        # The locus is a point; mark it on both axes of the square panel the
+        # way the boundary spans are marked, in a colour the white spans keep
+        # distinguishable.
+        axis.axvline(point_bp, linestyle="--", linewidth=1.0, color=POINT_COLOUR)
+        axis.axhline(point_bp, linestyle="--", linewidth=1.0, color=POINT_COLOUR)
     axis.set_xlim(start, end)
     axis.set_ylim(end, start)
     axis.set_xticks([])
     axis.set_yticks([])
     return image
+
+
+def state_chip(locus):
+    """The suptitle chip: what the point was classified as, and where from.
+
+    Indexed, not `.get(..., "")`: a table that still lacks `point_state` must
+    fail visibly for that locus instead of rendering a blank chip that reads
+    like a cosmetic glitch.
+    """
+    return "{} / {} / {}".format(
+        locus["point_state"], locus["point_source"], locus["evidence_tier"],
+    )
+
+
+def point_bp_for(locus):
+    """The base pair the figure should mark.
+
+    The annotated table states the point outright; only a table written before
+    that column existed falls back to re-deriving it the way the classifier
+    did — the summit when the row says the summit was the source, else the
+    event start.
+    """
+    value = locus.get("point_bp")
+    if value is not None:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = float("nan")
+        if np.isfinite(number):
+            return int(number)
+    if locus.get("point_source") == "summit":
+        return int(locus["summit"])
+    return int(locus["event_start"])
 
 
 def _colourbar(figure, cax, image):
@@ -263,7 +303,7 @@ def _colourbar(figure, cax, image):
 
 
 def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
-                 start, end, output_paths):
+                 start, end, output_paths, point_bp=None):
     column_specs = [
         ("Raw", panels["raw_a"], panels["raw_b"], False, SEQUENTIAL_CMAP),
         ("Iced", panels["iced_a"], panels["iced_b"], False, SEQUENTIAL_CMAP),
@@ -280,8 +320,8 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
         top = figure.add_subplot(grid[1, column])
         bottom = figure.add_subplot(grid[2, column], sharex=top, sharey=top)
         if norm is not None:
-            image = _draw(top, values_a, start, end, norm, cmap, boundaries_a)
-            _draw(bottom, values_b, start, end, norm, cmap, boundaries_b)
+            image = _draw(top, values_a, start, end, norm, cmap, boundaries_a, point_bp)
+            _draw(bottom, values_b, start, end, norm, cmap, boundaries_b, point_bp)
             _colourbar(figure, figure.add_subplot(grid[0, column]), image)
         else:
             top.text(0.5, 0.5, "no data", ha="center", va="center", transform=top.transAxes)
@@ -295,20 +335,17 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
     axis = figure.add_subplot(grid[1:, len(column_specs)])
     norm = shared_norm(delta, delta, settings.delta_percentiles, True)
     if norm is not None:
-        image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a)
+        image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a, point_bp)
         _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
     else:
         axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
     axis.set_title("Δ (B−A)", fontsize=10, pad=14)
 
-    chip = "{} / {} / {}".format(
-        locus.get("position_state", ""), locus.get("strength_state", ""),
-        locus.get("evidence_tier", ""),
-    )
     figure.suptitle(
         "{}  {}:{}-{}  ·  {}".format(
             locus.get("comparison", ""), locus.get("chrom", ""),
-            int(locus.get("event_start", 0)), int(locus.get("event_end", 0)), chip,
+            int(locus.get("event_start", 0)), int(locus.get("event_end", 0)),
+            state_chip(locus),
         ),
         fontsize=9,
     )
@@ -540,6 +577,7 @@ def main(argv=None):
                     assembled["panels"], settings, locus, sample_a, sample_b,
                     boundaries_a, boundaries_b,
                     assembled["start"], assembled["end"], paths,
+                    point_bp=point_bp_for(locus),
                 )
                 row["plot_start"] = assembled["start"]
                 row["plot_end"] = assembled["end"]
