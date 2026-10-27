@@ -102,11 +102,21 @@ HIGHER_MEANS_CHANGED = {"MSE": True, "SSIM": False, "Spearman": False,
                         "NCC": False, "tw_statistic": True, "EC": True,
                         "IB": True, "SP": True}
 
-#: Effect-size bins for table 2, in ``row_effect_max`` units. The floor is the
-#: truth derivation's own absolute bar (``groundtruth.build(min_effect=0.02)``),
-#: so a bin never opens below the level at which a region would exist at all.
-#: Measured over bench20's 44 truth files, region effects run 0.05-0.46.
-EFFECT_BIN_EDGES = (0.05, 0.10, 0.15, 0.20, 0.30, float("inf"))
+#: Effect-size bins for table 2, in ``row_effect_max`` units.
+#:
+#: The floor is the truth derivation's own absolute bar, imported rather than
+#: restated: ``groundtruth.build`` cannot emit a region below ``min_effect``, so
+#: a bin that opened any higher would silently discard regions the truth
+#: module is willing to produce. It was 0.05, which dropped 33 of bench20's 980
+#: ``random_delete`` windows (truth effects 0.0409-0.0463) out of both the
+#: positive and the negative set without a word. Measured over the 44 bench20
+#: truth files, the 100 regions run 0.0400-0.4682.
+#:
+#: ``table2_effect_auroc`` reports ``n_unbinned`` for each class cell anyway:
+#: raising the floor again, or a future truth derivation that emits something
+#: outside the bins, must surface as a number rather than as a smaller n.
+EFFECT_BIN_FLOOR = 0.02          # == groundtruth.build(min_effect=0.02)
+EFFECT_BIN_EDGES = (EFFECT_BIN_FLOOR, 0.10, 0.15, 0.20, 0.30, float("inf"))
 
 DEFAULT_PAD_BP = 50000
 
@@ -336,20 +346,26 @@ def table1_class_scale(records, expected_loci=None):
     """
     if not records:
         return pd.DataFrame(columns=[
-            "perturbation", "scale", "detector", "n_loci", "n_loci_expected",
-            "status", "tp", "fp", "fn", "n_candidates", "n_truth_regions",
-            "n_regions_found", "precision", "recall", "f1"])
+            "perturbation", "scale", "detector", "detector_kind", "n_loci",
+            "n_loci_expected", "status", "n_candidates_hit",
+            "n_candidates_miss", "n_regions_missed", "n_candidates",
+            "n_truth_regions", "n_regions_found", "precision", "recall", "f1"])
     _check_scored(records, "table1")
     rows = []
     frame = pd.DataFrame(records)
     for (cls, scale, det), grp in frame.groupby(
             ["perturbation", "scale", "detector"], sort=True):
-        tp = int(grp["tp"].sum())
-        fp = int(grp["fp"].sum())
-        fn = int(grp["fn"].sum())
+        # ``score_detections`` returns these three as tp/fp/fn (the brief
+        # mandates the dict keys), but they are NOT a confusion matrix: tp and
+        # fp count CANDIDATES, fn counts REGIONS. On the CSV they are renamed,
+        # because a reader applying textbook tp/(tp+fn) got 0.5 where recall is
+        # 0.6 -- it looks like arithmetic, and it is not.
+        hit = int(grp["tp"].sum())
+        miss = int(grp["fp"].sum())
+        regions_missed = int(grp["fn"].sum())
         regions = int(grp["n_truth_regions"].sum())
         found = int(grp["n_regions_found"].sum())
-        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        precision = hit / (hit + miss) if (hit + miss) else 0.0
         recall = found / regions if regions else 0.0
         f1 = (2 * precision * recall / (precision + recall)
               if (precision + recall) else 0.0)
@@ -359,12 +375,18 @@ def table1_class_scale(records, expected_loci=None):
         status = "complete"
         if expected is not None and len(grp) < int(expected):
             status = "partial"
+        kinds = set(grp.get("detector_kind", pd.Series(dtype=str)).dropna())
+        if len(kinds) > 1:
+            raise AssertionError(f"detector {det!r} has mixed kinds: {kinds}")
+        kind = kinds.pop() if kinds else DETECTOR_KIND.get(det, "")
         rows.append({
             "perturbation": cls, "scale": scale, "detector": det,
+            "detector_kind": kind,
             "n_loci": int(len(grp)),
             "n_loci_expected": "" if expected is None else int(expected),
             "status": status,
-            "tp": tp, "fp": fp, "fn": fn,
+            "n_candidates_hit": hit, "n_candidates_miss": miss,
+            "n_regions_missed": regions_missed,
             "n_candidates": int(grp["n_candidates"].sum()),
             "n_truth_regions": regions, "n_regions_found": found,
             "precision": precision, "recall": recall, "f1": f1,
@@ -398,7 +420,7 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
     small one, and an AUROC averaged over both describes neither.
     """
     cols = ["scale", "perturbation", "effect_bin", "metric", "n_pos", "n_neg",
-            "auroc", "direction"]
+            "auroc", "direction", "n_unbinned"]
     frame = windows if isinstance(windows, pd.DataFrame) else pd.DataFrame(windows)
     if frame.empty:
         return pd.DataFrame(columns=cols)
@@ -413,7 +435,17 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
         n_neg = int(len(neg))
         if n_neg == 0:
             continue
-        for label, pos in grp[grp["truth_effect"].notna()].groupby(
+        pos_all = grp[grp["truth_effect"].notna()]
+        # A window inside a region whose effect falls outside every bin is
+        # neither a positive nor a negative. Counting it here means a floor
+        # that drops data can never do so quietly.
+        n_unbinned = int(pos_all["effect_bin"].isna().sum())
+        if n_unbinned:
+            rows.append({"scale": scale, "perturbation": cls,
+                         "effect_bin": "unbinned", "metric": "",
+                         "n_pos": 0, "n_neg": n_neg, "auroc": np.nan,
+                         "direction": "", "n_unbinned": n_unbinned})
+        for label, pos in pos_all.dropna(subset=["effect_bin"]).groupby(
                 "effect_bin", sort=True):
             mixed = pd.concat([pos, neg], ignore_index=True)
             labels = np.r_[np.ones(len(pos)), np.zeros(n_neg)]
@@ -436,7 +468,8 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
                              "n_pos": int(len(pos)), "n_neg": n_neg,
                              "auroc": value,
                              "direction": ("higher" if HIGHER_MEANS_CHANGED.get(
-                                 metric, True) else "lower")})
+                                 metric, True) else "lower"),
+                             "n_unbinned": n_unbinned})
     return pd.DataFrame(rows, columns=cols)
 
 
@@ -663,12 +696,31 @@ def _window_rows(metrics, truth, scale, cls, locus, pad_bp):
     """
     metrics = _as_intervals(metrics, "metrics")
     det = _clean_intervals(metrics, "metrics")
-    reg = _clean_intervals(truth, "truth")
-    effect = (pd.to_numeric(truth["row_effect_max"], errors="coerce")
-              if "row_effect_max" in truth.columns
-              else pd.Series(np.nan, index=truth.index))
-    reg = reg.reset_index(drop=True)
-    effect = effect.reset_index(drop=True)
+
+    # The effect is carried THROUGH the same cleaning step that drops rows, not
+    # looked up afterwards. Reading ``row_effect_max`` off the raw frame and
+    # reindexing the two independently was only safe because ``load_truth``
+    # happens to pre-clean: a degenerate truth row (``end <= start``) would
+    # vanish from the regions but not from the effect column, and every window
+    # after it would report the NEXT region's effect. Filtering one frame keeps
+    # the two attached by construction.
+    reg = _as_intervals(truth, "truth").copy()
+    need = {"chrom", "start", "end"}
+    missing = need.difference(reg.columns)
+    if missing:
+        raise ValueError(f"truth missing columns: {sorted(missing)}")
+    reg["start"] = pd.to_numeric(reg["start"], errors="coerce")
+    reg["end"] = pd.to_numeric(reg["end"], errors="coerce")
+    reg = reg.dropna(subset=["start", "end"])
+    reg = reg[reg["end"] > reg["start"]]
+    reg["start"] = reg["start"].astype(np.int64)
+    reg["end"] = reg["end"].astype(np.int64)
+    reg["chrom"] = reg["chrom"].astype(str)
+    reg["row_effect_max"] = (pd.to_numeric(reg["row_effect_max"],
+                                           errors="coerce")
+                             if "row_effect_max" in reg.columns else np.nan)
+    reg = reg[["chrom", "start", "end", "row_effect_max"]].reset_index(drop=True)
+    effect = reg["row_effect_max"]
     padded = pad_regions(reg, pad_bp)
 
     pairs = {}
@@ -730,16 +782,26 @@ DEFAULT_INDEX = os.path.join(AKITA, "results", "bench20", "index.tsv")
 #: support at this window count.
 DETECTORS = (
     {"label": "tw@0.05", "detector": "tw", "metric": "MSE", "k": 3,
-     "alpha": 0.05},
+     "alpha": 0.05, "kind": "operating_point"},
     {"label": "topk_MSE_k1", "detector": "topk", "metric": "MSE", "k": 1,
-     "alpha": 0.05},
+     "alpha": 0.05, "kind": "ranking"},
     {"label": "topk_MSE_k3", "detector": "topk", "metric": "MSE", "k": 3,
-     "alpha": 0.05},
+     "alpha": 0.05, "kind": "ranking"},
     {"label": "topk_MSE_k5", "detector": "topk", "metric": "MSE", "k": 5,
-     "alpha": 0.05},
+     "alpha": 0.05, "kind": "ranking"},
     {"label": "topk_MSE_k10", "detector": "topk", "metric": "MSE", "k": 10,
-     "alpha": 0.05},
+     "alpha": 0.05, "kind": "ranking"},
 )
+
+#: What each detector IS, written into table 1 so the CSV is readable alone.
+#:
+#: ``operating_point`` -- a fixed threshold on the pipeline's own statistic. On
+#: this data it fires on every window of every real comparison (49 of 49 at
+#: w25), so its recall is 1.0 by construction. Comparing it to a ``ranking``
+#: rule on f1 and concluding it wins is the mistake this column prevents.
+#: ``ranking`` -- a rule that ranks windows and takes the top k, so it pays a
+#: known false-positive floor (exactly k of 49 on the identity null).
+DETECTOR_KIND = {"tw": "operating_point", "topk": "ranking"}
 
 
 def collect(run_root, truth_dir, scales=None, detectors=DETECTORS,
@@ -785,6 +847,8 @@ def collect(run_root, truth_dir, scales=None, detectors=DETECTORS,
                                  spec["detector"], spec["metric"], spec["k"],
                                  spec["alpha"], pad_bp)
                 rec["detector"] = spec["label"]
+                rec["detector_kind"] = spec.get("kind",
+                                                DETECTOR_KIND.get(spec["detector"], ""))
                 records.append(rec)
             windows.append(_window_rows(metrics, reg, scale, cls, locus,
                                         pad_bp))

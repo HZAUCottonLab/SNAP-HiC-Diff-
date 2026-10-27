@@ -338,6 +338,86 @@ def test_table2_reports_every_metric_as_a_change_score():
     assert ssim["direction"] == "lower"
 
 
+def test_table2_counts_windows_it_cannot_bin():
+    """A positive below the bottom bin must be COUNTED, not dropped.
+
+    The floor is the truth module's own ``min_effect`` (0.02), and
+    ``groundtruth.build`` cannot emit a region below it -- so in principle
+    nothing is ever unbinned. In practice the floor was once 0.05 and 33 of
+    bench20's 980 random_delete windows (effects 0.0409-0.0463) silently left
+    both the positive and the negative set. The count makes that loud.
+    """
+    rows = [
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=0, window_end=1000, MSE=0.90, truth_effect=0.30),
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=500, window_end=1500, MSE=0.01, truth_effect=0.008),
+        dict(scale="w25", perturbation="ctcf_insert", locus="L1", chrom="chr1",
+             window_start=2000, window_end=3000, MSE=0.02,
+             truth_effect=float("nan")),
+    ]
+    t = ev.table2_effect_auroc(pd.DataFrame(rows), metrics=("MSE",))
+    assert (t["n_unbinned"] == 1).all()
+    marker = t[t["effect_bin"] == "unbinned"]
+    assert len(marker) == 1 and marker.iloc[0]["n_pos"] == 0
+    assert pd.isna(marker.iloc[0]["auroc"])
+    scored = t[t["effect_bin"] != "unbinned"]
+    assert len(scored) == 1 and scored.iloc[0]["auroc"] == pytest.approx(1.0)
+
+
+def test_effect_bin_floor_matches_the_truth_derivations_min_effect():
+    """Table 2 must not bin above what the truth derivation can produce.
+
+    ``groundtruth.build`` will emit a region with ``row_effect_max`` down to
+    its ``min_effect``. The bin floor was once 0.05, which silently dropped 33
+    real bench20 windows; the two floors must stay equal.
+    """
+    scripts = os.path.join(os.path.dirname(HERE), "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import groundtruth as gt
+
+    defaults = gt.build.__defaults__
+    assert defaults is not None, "groundtruth.build lost its keyword defaults"
+    min_effect = defaults[0] if defaults and isinstance(defaults[0], float) else 0.02
+    assert ev.EFFECT_BIN_FLOOR == min_effect
+    assert ev.EFFECT_BIN_EDGES[0] == ev.EFFECT_BIN_FLOOR
+
+
+def test_window_effect_is_read_through_the_same_filter_as_the_regions():
+    """A degenerate truth row must not shift every later region's effect.
+
+    ``_window_rows`` once read ``row_effect_max`` off the raw truth frame and
+    reindexed it independently of the cleaned regions, so one ``end <= start``
+    row would have handed every window the NEXT region's effect. It survived
+    only because ``load_truth`` happens to pre-clean; this pins the structural
+    version.
+    """
+    metrics = pd.DataFrame([
+        {"chrom": "chr1", "window_start": 0, "window_end": 1000, "MSE": 0.1},
+        {"chrom": "chr1", "window_start": 5000, "window_end": 6000, "MSE": 0.2},
+        {"chrom": "chr1", "window_start": 9000, "window_end": 10000, "MSE": 0.3},
+    ])
+    truth = pd.DataFrame([
+        {"chrom": "chr1", "start": 800, "end": 500, "row_effect_max": 9.9},
+        {"chrom": "chr1", "start": 100, "end": 900, "row_effect_max": 0.11},
+        {"chrom": "chr1", "start": 5100, "end": 5900, "row_effect_max": 0.22},
+        {"chrom": "chr1", "start": 9100, "end": 9900, "row_effect_max": 0.33},
+    ])
+    w = ev._window_rows(metrics, truth, "w25", "ctcf_insert", "L1", pad_bp=0)
+    assert np.allclose(w["truth_effect"].to_numpy(dtype=float),
+                       [0.11, 0.22, 0.33])
+
+
+def test_table1_never_emits_a_bare_tp_fp_fn_that_reads_as_a_confusion_matrix():
+    """The CSV must name the units; the dict keys are the only place tp/fp/fn live."""
+    t = ev.table1_class_scale([_record()])
+    assert not {"tp", "fp", "fn"}.intersection(t.columns)
+    assert {"n_candidates_hit", "n_candidates_miss",
+            "n_regions_missed"}.issubset(t.columns)
+    assert "detector_kind" in t.columns
+
+
 def test_table2_never_invents_a_bin_with_no_positives():
     rows = [dict(scale="w25", perturbation="ctcf_insert", locus="L1",
                  chrom="chr1", window_start=0, window_end=1000,
@@ -417,6 +497,7 @@ def test_table4_never_reads_a_scored_class():
 BENCH = os.path.join(os.path.dirname(HERE), "results", "bench20")
 RUNS = os.path.join(os.path.dirname(HERE), "runs")
 TRUTH = os.path.join(os.path.dirname(HERE), "results", "truth")
+INDEX = os.path.join(BENCH, "index.tsv")
 
 have_bench = pytest.mark.skipif(
     not (os.path.isfile(os.path.join(BENCH, "index.tsv"))
@@ -436,7 +517,7 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
 
     with tempfile.TemporaryDirectory() as tmp:
         out = ev.write_tables(run_root=RUNS, truth_dir=TRUTH, out_dir=tmp,
-                              scales=["w25"])
+                              scales=["w25"], index=INDEX)
         names = {os.path.basename(p) for p in out}
         assert names == {"table1_class_scale.csv", "table2_effect_auroc.csv",
                          "table3_calibration.csv", "table4_null_fpr.csv"}
@@ -445,16 +526,35 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
         assert set(t1["perturbation"]) == set(ev.SCORED_CLASSES)
         assert "random_insert" not in set(t1["perturbation"])
         assert "identity" not in set(t1["perturbation"])
-        # Each class carries the count it was actually scored over: 4 loci for
-        # ctcf_delete on bench20, 20 for the others -- never a shared 20.
+        # Each class carries the count it was actually scored over, checked
+        # against the INDEX's own count rather than a number written here: at
+        # 300 loci ctcf_delete is ~26 and a hardcoded 4 would fail for the
+        # wrong reason, or worse, pass while the denominator drifted.
+        index_counts = ev.expected_loci(INDEX)["*"]
         by_class = t1.groupby("perturbation")["n_loci"].max().to_dict()
-        assert by_class["ctcf_delete"] == 4
-        assert by_class["ctcf_insert"] == 20
-        # Every detector gets its own row per class cell.
+        assert by_class == {k: int(v) for k, v in index_counts.items()}
+        assert (t1["n_loci_expected"] == t1["n_loci"]).all()
+        assert set(t1["status"]) == {"complete"}
+        # Every detector gets its own row per class cell, and the CSV says
+        # which kind it is: an operating point's recall is 1.0 by construction
+        # and must not be read as if it were a ranking rule's.
         assert set(t1["detector"]) == {d["label"] for d in ev.DETECTORS}
+        kinds = dict(zip(t1["detector"], t1["detector_kind"]))
+        assert kinds["tw@0.05"] == "operating_point"
+        assert {kinds[f"topk_MSE_k{k}"] for k in (1, 3, 5, 10)} == {"ranking"}
+        # The renamed counts are what keeps the CSV self-consistent: candidates
+        # hit + missed is the candidate total, regions found + missed the
+        # region total. The old tp/fp/fn names invited tp/(tp+fn) for recall.
+        assert (t1["n_candidates_hit"] + t1["n_candidates_miss"]
+                == t1["n_candidates"]).all()
+        assert (t1["n_regions_found"] + t1["n_regions_missed"]
+                == t1["n_truth_regions"]).all()
 
         t2 = pd.read_csv(os.path.join(tmp, "table2_effect_auroc.csv"))
         assert not t2.empty and set(t2["direction"]) == {"higher", "lower"}
+        # Nothing may be dropped off the bottom of the bins without a count.
+        assert "n_unbinned" in t2.columns
+        assert (t2["n_unbinned"] == 0).all()
 
         t3 = pd.read_csv(os.path.join(tmp, "table3_calibration.csv"))
         assert set(t3["status"]) == {"awaiting_knn_stage"}
