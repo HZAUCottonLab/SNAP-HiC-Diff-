@@ -10,11 +10,13 @@ correct detections 200 kb away) and too lenient (any candidate near the edit
 counts).
 
 Measured over the 20 CTCF-insertion loci of bench20: the effect falling within
-+/-20 kb of the edit is 5.7-12.9% of the total (median 9.7%), the row effect's
-peak sits between -389 kb and +213 kb from the edit (median -4 kb), and only
-5 of 20 loci peak on the edit's own bin. A distance window therefore has to be
-very wide to contain the peak and, being wide, admits almost everything --
-which is why the truth is thresholded rather than stated as a radius.
++/-20 kb of the edit (5 bins of 4096 bp = 20.5 kb) is 5.7-12.9% of the total
+(median 9.7%), the row effect's peak sits between -389 kb and +213 kb from the
+edit (median -4 kb), and only 5 of 20 loci peak on the edit's own bin. A
+distance window therefore has to be very wide to contain the peak: the extreme
+case needs 95 bins, which covers 74% of the 1 Mb map and carries 71-89% of the
+effect mass. Being that wide, it admits almost everything -- which is why the
+truth is thresholded rather than stated as a radius.
 
 The ground truth therefore comes from the data: the difference between the two
 predicted maps. A bin belongs to the affected set when its ROW-MEAN absolute
@@ -58,11 +60,14 @@ log2 (a constant factor; it matters only when the absolute ``min_effect`` binds,
 and on this pair it does not -- the q90 relative bar of 0.080 dominates the
 0.02 floor either way), and the pipeline's expectation comes from cooltools'
 ``expected-cis`` on the ICE-balanced matrix rather than an arithmetic diagonal
-mean. ICE is a near-no-op here: the counts are Sinkhorn pre-balanced before
-they are written (R4), so a fresh ICE run returns weights that are constant
-across bins to better than 1% (the control arm's are exactly constant; the
-perturbed arm varies by CV 7.5e-3 and can leave a single bin unweighted).
-A near-global rescale of that size cancels in O/E rather than reweighting it.
+mean. ICE is close to a no-op here: the counts are Sinkhorn pre-balanced before
+they are written (R4), so a fresh ICE run returns weights with a coefficient of
+variation of 6.6e-7 on the control arm and 7.5e-3 on the perturbed arm. On the
+perturbed arm 11 of its 255 weighted bins deviate from the mean by more than
+1% -- the worst by 6.5%, in a contiguous block around bin 58 -- and one bin is
+left unweighted. So the arm-to-arm difference is common-mode and drops out of a
+per-diagonal O/E, while the residual per-bin variation is sub-percent for most
+bins and reaches a few percent in that one block.
 """
 import argparse
 import os
