@@ -1,7 +1,85 @@
+import os
+import subprocess
 from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[2]
+
+COMPARISON = "TESTA_vs_TESTB"
+
+
+def _isolated_workdir(path):
+    """A scratch tree of symlinks to the repository's own entries.
+
+    ``.snakemake``, ``results`` and ``tmp`` are deliberately left out: the dry
+    run needs somewhere disposable for its metadata store and a results tree
+    that holds only the checkpoint table this test seeds.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    skip = {".snakemake", ".git", "tmp", ".worktrees", "results", "__pycache__"}
+    for entry in REPO.iterdir():
+        if entry.name in skip:
+            continue
+        link = path / entry.name
+        if not link.exists():
+            link.symlink_to(entry, target_is_directory=entry.is_dir())
+    return path
+
+
+def _seed_scan_checkpoint(workdir, batch_ids):
+    """Write the batches table the scan checkpoint would have produced."""
+    locus_root = (
+        workdir
+        / "results"
+        / "multiscale"
+        / "r4000"
+        / COMPARISON
+        / "is_change"
+        / "locus_heatmaps"
+    )
+    locus_root.mkdir(parents=True, exist_ok=True)
+    rows = ["batch_id\tlocus_id"]
+    rows += ["{}\t{}:1".format(batch_id, COMPARISON) for batch_id in batch_ids]
+    (locus_root / "batches.tsv").write_text("\n".join(rows) + "\n")
+    for batch_id in batch_ids:
+        (locus_root / "batch_{}.manifest.tsv".format(batch_id)).write_text("locus_id\n")
+        (locus_root / "batch_{}.done".format(batch_id)).write_text("")
+    return locus_root
+
+
+def _prune_dry_run(tmp_path, batch_ids):
+    """Build the DAG for prune_report.tsv without touching real data."""
+    workdir = _isolated_workdir(tmp_path / "workdir")
+    _seed_scan_checkpoint(workdir, batch_ids)
+    target = (
+        "results/multiscale/r4000/{}/is_change/locus_heatmaps/prune_report.tsv".format(
+            COMPARISON
+        )
+    )
+    completed = subprocess.run(
+        [
+            "snakemake",
+            "-n",
+            "-s",
+            str(REPO / "Snakefile"),
+            "--rerun-triggers",
+            "mtime",
+            "--allowed-rules",
+            "prune_locus_heatmaps",
+            "--",
+            target,
+        ],
+        cwd=workdir,
+        text=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        },
+        timeout=300,
+    )
+    return completed, completed.stdout + completed.stderr
 
 
 def test_rules_file_declares_the_three_stages():
@@ -80,3 +158,26 @@ def test_config_requires_point_state_panels_only():
     cfg = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
     assert "point_state" not in cfg["locus_heatmap"]  # derived, not configured
     assert cfg["locus_heatmap"]["enabled"] is True
+
+
+def test_prune_dag_builds_with_one_manifest_per_batch(tmp_path):
+    """The prune input function must substitute the comparison before expanding.
+
+    ``locus_batch_manifests`` used to expand ``LOCUS_HEATMAP_ROOT`` while it
+    still carried a literal ``{comparison}`` placeholder, so snakemake raised
+    ``WildcardError: No values given for wildcard 'comparison'`` at DAG build.
+    """
+    completed, plan = _prune_dry_run(tmp_path, ["b0000", "b0001"])
+
+    assert completed.returncode == 0, plan
+    assert "WildcardError" not in plan
+    assert "prune_locus_heatmaps" in plan
+    assert COMPARISON in plan
+
+
+def test_prune_dag_still_builds_when_the_scan_declares_no_batches(tmp_path):
+    completed, plan = _prune_dry_run(tmp_path, [])
+
+    assert completed.returncode == 0, plan
+    assert "WildcardError" not in plan
+    assert "prune_locus_heatmaps" in plan

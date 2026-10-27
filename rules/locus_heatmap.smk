@@ -25,7 +25,11 @@ def locus_batch_manifests(wildcards):
     if table.empty:
         return []
     batch_ids = sorted(set(table["batch_id"].astype(str)))
-    return expand(LOCUS_HEATMAP_ROOT + "/batch_{batch_id}.manifest.tsv", batch_id=batch_ids)
+    # LOCUS_HEATMAP_ROOT still carries the {comparison} placeholder; expand()
+    # would treat it as an unresolved wildcard. Substitute it first so the
+    # paths match what plot_locus_heatmap_batch writes.
+    root = LOCUS_HEATMAP_ROOT.format(comparison=wildcards.comparison)
+    return expand(root + "/batch_{batch_id}.manifest.tsv", batch_id=batch_ids)
 
 
 checkpoint scan_locus_heatmap:
