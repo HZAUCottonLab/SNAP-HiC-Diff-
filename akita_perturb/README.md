@@ -31,10 +31,16 @@ akita_perturb/.venv/bin/python akita_perturb/scripts/simulate.py \
   --perturb ctcf_insert --out results/sim1
 ```
 
-Produces `sim1.ctrl.cool`, `sim1.pert.cool` and `sim1.json`. Both arms carry
-`value_type=log2_oe`, which makes the pipeline skip ICE balancing and O/E
-re-derivation and substitute a unit weight column, so `matrix(balance=True)`
-becomes the identity.
+Produces `sim1.ctrl.cool`, `sim1.pert.cool` and `sim1.json`. These are the raw
+model output and carry `value_type=log2_oe`.
+
+**The benchmark does not feed those to the pipeline.** `batch_simulate.py`
+reconstructs integer counts from each log2 map (`reconstruct_counts`, Sinkhorn
+pre-balanced so ICE is a near-no-op) and writes `.cool` files whose
+`value_type` is `counts`, which is what a real Hi-C matrix is. That is why the
+pipeline needs no Akita branch at all: it sees ordinary counts and does its own
+ICE and O/E. The `log2_oe` code path still exists for `simulate.py`'s direct
+output but is unreachable for any benchmark sample.
 
 ## Model facts established on this machine
 
@@ -146,11 +152,18 @@ akita_perturb/.venv/bin/python akita_perturb/scripts/build_bench_background.py \
   --index akita_perturb/results/bench20/index.tsv --scales w25
 ```
 
-Step 5 asserts `rows >= knn_k` (read from `config/bench.yaml`, 10000) and prints
-both. A 20-locus pilot yields 980 rows -- one window set per null comparison at
-49 windows -- which is BELOW that floor, so the pilot needs `--allow-short`,
+Step 5 asserts `rows >= knn_k` (read from `config/bench.yaml`, 2000) and prints
+both. The floor is 2000, not the base config's 10000, because this benchmark's
+pool is ONE null class over 300 loci, so the rows available per scale are
+300 x (windows inside a 1 Mb locus): w25 15600, w50 7800, w75 5400, w100 3900,
+w125 3300. At 10000 four of the five scales could never validate, and
+`build_is_change_candidates` needs `knn_enriched` at every scale, so
+`candidate_union.bed` would have been unreachable. The cost of 2000 is the
+empirical p-value floor, `1/(k+1)` ~ 5e-4 instead of ~1e-4.
+A 20-locus pilot yields 980 rows at w25 -- one window set per null comparison at
+49 windows -- which is BELOW even that floor, so the pilot needs `--allow-short`,
 which turns the assertion into a loud warning and must never be used for a
-scoring run. The 300-locus run yields 300 x 49 = 14,700 and passes unaided.
+scoring run.
 
 `run_bench(config, targets, jobs=2) -> int` is the whole interface. It clears
 `.snakemake/locks`, always passes `--config chroms="['chr1']"`, dry-runs first
@@ -188,3 +201,66 @@ s_per_job`), harvested from the `benchmark/` files every rule already writes.
   rules run under the ambient `python` on `PATH`, which must be the `snaphic`
   environment (cooler + cooltools + hictk). The base miniconda env cannot
   import cooltools (built against numpy 1.x; base is numpy 2.x).
+
+## The four tables
+
+`evaluate.py --run akita_perturb/runs --truth akita_perturb/results/truth \
+--out akita_perturb/results/scores` writes four CSVs. They answer four different
+questions and are not interchangeable.
+
+**`table1_class_scale.csv` -- can the pipeline find the rearrangement?**
+One row per (perturbation, scale, detector). `recall` is over TRUTH REGIONS and
+`precision` over CANDIDATES; the column names say so (`n_regions_found`,
+`n_candidates_hit`) because the two have different denominators: a region
+covered by six windows is found once, while six windows that land on it are six
+candidates. Summing `n_candidates_hit + n_regions_missed` is meaningless, and
+the old `tp`/`fn` names invited exactly that.
+Each cell reports its OWN `n_loci` next to `n_loci_expected`, because the
+classes do not have equal denominators: at 300 loci `ctcf_delete` has 26 while
+the others have 300. `status` is `complete` or `partial`, and a `partial` cell's
+recall is over the loci that ran, not over the intended number.
+`detector_kind` separates a **ranking** rule (`topk_MSE_k*`, which orders
+windows by a metric and takes the top k) from an **operating point**
+(`tw@0.05`, a fixed significance threshold). A `tw@0.05` recall of 1.0 is not
+skill: the rule fires on every window, so it cannot miss. Read the top-k rows
+for discrimination and the `tw` row for what a fixed p-value cut would flag.
+
+**`table2_effect_auroc.csv` -- does the metric rank effect size correctly?**
+AUROC of each metric against `row_effect_max`, binned by effect magnitude, with
+`direction` saying whether higher or lower is better. `n_unbinned` counts any
+window that fell outside every bin; it is 0 on the current data and exists so a
+future change cannot silently drop positives.
+
+**`table3_calibration.csv` -- are the empirical p-values honest?**
+Observed hit rate against the KNN empirical p-value. Currently one row marked
+`status=awaiting_knn_stage`: the KNN stage has to run before this table can say
+anything, and it is left empty rather than filled with a placeholder.
+
+**`table4_null_fpr.csv` -- how often does it fire when nothing changed?**
+The `identity` class, whose two arms are the same sequence (Akita is
+deterministic, so the matrices are bit-identical). FPR must be 0 for a
+significance rule and this is what checks it; for a top-k rule the floor is
+`k/n_windows` by construction, which is the informative part of that row.
+
+## Known limits
+
+* **One cell line.** Akita has five output tracks; the benchmark runs the
+  `HFF` track only. Nothing here says how another cell type would behave.
+* **One chromosome.** All 300 loci are on chr1, spaced 822,434 bp apart so the
+  1 Mb windows overlap by 226,142 bp and leave no gap. Other chromosomes are
+  untested, and overlapping windows mean neighbouring loci are not independent.
+* **`E(d) = 1/d` is an approximation.** The count bridge reconstructs
+  `count = C * (1/d) * 2^log2(O/E)` with `C = 1e6`. Measured fidelity of the
+  reconstructed O/E against the model's own is ~0.91 absolute and ~0.96 on the
+  control-vs-perturbed DELTA that the benchmark actually scores, so the
+  approximation is not what limits sensitivity -- but it is an approximation.
+* **`ctcf_delete` has 26 loci, not 300.** Only 26 of the 300 windows contain a
+  CTCF site that clears the PWM threshold within the +/-100 kb search radius.
+  Its confidence intervals are correspondingly wider and its cell must never be
+  pooled with the classes that have 300.
+* **`random_insert` is not a scored class.** It exists only to build the
+  same-locus null background. It must not appear in tables 1-3, and the code
+  asserts that rather than trusting the convention.
+* **The p-value floor is ~5e-4.** With `knn_k = 2000`, the smallest resolvable
+  empirical p-value is `1/(k+1)`. A calibrated p-value below that cannot be
+  reported from this design.
