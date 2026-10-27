@@ -12,9 +12,9 @@ counts).
 Measured over the 20 CTCF-insertion loci of bench20: the effect falling within
 +/-20 kb of the edit is 5.7-12.9% of the total (median 9.7%), the row effect's
 peak sits between -389 kb and +213 kb from the edit (median -4 kb), and only
-5 of 20 loci peak on the edit's own bin. Which side the peak falls on is not
-fixed either, so no distance window is defensible -- hence the threshold, and
-not a radius.
+5 of 20 loci peak on the edit's own bin. A distance window therefore has to be
+very wide to contain the peak and, being wide, admits almost everything --
+which is why the truth is thresholded rather than stated as a radius.
 
 The ground truth therefore comes from the data: the difference between the two
 predicted maps. A bin belongs to the affected set when its ROW-MEAN absolute
@@ -59,8 +59,10 @@ and on this pair it does not -- the q90 relative bar of 0.080 dominates the
 0.02 floor either way), and the pipeline's expectation comes from cooltools'
 ``expected-cis`` on the ICE-balanced matrix rather than an arithmetic diagonal
 mean. ICE is a near-no-op here: the counts are Sinkhorn pre-balanced before
-they are written (R4), so a fresh ICE run returns a single constant weight
-across all 256 bins -- a global rescale, which cancels in O/E.
+they are written (R4), so a fresh ICE run returns weights that are constant
+across bins to better than 1% (the control arm's are exactly constant; the
+perturbed arm varies by CV 7.5e-3 and can leave a single bin unweighted).
+A near-global rescale of that size cancels in O/E rather than reweighting it.
 """
 import argparse
 import os
