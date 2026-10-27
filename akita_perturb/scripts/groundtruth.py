@@ -7,8 +7,14 @@ An Akita edit is a single genomic coordinate, but its consequence is not local.
 A CTCF-motif insertion can restructure an entire TAD and its neighbourhood, so
 scoring a detector by distance-to-edit is simultaneously too strict (it misses
 correct detections 200 kb away) and too lenient (any candidate near the edit
-counts). Measured on chr1:100,000,000, only 4.9% of the perturbation's effect
-falls within +/-20 kb of the edit, and the peak is ~45 kb upstream.
+counts).
+
+Measured over the 20 CTCF-insertion loci of bench20: the effect falling within
++/-20 kb of the edit is 5.7-12.9% of the total (median 9.7%), the row effect's
+peak sits between -389 kb and +213 kb from the edit (median -4 kb), and only
+5 of 20 loci peak on the edit's own bin. Which side the peak falls on is not
+fixed either, so no distance window is defensible -- hence the threshold, and
+not a radius.
 
 The ground truth therefore comes from the data: the difference between the two
 predicted maps. A bin belongs to the affected set when its ROW-MEAN absolute
