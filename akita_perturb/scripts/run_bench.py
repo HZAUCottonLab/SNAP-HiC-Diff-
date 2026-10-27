@@ -60,11 +60,10 @@ REPO = os.path.dirname(AKITA)                     # repo root
 
 DEFAULT_CONFIG = os.path.join(AKITA, "config", "bench.yaml")
 DEFAULT_PAIRS = os.path.join(AKITA, "config", "bench_pairs.yaml")
-DEFAULT_OUTDIR = os.path.join(AKITA, "runs")
 DEFAULT_RESULTS = os.path.join(AKITA, "results")
-#: No ``DEFAULT_OUTDIR``: every path that depends on the run tree is read from
-#: the config's own ``outdir``, so a second copy of that constant could only
-#: drift from it.
+#: There is deliberately no DEFAULT_OUTDIR: every path inside the run tree is
+#: read from the config's own ``outdir``, so a second copy of that constant
+#: could only drift from it.
 THROUGHPUT_NAME = "bench_throughput.tsv"
 
 #: The only chromosome this benchmark is defined on. Passed on every call and
@@ -90,6 +89,21 @@ SNAKEFILE = "Snakefile"
 #: ``snaphic`` env has a consistent set, so it is put FIRST on PATH for the
 #: child unless the caller overrides it.
 DEFAULT_PATH_PREFIX = ("/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin",)
+
+
+def path_prefix():
+    """``DEFAULT_PATH_PREFIX``, overridable by ``AKITA_BENCH_PATH_PREFIX``.
+
+    The default is a path on ONE machine -- this login node -- because that is
+    where the combination was measured to work. It is read at call time so a
+    different host can point the children at its own env without editing the
+    script, and an empty value disables the prefix entirely (the caller then
+    inherits its own PATH untouched).
+    """
+    override = os.environ.get("AKITA_BENCH_PATH_PREFIX")
+    if override is None:
+        return DEFAULT_PATH_PREFIX
+    return tuple(p for p in override.split(os.pathsep) if p)
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +195,7 @@ def _run_snakemake(targets, config, jobs, extra=()):
     env.setdefault("OMP_NUM_THREADS", "1")
     env.setdefault("OPENBLAS_NUM_THREADS", "1")
     env.setdefault("NUMBA_NUM_THREADS", "1")
-    prefix = list(DEFAULT_PATH_PREFIX)
+    prefix = list(path_prefix())
     env["PATH"] = os.pathsep.join(prefix + [env.get("PATH", "")])
 
     proc = subprocess.run(argv, cwd=REPO, env=env, text=True,

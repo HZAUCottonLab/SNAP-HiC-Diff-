@@ -260,3 +260,15 @@ def test_scale_parsing_rejects_an_unknown_scale():
     with pytest.raises(SystemExit):
         run_bench._parse_scales("w25,w30")
     assert run_bench._parse_scales("w25,w125") == ["w25", "w125"]
+
+
+def test_path_prefix_can_be_overridden(monkeypatch):
+    """The default is one machine's env; a host without it must be able to opt out."""
+    monkeypatch.delenv("AKITA_BENCH_PATH_PREFIX", raising=False)
+    assert run_bench.path_prefix() == run_bench.DEFAULT_PATH_PREFIX
+
+    monkeypatch.setenv("AKITA_BENCH_PATH_PREFIX", "/opt/envs/a/bin:/opt/envs/b/bin")
+    assert run_bench.path_prefix() == ("/opt/envs/a/bin", "/opt/envs/b/bin")
+
+    monkeypatch.setenv("AKITA_BENCH_PATH_PREFIX", "")
+    assert run_bench.path_prefix() == (), "empty must disable the prefix"
