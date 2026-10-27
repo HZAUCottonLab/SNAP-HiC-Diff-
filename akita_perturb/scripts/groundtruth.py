@@ -25,10 +25,10 @@ computed here from the count matrices after the same O/E re-derivation -- never
 straight from the predicted log2 map.
 
 Taking the delta on RAW counts is wrong for a second, measured reason. Contact
-counts scale as 1/d, so a near-diagonal pixel carries orders of magnitude more
-counts than a far one (bench20, L00000: the diagonal-region samples here are
-~298,000 against a row median in the low thousands). A row-mean |delta| over
-raw counts is therefore dominated by whatever happened on the diagonal.
+counts fall with distance: on this pair (bench20, L00000) the d = 3 diagonal
+averages ~297,000 counts against ~7,700 at d = 255, a 38x span, and the row
+median over off-diagonal pixels is ~8,984. A row-mean |delta| over raw counts
+is therefore dominated by whatever happened on the diagonal.
 
 Measured on the CTCF-insertion pair of L00000 (edit at region_bp 524288,
 bin 128), the two domains select DIFFERENT bins:
@@ -38,9 +38,10 @@ bin 128), the two domains select DIFFERENT bins:
 
 The 120-126 run is present only in the second: it is the region of the map that
 actually responds to the insertion, and raw counts never surface it. Neither
-domain's unpadded mask contains bin 128 itself -- the edit's own bin moves far
-less than its neighbourhood, which is the premise of this whole benchmark -- so
-``build`` pads by ``pad_bins`` (2 by default) and it is that padding which
+domain's unpadded mask contains bin 128 itself -- the edit's own bin reaches
+0.0652 against a neighbourhood (118-127) mean of 0.0851, and so falls below the
+0.0801 q90 bar -- which is the premise of this whole benchmark. ``build``
+therefore pads by ``pad_bins`` (2 by default), and it is that padding which
 brings 118-128 over the edit. Padding is part of the definition, not a
 convenience: without it no domain would report a region containing the edit.
 
@@ -258,9 +259,11 @@ def build(ctrl_path, pert_path, meta_path=None, min_effect=0.02, pad_bins=2,
         omitted -- the normal case now that the count matrices carry no
         sidecar -- those values are read from the .cool pair itself.
     min_effect : float
-        Absolute floor on the row effect. The count-derived log2(O/E) effect is
-        order 0.05-0.25, so 0.02 is a floor that only binds on a pair with no
-        real change.
+        Absolute floor on the row effect. Measured over the 20 CTCF-insertion
+        loci of bench20, each locus's max row effect runs 0.089-0.455, so 0.02
+        is a floor that only binds on a pair with no real change -- and on
+        every pair measured the relative q90 bar (0.08 here) sits above it, so
+        the floor is not what decides the mask.
     pad_bins : int
         Bins added on each side of every region, so a detector that lands one
         bin outside the peak still counts as a hit.

@@ -310,7 +310,8 @@ def test_truth_on_a_real_pair_lands_on_the_edit():
     """The measured acceptance property: an insertion's truth covers its edit.
 
     L00000's CTCF insertion sits at region_bp 524288 = bin 128 (read from
-    ``log2/L00000__ctcf_insert.index.json``, whose ``region_bp`` is the
+    ``results/bench20/log2/L00000__ctcf_insert.index.json``, whose ``region_bp``
+    is the
     region-relative coordinate -- the sidecar's ``pos`` field is in the EDIT
     WINDOW's coordinates, 589824, and using it directly would test a bin the
     edit is not in).
