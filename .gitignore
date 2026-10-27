@@ -31,3 +31,9 @@ tmp/*.chrom.sizes
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Scheduler job logs (dsub -o/-e), regenerated on every submission
+*.sim300.out
+*.sim300.err
+*.pipe300.out
+*.pipe300.err
