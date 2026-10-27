@@ -53,8 +53,15 @@ ASSEMBLY = "hg38"
 #: Must match the bin size Task 2 writes. ``tad.resolutions`` is a subset of
 #: ``convert.resolutions`` by validator contract, so all three are listed there.
 RESOLUTION = 4096
-CONVERT_RESOLUTIONS = [4096, 8192, 20000, 100000]
-TAD_RESOLUTIONS = [4096, 8192, 20000]
+#: Every entry must be an INTEGER MULTIPLE of ``RESOLUTION``. ``cooler zoomify``
+#: derives each coarse level from the base by coarsening, and refuses a level it
+#: cannot reach: ``Resolution 20000 cannot be derived from the base
+#: resolutions: {4096}``. The 4000-based defaults carried 20000 and 100000,
+#: which are 5x and 25x of 4000 but not divisible by 4096 at all. The values
+#: below keep the same coarse-level RELATION to the finest bin (5x/25x) as the
+#: 20000/100000 pair they replace: 20480 = 5 x 4096, 102400 = 25 x 4096.
+CONVERT_RESOLUTIONS = [4096, 8192, 20480, 102400]
+TAD_RESOLUTIONS = [4096, 8192, 20480]
 #: ``step_bins = ceil(window_bins * 0.2)`` -- build_window_scales recomputes it
 #: from ``window_analysis.step_fraction`` and rejects any mismatch.
 WINDOW_BINS = [25, 50, 75, 100, 125]
@@ -351,8 +358,12 @@ CONFIG_HEADER = """\
 #     102.4 / 204.8 / 307.2 / 409.6 / 512 kb rather than the round 100..500 kb
 #     of the 4000 bp default. The bin contract is the one the analysis depends
 #     on; the kb labels are only a mental aid.
-#   * convert.resolutions carries 4096/8192/20000 (the TAD trio) plus 100000;
+#   * convert.resolutions carries 4096/8192/20480 (the TAD trio) plus 102400;
 #     tad.resolutions must be a subset of it or parse_tad_settings raises.
+#     Every entry is an integer multiple of 4096: cooler zoomify coarsens the
+#     base map and refuses a level it cannot reach, so the 4000-era
+#     20000/100000 pair (5x/25x of 4000, not divisible by 4096) becomes
+#     20480/102400 (5x/25x of 4096).
 #   * knn_empirical_pvalue.background_presets holds EXACTLY the five 4096 bp
 #     presets -- build_window_scales rejects both a missing and an unused one.
 #   * qc.dynamic_raw_sum_cpm_pct 0 -- percentile QC is meaningless on a dense

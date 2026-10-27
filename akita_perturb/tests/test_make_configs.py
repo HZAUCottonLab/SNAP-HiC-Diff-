@@ -262,10 +262,10 @@ def test_tad_resolutions_is_a_subset_of_convert_resolutions(tmp_path):
     idx = _index(_row("L00000", "ctcf_insert", "ctrl"),
                  _row("L00000", "ctcf_insert", "pert"))
     config = _config(write_bench_artifacts(idx, str(tmp_path)))
-    assert config["tad"]["resolutions"] == [4096, 8192, 20000]
+    assert config["tad"]["resolutions"] == [4096, 8192, 20480]
     assert set(config["tad"]["resolutions"]).issubset(config["convert"]["resolutions"])
     tad = parse_tad_settings(config)  # raises if the contract is broken
-    assert tad.resolutions == (4096, 8192, 20000)
+    assert tad.resolutions == (4096, 8192, 20480)
     assert 4096 in {int(k) for k in tad.d["resolution_overrides"]}
 
 
@@ -321,7 +321,24 @@ def test_config_pilot_settings(tmp_path):
     assert config["resolution"] == 4096
     assert config["parallel"]["threads_per_job"] == 4
     assert config["knn_empirical_pvalue"]["n_jobs"] == 1
-    assert config["convert"]["resolutions"] == [4096, 8192, 20000, 100000]
+    assert config["convert"]["resolutions"] == [4096, 8192, 20480, 102400]
+
+
+def test_convert_resolutions_are_integer_multiples_of_the_base(tmp_path):
+    """cooler zoomify coarsens the 4096 base and refuses an unreachable level.
+
+    Measured failure at the 4000-era values:
+    ``ValueError: Resolution 20000 cannot be derived from the base
+    resolutions: {np.int64(4096)}`` -- the whole run died in its first job
+    (convert_single_cool) before a single window was compared.
+    """
+    idx = _index(_row("L00000", "ctcf_insert", "ctrl"),
+                 _row("L00000", "ctcf_insert", "pert"))
+    config = _config(write_bench_artifacts(idx, str(tmp_path)))
+
+    base = config["resolution"]
+    for resolution in config["convert"]["resolutions"]:
+        assert resolution % base == 0, (resolution, base)
 
 
 def test_config_manifest_and_pairs_are_what_was_written(tmp_path):

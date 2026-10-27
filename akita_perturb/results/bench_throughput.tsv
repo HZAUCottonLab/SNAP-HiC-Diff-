@@ -1,0 +1,7 @@
+rule	n_jobs	wall_s	s_per_job
+expected	336	1738.750	5.175
+extract_balance	168	1456.695	8.671
+gap_qc	168	726.514	4.324
+oe	168	358.410	2.133
+window_compare	336	813.060	2.420
+windows	168	475.690	2.831

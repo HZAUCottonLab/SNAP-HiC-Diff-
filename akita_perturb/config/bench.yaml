@@ -33,8 +33,12 @@
 #     102.4 / 204.8 / 307.2 / 409.6 / 512 kb rather than the round 100..500 kb
 #     of the 4000 bp default. The bin contract is the one the analysis depends
 #     on; the kb labels are only a mental aid.
-#   * convert.resolutions carries 4096/8192/20000 (the TAD trio) plus 100000;
+#   * convert.resolutions carries 4096/8192/20480 (the TAD trio) plus 102400;
 #     tad.resolutions must be a subset of it or parse_tad_settings raises.
+#     Every entry is an integer multiple of 4096: cooler zoomify coarsens the
+#     base map and refuses a level it cannot reach, so the 4000-era
+#     20000/100000 pair (5x/25x of 4000, not divisible by 4096) becomes
+#     20480/102400 (5x/25x of 4096).
 #   * knn_empirical_pvalue.background_presets holds EXACTLY the five 4096 bp
 #     presets -- build_window_scales rejects both a missing and an unused one.
 #   * qc.dynamic_raw_sum_cpm_pct 0 -- percentile QC is meaningless on a dense
@@ -52,8 +56,8 @@ convert:
   resolutions:
   - 4096
   - 8192
-  - 20000
-  - 100000
+  - 20480
+  - 102400
   threads: 4
 resolution: 4096
 window_analysis:
@@ -207,7 +211,7 @@ tad:
   resolutions:
   - 4096
   - 8192
-  - 20000
+  - 20480
   signals:
   - raw
   - balanced

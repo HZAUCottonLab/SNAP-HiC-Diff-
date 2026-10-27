@@ -19,6 +19,8 @@ akita_perturb/weights/
 akita_perturb/ref/
 akita_perturb/vendor/
 akita_perturb/results/
+# Pipeline work tree: 6000+ intermediate .cool/bed/benchmark files per run.
+akita_perturb/runs/
 
 # Akita benchmark run outputs
 results_background/

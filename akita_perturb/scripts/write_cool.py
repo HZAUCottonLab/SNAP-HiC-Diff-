@@ -68,6 +68,15 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
         "count": vals[keep],
     })
     pixels = pixels[pixels["bin1_id"] != pixels["bin2_id"]]
+    # A zero is not a contact, and hictk refuses one as an INPUT: ``hictk load``
+    # aborts the whole job with "pixel validation failed: found a pixel of
+    # value 0" (measured on every reconstructed benchmark matrix, whose last
+    # bin carries a repaired single contact and whose other pixels in that row
+    # round to zero at the reconstruction's 1/d baseline). Dropping them is
+    # semantically identical -- cooler reads an absent cell as 0 -- and it is
+    # the only form .cool has for "no contact". A dense log2(O/E) map has no
+    # zeros here (2**x > 0), so the log2 path is unaffected.
+    pixels = pixels[pixels["count"] != 0]
 
     cooler.create_cooler(
         out_path,

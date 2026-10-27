@@ -21,11 +21,21 @@ import cooler
 
 
 def parse_chrom_from_balanced_path(input_path):
+    """Split ``<sample>__<chrom>_iced.cool`` into ``(sample, chrom)``.
+
+    The SAMPLE may itself contain the ``__`` separator: the Akita benchmark
+    names a sample ``<locus>__<class>__<arm>`` (``L00018__identity__pert``),
+    which made the old exactly-two-parts contract reject every benchmark
+    sample with "Could not parse chromosome" and kill ``compute_oe_matrix``.
+    The chromosome is the LAST field -- cooler's own ``chromnames`` is
+    authoritative and the caller overrides with it anyway -- so the sample is
+    everything before it.
+    """
     basename = os.path.basename(input_path)
     parts = basename.replace("_iced.cool", "").split("__")
-    if len(parts) == 2:
-        return parts[0], parts[1]
-    return None, None
+    if len(parts) < 2 or not parts[-1]:
+        return None, None
+    return "__".join(parts[:-1]), parts[-1]
 
 
 def load_expected(expected_path):
