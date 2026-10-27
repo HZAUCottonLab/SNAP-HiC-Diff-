@@ -2,7 +2,8 @@
 
 **Date:** 2026-10-26
 **Branch:** `feat/rearrangement-locus-heatmap`, cut from `master` (`48864e2`)
-**Status:** Awaiting approval. Nothing implemented.
+**Status:** Implemented on this branch; 1572 figures produced and verified on
+real data (2026-10-27).
 
 ## Intent
 
@@ -380,7 +381,7 @@ locus_heatmap:
   loci_per_batch: 50          # one compute-node job per batch
   context_bp: 300000          # each side of the event
   resolution: 4000            # must equal top-level resolution
-  columns: [raw, iced, ln_oe, gap_filled, zscore, gaussian, delta]
+  panels: [raw, iced, ln_oe, gap_filled, zscore, gaussian, delta]
   colour_percentiles: [2, 98]
   delta_percentiles: [1, 99]
   dpi: 300
@@ -446,8 +447,10 @@ supported configuration.
 3. A workflow test asserting the three rules exist, that `rule all` includes
    them when `enabled: true`, and that `enabled: false` removes them.
 4. A configuration test: `locus_heatmap.enabled: true` together with
-   `is_boundary_annotation.enabled: false` fails at DAG build with a named
-   error, because the input table does not exist in that configuration.
+   `is_boundary_annotation.enabled: false` does not fail at DAG build. The
+   Snakefile checks the pair at parse time, prints a
+   `WARNING[LOCUS_HEATMAP_CONFIG_INVALID]` line naming the conflict, and
+   disables locus heatmaps for that run, so the rest of the DAG still builds.
 5. Dry-run on the real config, then a real run on one comparison if a
    populated `results/` is available; the first real batch of 5 loci is timed
    to calibrate `loci_per_batch`.

@@ -260,6 +260,33 @@ def test_index_by_chrom_rejects_wrong_suffix():
         plotter._index_by_chrom(["x/S__chr1.iced.cool"], ".raw.cool")
 
 
+# ── iced structural zeros ─────────────────────────────────────────────────────
+
+def test_iced_block_masks_a_zero_like_a_nan(monkeypatch):
+    """A structural zero is absent data, not a low signal at the axis floor.
+
+    A no-contact pixel in the balanced matrix comes back as an exact 0.0, not
+    as NaN. Painting it at the bottom of `YlOrRd` reads as real low signal;
+    the raw panel two columns left already masks it grey via `matrix > 0`, and
+    the iced panel must agree.
+    """
+    matrix = np.array([[1.0, 0.0], [np.nan, 2.0]])
+
+    class _Handle:
+        def matrix(self, balance=True):
+            return self
+
+        def fetch(self, region):
+            return matrix
+
+    monkeypatch.setattr(plotter.cooler, "Cooler", lambda path: _Handle())
+    block = plotter._iced_block("x.cool", "chr1", 0, 8000)
+    assert np.isnan(block[0, 1])
+    assert np.isnan(block[1, 0])
+    assert block[0, 0] == 1.0
+    assert block[1, 1] == 2.0
+
+
 # ── boundaries ────────────────────────────────────────────────────────────────
 
 def test_boundaries_only_inside_the_window_are_kept():
@@ -381,6 +408,50 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
     # carries the boundary spans and so carries the point too.
     assert len(marked) == 13
     plt.close(figure)
+
+
+def test_delta_panel_carries_no_sample_boundaries(monkeypatch, tmp_path):
+    """The Δ column spans both rows and has no y-label; A's lines must not appear.
+
+    A white span in Δ would read as "a boundary in this difference", with
+    nothing saying it belongs to sample A, and the design forbids cross-drawing
+    boundaries. The point crosshair stays, since it marks the locus on every
+    panel.
+    """
+    calls = []
+    real_draw = plotter._draw
+
+    def spy(axis, matrix, start, end, norm, cmap, boundaries, point_bp=None):
+        calls.append({"boundaries": list(boundaries), "point_bp": point_bp})
+        return real_draw(axis, matrix, start, end, norm, cmap, boundaries, point_bp)
+
+    monkeypatch.setattr(plotter, "_draw", spy)
+    monkeypatch.setattr(plotter, "_save", lambda figure, paths, dpi: plt.close(figure))
+    locus = {"comparison": "A__vs__B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
+             "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high"}
+    plotter.render_locus(
+        _synthetic_panels(), SETTINGS, locus, "A", "B",
+        [(1000, 2000)], [(3000, 4000)], 0, 16000,
+        {"png": str(tmp_path / "x.png")}, point_bp=6000,
+    )
+    # Six two-row columns then Δ: raw_a, raw_b, iced_a, ..., gaussian_b, delta.
+    assert len(calls) == 13
+    assert calls[0]["boundaries"] == [(1000, 2000)]
+    assert calls[1]["boundaries"] == [(3000, 4000)]
+    assert calls[-1]["boundaries"] == []
+    assert calls[-1]["point_bp"] == 6000
+
+
+def test_render_placeholder_closes_its_figure_when_saving_fails(monkeypatch):
+    """A placeholder write failure must not leak the figure it drew."""
+    def boom(figure, paths, dpi):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(plotter, "_save", boom)
+    before = set(plt.get_fignums())
+    with pytest.raises(OSError, match="disk full"):
+        plotter.render_placeholder({"png": "unused.png"}, "failed: x", 100)
+    assert set(plt.get_fignums()) == before
 
 
 # ── batch reuse ───────────────────────────────────────────────────────────────

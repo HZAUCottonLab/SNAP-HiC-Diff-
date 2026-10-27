@@ -385,7 +385,10 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
         axis = figure.add_subplot(grid[1:, len(column_specs)])
         norm = shared_norm(delta, delta, settings.delta_percentiles, True)
         if norm is not None:
-            image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, boundaries_a, point_bp)
+            # The Δ column spans both rows and has no y-label, so sample A's
+            # boundary lines would read as boundaries in the difference. The
+            # design forbids cross-drawing; the point crosshair stays.
+            image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
             _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
         else:
             axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
@@ -421,10 +424,16 @@ def _save(figure, output_paths, dpi):
 
 def render_placeholder(paths, message, dpi):
     figure = plt.figure(figsize=(6.4, 3.2))
-    axis = figure.add_subplot(1, 1, 1)
-    axis.axis("off")
-    axis.text(0.5, 0.5, message, ha="center", va="center", wrap=True, fontsize=11)
-    _save(figure, paths, dpi)
+    # Same guarantee as `render_locus`: `_save` closes on the success path, so
+    # a failed write must close here or the figure stays in the registry.
+    try:
+        axis = figure.add_subplot(1, 1, 1)
+        axis.axis("off")
+        axis.text(0.5, 0.5, message, ha="center", va="center", wrap=True, fontsize=11)
+        _save(figure, paths, dpi)
+    except BaseException:
+        plt.close(figure)
+        raise
 
 
 def _boundaries_for(events, locus, chrom, start, end, side):
@@ -547,7 +556,10 @@ def _iced_block(path, chrom, start, end, cache=None):
         raise
     if matrix.size == 0:
         return None
-    return np.where(np.isfinite(matrix), matrix, np.nan)
+    # A non-positive balanced value is absent data, not a low signal: a
+    # structural zero would otherwise be painted at the bottom of `YlOrRd`
+    # while the raw panel masks the same pixel grey.
+    return np.where(matrix > 0, matrix, np.nan)
 
 
 def _load_events(path):

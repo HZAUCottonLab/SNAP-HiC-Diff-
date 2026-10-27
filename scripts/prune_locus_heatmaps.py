@@ -50,10 +50,28 @@ def candidate_figures(root):
     )
 
 
+REFUSAL_REASON = (
+    "no manifest declares any figure; refusing to delete (an empty declared "
+    "set means the scan found no loci, not that every figure is orphaned)"
+)
+
+
 def plan(root, manifests):
     declared = declared_paths(manifests)
+    candidates = candidate_figures(root)
+    if not declared and candidates:
+        # An empty `batches.tsv` is a supported scan outcome: a re-annotation
+        # that filters out every primary locus produces one. Expanding it to
+        # zero manifests would make every figure an orphan, so this is where a
+        # correct-looking run would wipe the directory and record it as right.
+        # Decline: report every candidate, delete nothing.
+        rows = [
+            {"path": str(path.resolve()), "action": "refused", "reason": REFUSAL_REASON}
+            for path in candidates
+        ]
+        return pd.DataFrame(rows, columns=REPORT_COLUMNS)
     rows = []
-    for path in candidate_figures(root):
+    for path in candidates:
         resolved = str(path.resolve())
         if resolved in declared:
             rows.append({"path": resolved, "action": "keep", "reason": "declared"})
@@ -78,7 +96,16 @@ def main(argv=None):
         temporary.unlink(missing_ok=True)
         raise
     removed = int((report["action"] == "delete").sum())
-    print(f"prune: kept={len(report) - removed} removed={removed}")
+    refused = int((report["action"] == "refused").sum())
+    if refused:
+        # Exit zero: the refusal is a recorded outcome, and a non-zero exit
+        # would make snakemake discard the report that records why.
+        print(
+            f"prune: kept={len(report) - removed - refused} removed={removed} "
+            f"refused={refused} ({REFUSAL_REASON})"
+        )
+    else:
+        print(f"prune: kept={len(report) - removed} removed={removed}")
     return 0
 
 

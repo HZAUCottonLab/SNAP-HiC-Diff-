@@ -31,9 +31,12 @@ INPUT_COLUMNS = (
     "point_state", "point_source", "point_bp", "evidence_tier",
 )
 
-# Declared in classification precedence order: a locus at a boundary in both
-# samples is only "strengthened" or "weakened" when the caller says which way.
-# That order also fixes the round-robin deal used by `assign_batches`.
+# The order of this tuple is load-bearing, not cosmetic: `state_round_slots`
+# deals loci round-robin in exactly this order, so it fixes every batch id that
+# `batches.tsv` records. Reordering it rewrites the deal, moves loci between
+# batches, and orphans figures that prune would then delete. (Which state a
+# locus gets — "strengthened" vs "weakened" for a boundary in both samples — is
+# decided upstream by the classifier, never by this order.)
 POINT_STATES = (
     "strengthened_in_B",
     "weakened_in_B",
