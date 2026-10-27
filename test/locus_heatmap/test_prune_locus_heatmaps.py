@@ -60,14 +60,31 @@ def test_main_removes_only_orphans(tmp_path, capsys):
 
 
 def test_dry_run_deletes_nothing(tmp_path):
+    """A dry run plans the delete but must not perform it.
+
+    The manifest declares `kept`, so the pruner takes its normal path (`plan`
+    would remove `orphan`) rather than the empty-declared-set refusal: this is
+    the only test that exercises the dry-run guard itself. If the guard at
+    `main` ever stopped working, `orphan` would be gone.
+    """
     root = tmp_path / "locus_heatmaps"
+    kept = touch(root / "b0000" / "kept.png")
     orphan = touch(root / "b0000" / "orphan.png")
-    manifest = write_manifest(tmp_path / "b0000.manifest.tsv", [])
+    manifest = write_manifest(
+        tmp_path / "b0000.manifest.tsv",
+        [{"batch_id": "b0000", "locus_id": "x", "png": kept, "pdf": ""}],
+    )
+    report = tmp_path / "report.tsv"
     pruner.main([
         "--root", str(root), "--manifests", str(manifest),
-        "--report", str(tmp_path / "report.tsv"), "--dry-run",
+        "--report", str(report), "--dry-run",
     ])
+    assert Path(kept).exists()
     assert Path(orphan).exists()
+    table = pd.read_csv(report, sep="\t")
+    actions = dict(zip(table["path"], table["action"]))
+    assert actions[kept] == "keep"
+    assert actions[orphan] == "delete"
 
 
 def test_empty_declared_set_refuses_to_delete(tmp_path, capsys):

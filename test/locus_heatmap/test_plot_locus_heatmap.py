@@ -404,8 +404,8 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
         axis for axis in figure.axes
         if any(line.get_xdata()[0] == 6000 for line in axis.get_lines())
     ]
-    # Six columns, two sample rows each, plus the delta column, which already
-    # carries the boundary spans and so carries the point too.
+    # Six columns, two sample rows each, plus the delta column, which carries
+    # the point crosshair but no boundary spans (it spans both rows).
     assert len(marked) == 13
     plt.close(figure)
 
