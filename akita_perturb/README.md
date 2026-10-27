@@ -16,7 +16,8 @@ akita_perturb/scripts/
   tile.py                 window layout and crossfade stitching
   write_cool.py           dense float log2(O/E) -> .cool
   simulate.py             end-to-end: region + perturbation -> ctrl/pert .cool
-  groundtruth.py          affected-region ground truth from the map delta
+  groundtruth.py          affected-region ground truth from a ctrl/pert pair
+  build_bench_background.py KNN background from the benchmark's random_insert pool
   build_background.py     KNN background from control windows
   build_null_background.py KNN background from same-locus null edits
   make_manifest.py        pipeline manifest for a directory of simulations
@@ -54,7 +55,12 @@ becomes the identity.
 2. **Ground truth is the affected region, not the edit coordinate.** Measured
    on chr1:100,000,000, only 4.9% of a CTCF insertion's effect falls within
    +/-20 kb of the edit; 57% needs +/-240 kb, and the peak sits ~45 kb upstream.
-   `groundtruth.py` thresholds the row-mean |delta| instead.
+   `groundtruth.py` thresholds the row-mean |delta| instead -- computed from
+   the reconstructed COUNTS, in the per-diagonal O/E domain the pipeline scores
+   windows in. Raw counts cannot be used: near-diagonal pixels carry ~297,000
+   counts against ~5,500 at d = 100, so a raw-count row mean measures distance
+   rather than effect and, on the bench20 CTCF pair, missed the edit at bin 128
+   entirely. See `test_groundtruth.py`.
 
 3. **The KNN background is same-locus null edits, not cross-locus controls.**
    Measured:
@@ -70,6 +76,15 @@ becomes the identity.
    null-edit pool, 3/47 windows are significant on MSE and 0/47 for the
    identity control. Akita is deterministic, so a replicate-null has exactly
    zero variance and cannot be used at all.
+
+   The benchmark's pool comes from `random_insert`, which is by construction
+   UNSCORED (the scored classes are `ctcf_insert`, `ctcf_delete`,
+   `random_delete`; `identity` is the false-positive control). A class used as
+   both background and test has its own metric vector among its k nearest
+   neighbours, which inflates its p-values systematically.
+   `build_bench_background.py` asserts the separation and refuses a pool with
+   any other class, and `groundtruth.py` refuses to write scored truth for
+   `random_insert`.
 
 ## Pipeline integration
 
@@ -119,15 +134,31 @@ akita_perturb/.venv/bin/python akita_perturb/scripts/run_bench.py \
 akita_perturb/.venv/bin/python akita_perturb/scripts/run_bench.py \
   --scales w25 --jobs 2 --no-simulate --expect 84 \
   --throughput akita_perturb/results/bench_throughput.tsv
+
+# 4. ground truth: one TSV per scored (locus, class); identity and the
+#    unscored random_insert pool are skipped
+akita_perturb/.venv/bin/python akita_perturb/scripts/groundtruth.py \
+  --index akita_perturb/results/bench20/index.tsv \
+  --out akita_perturb/results/truth
+
+# 5. zero-effect KNN background from the random_insert pool, per scale
+akita_perturb/.venv/bin/python akita_perturb/scripts/build_bench_background.py \
+  --index akita_perturb/results/bench20/index.tsv --scales w25
 ```
+
+Step 5 asserts `rows >= knn_k` (read from `config/bench.yaml`, 10000) and prints
+both. A 20-locus pilot yields 980 rows -- one window set per null comparison at
+49 windows -- which is BELOW that floor, so the pilot needs `--allow-short`,
+which turns the assertion into a loud warning and must never be used for a
+scoring run. The 300-locus run yields 300 x 49 = 14,700 and passes unaided.
 
 `run_bench(config, targets, jobs=2) -> int` is the whole interface. It clears
 `.snakemake/locks`, always passes `--config chroms="['chr1']"`, dry-runs first
 and refuses to start if any `HC04_` chromosome appears in the plan, then runs
 the targets with `--rerun-incomplete` (never `--force`) and returns snakemake's
-exit code. Targets stop at `*_window_pair_metrics.tsv`: the KNN background pool
-does not exist until Task 6, and Meltron/is_change add cost with no bearing on
-window-level throughput.
+exit code. Targets stop at `*_window_pair_metrics.tsv`: steps 4-5 above build
+the KNN background pool from exactly that level, and Meltron/is_change add cost
+with no bearing on window-level throughput.
 
 Throughput lands in `results/bench_throughput.tsv` (`rule, n_jobs, wall_s,
 s_per_job`), harvested from the `benchmark/` files every rule already writes.
