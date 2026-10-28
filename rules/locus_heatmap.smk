@@ -15,7 +15,26 @@
 #   Depends on every batch manifest and deletes figures no current manifest
 #   declares, so the directory always matches the current locus set.
 
-LOCUS_HEATMAP_ROOT = MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
+HEATMAP_MULTISCALE_ROOT = LOCUS_HEATMAP_CONTEXT["MULTISCALE_ROOT"]
+HEATMAP_SOURCE_OUTDIR = LOCUS_HEATMAP_CONTEXT["SOURCE_OUTDIR"]
+HEATMAP_SCALE_ROOT = LOCUS_HEATMAP_CONTEXT["SCALE_ROOT"]
+HEATMAP_CHROMS = LOCUS_HEATMAP_CONTEXT["CHROMS"]
+LOCUS_HEATMAP_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
+
+
+def heatmap_pair_samples(comparison):
+    return LOCUS_HEATMAP_CONTEXT["COMPARISON_SAMPLES"][comparison]
+
+
+def heatmap_annotated_locus_path(comparison, tier):
+    suffix = "_preliminary" if tier == "preliminary" else ""
+    return LOCUS_HEATMAP_CONTEXT["SOURCE_MULTISCALE_ROOT"] + "/{}/is_change/{}_is_change_loci{}.boundary_annotated.tsv".format(
+        comparison, comparison, suffix
+    )
+
+
+def heatmap_boundary_event_path(comparison):
+    return HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.boundary_events.tsv".format(comparison)
 
 
 def locus_batch_manifests(wildcards):
@@ -34,18 +53,18 @@ def locus_batch_manifests(wildcards):
 
 checkpoint scan_locus_heatmap:
     input:
-        annotated=lambda w: annotated_locus_path(w.comparison, "primary"),
+        annotated=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
         script=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
     output:
         batches=LOCUS_HEATMAP_ROOT + "/batches.tsv",
     log:
-        MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/scan.log",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/scan.log",
     benchmark:
-        MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/scan.tsv",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/scan.tsv",
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
-        outdir=MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps",
+        outdir=HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps",
         loci_per_batch=LOCUS_HEATMAP.loci_per_batch,
         formats=",".join(LOCUS_HEATMAP.formats),
     conda:
@@ -68,46 +87,46 @@ rule plot_locus_heatmap_batch:
     input:
         batches=rules.scan_locus_heatmap.output.batches,
         raw_a=lambda w: expand(
-            OUTDIR + "/raw/{sample}/{sample}__{chrom}.raw.cool",
-            sample=get_pair_samples(w.comparison)[0], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/raw/{sample}/{sample}__{chrom}.raw.cool",
+            sample=heatmap_pair_samples(w.comparison)[0], chrom=HEATMAP_CHROMS,
         ),
         raw_b=lambda w: expand(
-            OUTDIR + "/raw/{sample}/{sample}__{chrom}.raw.cool",
-            sample=get_pair_samples(w.comparison)[1], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/raw/{sample}/{sample}__{chrom}.raw.cool",
+            sample=heatmap_pair_samples(w.comparison)[1], chrom=HEATMAP_CHROMS,
         ),
         iced_a=lambda w: expand(
-            OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool",
-            sample=get_pair_samples(w.comparison)[0], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool",
+            sample=heatmap_pair_samples(w.comparison)[0], chrom=HEATMAP_CHROMS,
         ),
         iced_b=lambda w: expand(
-            OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool",
-            sample=get_pair_samples(w.comparison)[1], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool",
+            sample=heatmap_pair_samples(w.comparison)[1], chrom=HEATMAP_CHROMS,
         ),
         oe_a=lambda w: expand(
-            OUTDIR + "/oe/{sample}/{sample}__{chrom}_oe.npz",
-            sample=get_pair_samples(w.comparison)[0], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/oe/{sample}/{sample}__{chrom}_oe.npz",
+            sample=heatmap_pair_samples(w.comparison)[0], chrom=HEATMAP_CHROMS,
         ),
         oe_b=lambda w: expand(
-            OUTDIR + "/oe/{sample}/{sample}__{chrom}_oe.npz",
-            sample=get_pair_samples(w.comparison)[1], chrom=CHROMS,
+            HEATMAP_SOURCE_OUTDIR + "/oe/{sample}/{sample}__{chrom}_oe.npz",
+            sample=heatmap_pair_samples(w.comparison)[1], chrom=HEATMAP_CHROMS,
         ),
         gaps_a=lambda w: expand(
-            SCALE_ROOT + "/" + LOCUS_HEATMAP.gap_scale + "/windows/{sample}/{sample}__{chrom}_gaps.tsv",
-            sample=get_pair_samples(w.comparison)[0], chrom=CHROMS,
+            HEATMAP_SCALE_ROOT + "/" + LOCUS_HEATMAP.gap_scale + "/windows/{sample}/{sample}__{chrom}_gaps.tsv",
+            sample=heatmap_pair_samples(w.comparison)[0], chrom=HEATMAP_CHROMS,
         ),
         gaps_b=lambda w: expand(
-            SCALE_ROOT + "/" + LOCUS_HEATMAP.gap_scale + "/windows/{sample}/{sample}__{chrom}_gaps.tsv",
-            sample=get_pair_samples(w.comparison)[1], chrom=CHROMS,
+            HEATMAP_SCALE_ROOT + "/" + LOCUS_HEATMAP.gap_scale + "/windows/{sample}/{sample}__{chrom}_gaps.tsv",
+            sample=heatmap_pair_samples(w.comparison)[1], chrom=HEATMAP_CHROMS,
         ),
-        events=lambda w: boundary_event_path(w.comparison),
+        events=lambda w: heatmap_boundary_event_path(w.comparison),
         script=SCRIPT_DIR + "/scripts/plot_locus_heatmap.py",
     output:
         manifest=LOCUS_HEATMAP_ROOT + "/batch_{batch_id}.manifest.tsv",
         done=LOCUS_HEATMAP_ROOT + "/batch_{batch_id}.done",
     log:
-        MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/batch_{batch_id}.log",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/batch_{batch_id}.log",
     benchmark:
-        MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/batch_{batch_id}.tsv",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/batch_{batch_id}.tsv",
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/plot_locus_heatmap.py",
@@ -139,6 +158,18 @@ rule plot_locus_heatmap_batch:
         """
 
 
+# Prune runs locally, not as a cluster job. Its input function reads the scan
+# checkpoint, and a cluster job is re-expanded on the worker by an inner
+# Snakemake that does not inherit `--allowed-rules`; the worker therefore
+# re-resolves the checkpoint and schedules its whole upstream locally
+# (`compute_gap_qc` alone asks for 80 threads) against a job sized for one core,
+# which dies at the memory limit before this rule's shell ever runs. Local
+# execution keeps that expansion in the driver's own process, where the DAG is
+# already resolved. The prune itself is bookkeeping — 3144 rows in about 7 s and
+# 122 MB — and the driver is itself started on a compute node.
+localrules: prune_locus_heatmaps
+
+
 rule prune_locus_heatmaps:
     input:
         manifests=locus_batch_manifests,
@@ -146,13 +177,13 @@ rule prune_locus_heatmaps:
     output:
         report=LOCUS_HEATMAP_ROOT + "/prune_report.tsv",
     log:
-        MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/prune.log",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/prune.log",
     benchmark:
-        MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/prune.tsv",
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/prune.tsv",
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/prune_locus_heatmaps.py",
-        root=MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps",
+        root=HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps",
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:

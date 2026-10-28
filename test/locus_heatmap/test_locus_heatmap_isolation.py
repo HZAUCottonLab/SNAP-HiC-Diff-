@@ -1,0 +1,227 @@
+"""Run the real checkpoint and worker Snakemake in disposable compute fixtures."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import cooler
+import h5py
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+COMPARISON = "A_vs_B"
+
+
+def test_context_separates_source_and_output_and_uses_pairs_file(tmp_path):
+    module_path = REPO / "scripts/locus_heatmap_workflow.py"
+    assert module_path.is_file(), "shared heatmap context module is missing"
+    spec = importlib.util.spec_from_file_location("heatmap_context_under_test", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pairs = tmp_path / "pairs.yaml"
+    pairs.write_text("comparisons:\n- {name: custom, sample_a: actual_A, sample_b: actual_B}\n")
+    cfg = {"outdir": "figures", "locus_heatmap_source_outdir": "upstream",
+           "resolution": 4000, "chroms": ["chr1"],
+           "window_compare": {"pairs_file": str(pairs)}}
+    before = set(tmp_path.rglob("*"))
+    context = module.heatmap_context(cfg, REPO)
+    assert context["OUTDIR"] == "figures"
+    assert context["SOURCE_OUTDIR"] == "upstream"
+    assert context["MULTISCALE_ROOT"] == "figures/multiscale/r4000"
+    assert context["SCALE_ROOT"] == "upstream/window_scales/r4000"
+    assert context["CHROMS"] == ["chr1"]
+    assert context["COMPARISON_SAMPLES"]["custom"] == ("actual_A", "actual_B")
+    assert before == set(tmp_path.rglob("*")), "context construction must not write files"
+
+
+def _fixture(tmp_path):
+    root = tmp_path / "fixture"
+    root.mkdir()
+    for name in ("rules", "scripts", "env"):
+        (root / name).symlink_to(REPO / name, target_is_directory=True)
+    (root / "config").mkdir()
+    cfg = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    cfg.update(outdir=str(root / "output"), locus_heatmap_source_outdir=str(root / "source"), chroms=["chr1"])
+    cfg["locus_heatmap"].update(context_bp=8000, formats=["png", "pdf"], dpi=30)
+    pairs = root / "config/pairs.yaml"
+    pairs.write_text("comparisons:\n- {name: A_vs_B, sample_a: A, sample_b: B}\n")
+    cfg["window_compare"]["pairs_file"] = str(pairs)
+    config_path = root / "config/config.yaml"
+    config_path.write_text(yaml.safe_dump(cfg))
+    (root / "config/chroms.yaml").write_text("chroms: [chr1]\n")
+    source = root / "source"
+    loci = source / f"multiscale/r4000/{COMPARISON}/is_change/{COMPARISON}_is_change_loci.boundary_annotated.tsv"
+    loci.parent.mkdir(parents=True)
+    row = dict(comparison=COMPARISON, region_id=1, chrom="chr1", event_start=8000,
+               event_end=12000, summit=8000, is_change_type="transition", confidence_tier="primary",
+               rank_within_region=1, point_state="gained_in_B", point_source="summit", point_bp=8000,
+               evidence_tier="high")
+    pd.DataFrame([row]).to_csv(loci, sep="\t", index=False)
+    bins = pd.DataFrame({"chrom": ["chr1"] * 8, "start": np.arange(8) * 4000, "end": (np.arange(8) + 1) * 4000})
+    pixels = pd.DataFrame([(i, j, (i + j) % 7 + 1) for i in range(8) for j in range(i, 8)], columns=["bin1_id", "bin2_id", "count"])
+    for sample in ("A", "B"):
+        for folder, suffix in (("raw", ".raw.cool"), ("balanced", "_iced.cool")):
+            path = source / folder / sample / f"{sample}__chr1{suffix}"
+            path.parent.mkdir(parents=True)
+            cooler.create_cooler(str(path), bins, pixels)
+            if folder == "balanced":
+                with h5py.File(path, "r+") as handle:
+                    handle["bins"].create_dataset("weight", data=np.ones(8))
+        oe = source / f"oe/{sample}/{sample}__chr1_oe.npz"
+        oe.parent.mkdir(parents=True)
+        sp.save_npz(str(oe), sp.csr_matrix(np.ones((8, 8)) * 0.25))
+        gaps = source / f"window_scales/r4000/w100/windows/{sample}/{sample}__chr1_gaps.tsv"
+        gaps.parent.mkdir(parents=True)
+        gaps.write_text("chrom\tstart\tend\n")
+    events = source / f"tad_boundary_events/{COMPARISON}.boundary_events.tsv"
+    events.parent.mkdir()
+    events.write_text("event_id\tchrom\tevent_start\tevent_end\n")
+    sentinel = root / "UPSTREAM_SENTINEL"
+    # The normal external workflow would offer an 80-thread producer for missing inputs.
+    (root / "Snakefile").write_text(
+        f'rule compute_gap_qc:\n    output: "{source}/oe/A/A__chr1_oe.npz"\n'
+        '    threads: 80\n'
+        f'    shell: "touch {sentinel}; exit 91"\n'
+        'rule unify_tad_boundaries:\n    output: "unused.boundaries"\n'
+        f'    shell: "touch {sentinel}; exit 92"\n'
+    )
+    heatmaps = root / f"output/multiscale/r4000/{COMPARISON}/is_change/locus_heatmaps"
+    return root, config_path, loci, heatmaps
+
+
+def _cluster_commands(root):
+    """Execute real generated workers synchronously inside the allocated node."""
+    submit = root / "submit.py"
+    submit.write_text('''import hashlib, json, pathlib, re, subprocess, sys
+root = pathlib.Path(__file__).parent
+script = pathlib.Path(sys.argv[-1])
+text = script.read_text()
+properties = json.loads(next(line.split("=", 1)[1] for line in text.splitlines() if line.startswith("# properties =")))
+def stamp():
+    batches = next(root.glob("output/multiscale/r4000/*/is_change/locus_heatmaps/batches.tsv"), None)
+    return None if batches is None else [batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest()]
+before = stamp()
+executed = re.sub(r" --allowed-rules .*?(?= --|$)", "", text)
+worker = root / ("worker_" + str(properties["jobid"]) + ".sh")
+worker.write_text(executed)
+result = subprocess.run(["bash", str(worker)], text=True, capture_output=True)
+record = {"rule": properties["rule"], "threads": properties["threads"], "jobscript": text,
+          "executed_jobscript": executed,
+          "before": before, "after": stamp(), "returncode": result.returncode,
+          "output": result.stdout + result.stderr}
+with (root / "workers.jsonl").open("a") as handle:
+    handle.write(json.dumps(record) + "\\n")
+if result.returncode:
+    print(record["output"], file=sys.stderr)
+    sys.exit(result.returncode)
+print("fixture" + str(properties["jobid"]))
+''')
+    status = root / "status.sh"
+    status.write_text("#!/bin/bash\nprintf 'success\\n'\n")
+    return ["--executor", "cluster-generic", "--jobs", "2", "--cluster-generic-submit-cmd",
+            f"{sys.executable} {submit}", "--cluster-generic-status-cmd", f"bash {status}",
+            "--max-status-checks-per-second", "10", "--seconds-between-status-checks", "1"]
+
+
+def _run(root, config, heatmaps, name, extra=(), cluster=True):
+    entry = REPO / "Snakefile.locus_heatmap"
+    assert entry.is_file(), "dedicated entry is missing"
+    argv = ["snakemake", "--snakefile", str(entry), "--cores", "1", "--local-cores", "1",
+            "--configfile", str(config), "--printshellcmds", "--latency-wait", "2"]
+    # Verify the exact existing environment before allowing Snakemake to use
+    # conda. A missing hash fails here, before any environment creation attempt.
+    prefix = next(parent / ".snakemake/conda" for parent in (REPO, *REPO.parents)
+                  if (parent / ".snakemake/conda/59271960b794774df1c934b1e7affef8_/bin/python").is_file())
+    digest = hashlib.md5(str(prefix.resolve()).encode() + (REPO / "env/SNAP-HiC-Diff.yaml").read_bytes()).hexdigest()
+    environment = prefix / (digest + "_")
+    assert (environment / "bin/python").is_file(), f"unbuilt environment: {environment}; YAML=env/SNAP-HiC-Diff.yaml"
+    assert Path(str(environment) + ".env_setup_done").is_file(), f"incomplete environment: {environment}"
+    (root / "environment.txt").write_text(str(environment) + "\n")
+    argv += ["--use-conda", "--conda-prefix", str(prefix)]
+    if cluster:
+        argv += _cluster_commands(root)
+    argv += list(extra) + [str(heatmaps / "prune_report.tsv")]
+    (root / f"{name}.argv.json").write_text(json.dumps(argv))
+    result = subprocess.run(argv, cwd=root, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "CONDA_OFFLINE": "true"},
+                            text=True, capture_output=True, timeout=240)
+    (root / f"{name}.log").write_text(result.stdout + result.stderr)
+    return result, result.stdout + result.stderr
+
+
+def _assert_isolated(root, text):
+    assert not (root / "UPSTREAM_SENTINEL").exists()
+    assert "compute_gap_qc" not in text and "unify_tad_boundaries" not in text
+    assert "threads: 80" not in text
+    workers = [json.loads(line) for line in (root / "workers.jsonl").read_text().splitlines()]
+    assert workers
+    assert {r["rule"] for r in workers} <= {"scan_locus_heatmap", "plot_locus_heatmap_batch"}
+    for worker in workers:
+        assert worker["returncode"] == 0, worker["output"]
+        assert worker["threads"] == 1
+        # Reproduce the worst case independently of whether this Snakemake
+        # version naturally omitted the flag for this particular worker.
+        assert "--allowed-rules" not in worker["executed_jobscript"]
+        assert "Snakefile.locus_heatmap" in worker["jobscript"]
+        assert "compute_gap_qc" not in worker["output"]
+        assert "unify_tad_boundaries" not in worker["output"]
+        if worker["rule"] == "plot_locus_heatmap_batch":
+            assert "localcheckpoint scan_locus_heatmap:" not in worker["output"]
+            assert worker["after"] == worker["before"], "worker rewrote frozen checkpoint batches"
+    return workers
+
+
+@pytest.mark.parametrize("scenario", ["cold", "force_batch", "updated_scan"])
+def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, scenario):
+    root, cfg, loci, heatmaps = _fixture(tmp_path)
+    result, text = _run(root, cfg, heatmaps, "cold")
+    assert result.returncode == 0, text
+    _assert_isolated(root, text)
+    manifest = heatmaps / "batch_b0000.manifest.tsv"
+    table = pd.read_csv(manifest, sep="\t")
+    assert table["status"].tolist() == ["ok"]
+    images = [Path(table.iloc[0][fmt]) for fmt in ("png", "pdf")]
+    assert all(p.is_file() and p.stat().st_size for p in images)
+    batches = heatmaps / "batches.tsv"
+    before = (batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest())
+    image_times = [p.stat().st_mtime_ns for p in images]
+    if scenario == "cold":
+        worker_count = len((root / "workers.jsonl").read_text().splitlines())
+        result, text = _run(root, cfg, heatmaps, "unchanged")
+        assert result.returncode == 0, text
+        assert "Nothing to be done" in text
+        assert len((root / "workers.jsonl").read_text().splitlines()) == worker_count
+        assert [p.stat().st_mtime_ns for p in images] == image_times
+        assert before == (batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest())
+    elif scenario == "force_batch":
+        result, text = _run(root, cfg, heatmaps, "forced", ["--forcerun", "plot_locus_heatmap_batch", "--"])
+        assert result.returncode == 0, text
+        assert before == (batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest())
+        assert [p.stat().st_mtime_ns for p in images] != image_times
+    else:
+        frame = pd.read_csv(loci, sep="\t")
+        frame["point_bp"] = 12000
+        frame.to_csv(loci, sep="\t", index=False)
+        result, text = _run(root, cfg, heatmaps, "updated")
+        assert result.returncode == 0, text
+        assert pd.read_csv(batches, sep="\t")["point_bp"].tolist() == [12000]
+        assert batches.stat().st_mtime_ns != before[0]
+    _assert_isolated(root, text)
+
+
+def test_missing_source_input_fails_without_loading_external_producer(tmp_path):
+    root, cfg, _, heatmaps = _fixture(tmp_path)
+    missing = root / "source/oe/A/A__chr1_oe.npz"
+    missing.unlink()
+    result, text = _run(root, cfg, heatmaps, "missing", cluster=False)
+    assert result.returncode != 0
+    assert "MissingInputException" in text, text
+    assert str(missing) in text
+    assert not (root / "UPSTREAM_SENTINEL").exists()
+    assert "compute_gap_qc" not in text and "unify_tad_boundaries" not in text

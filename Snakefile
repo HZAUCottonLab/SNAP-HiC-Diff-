@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from locus_heatmap_config import parse_locus_heatmap_settings
+from locus_heatmap_workflow import heatmap_context
 from tad_config import parse_tad_settings
 from window_scale_config import build_window_scales
 
@@ -221,6 +222,7 @@ include: "rules/is_change.smk"
 include: "rules/tad.smk"
 include: "rules/is_boundary_annotation.smk"
 if LOCUS_HEATMAP.enabled:
+    LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
     include: "rules/locus_heatmap.smk"
 
 # ==============================================================================

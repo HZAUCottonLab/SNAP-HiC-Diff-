@@ -1,0 +1,85 @@
+#!/bin/bash
+#DSUB -n SNAPHiCDiff_locus_heatmaps
+#DSUB -R 'cpu=2'
+#DSUB -q arm
+#DSUB -aa
+#DSUB -o logs/cluster/locus_heatmaps_driver_%J.out
+#DSUB -e logs/cluster/locus_heatmaps_driver_%J.err
+
+# Submit this driver on a compute node:
+# dsub -q arm -aa -R 'cpu=2' bash scripts/cluster/run_locus_heatmaps.dsub \
+#   comparison source_outdir output_outdir config_yaml render
+# Modes: render (normal incremental run), repair (also retry incomplete jobs),
+# prune (update manifests and prune), preview (read-only Snakemake dry run).
+set -euo pipefail
+export PATH=/share/home/xhhuang24/biosoft/miniconda3/bin:$PATH
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPARISON="${1:?usage: run_locus_heatmaps.dsub comparison source_outdir output_outdir config_yaml mode}"
+SOURCE_OUTDIR="${2:?missing source_outdir}"
+OUTPUT_OUTDIR="${3:?missing output_outdir}"
+CONFIG_YAML="${4:?missing config_yaml}"
+MODE="${5:?missing mode: render / repair / prune / preview}"
+
+SNAKEMAKE_DRY_ARGS=()
+case "${DRY_RUN:-0}" in
+    0|"") ;;
+    1) SNAKEMAKE_DRY_ARGS=(-n -p) ;;
+    *) echo 'ERROR: DRY_RUN must be 0 or 1' >&2; exit 2 ;;
+esac
+SNAKEMAKE_MODE_ARGS=()
+case "$MODE" in
+    render|prune) ;;
+    repair) SNAKEMAKE_MODE_ARGS=(--rerun-incomplete) ;;
+    preview) SNAKEMAKE_DRY_ARGS=(-n -p) ;;
+    *) echo 'ERROR: mode must be render, repair, prune or preview' >&2; exit 2 ;;
+esac
+
+# Linked worktrees share the already-built parent environment store. Compute
+# workers are offline; this driver never creates or upgrades an environment.
+find_shared_conda() {
+    local dir="$1"
+    while [[ "$dir" != "/" ]]; do
+        if compgen -G "${dir}/.snakemake/conda/*_/bin/python" > /dev/null; then
+            printf '%s/.snakemake/conda' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+if [[ -n "${CONDA_PREFIX_DIR:-}" ]]; then
+    SHARED_CONDA_PREFIX="$CONDA_PREFIX_DIR"
+elif ! SHARED_CONDA_PREFIX="$(find_shared_conda "$WORKDIR")"; then
+    echo "ERROR: no built conda environment found above ${WORKDIR}" >&2
+    exit 1
+fi
+cd "$WORKDIR"
+RESOLUTION="$(python3 - "$CONFIG_YAML" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as handle:
+    print(yaml.safe_load(handle)["resolution"])
+PY
+)"
+REPORT="${OUTPUT_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/locus_heatmaps/prune_report.tsv"
+export CONDA_OFFLINE=true CONDA_ENVS_PATH="$SHARED_CONDA_PREFIX"
+mkdir -p logs/cluster
+printf 'Comparison: %s\nSource: %s\nReport: %s\n' "$COMPARISON" "$SOURCE_OUTDIR" "$REPORT"
+snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
+    --snakefile "$WORKDIR/Snakefile.locus_heatmap" \
+    --executor cluster-generic --use-conda --conda-prefix "$SHARED_CONDA_PREFIX" \
+    --local-cores 1 --cores 1 --jobs 2 \
+    --configfile "$CONFIG_YAML" \
+    --config "outdir=$OUTPUT_OUTDIR" "locus_heatmap_source_outdir=$SOURCE_OUTDIR" \
+    --latency-wait 180 --keep-going \
+    --cluster-generic-submit-cmd "bash config/dsub_submit.sh {threads} {rulename}" \
+    --cluster-generic-status-cmd "bash config/dsub_status.sh" \
+    --cluster-generic-cancel-cmd dkill --cluster-generic-cancel-nargs 1 \
+    -- "$REPORT"
+if [[ ${#SNAKEMAKE_DRY_ARGS[@]} -gt 0 ]]; then
+    printf 'preview finished. Report target: %s\n' "$REPORT"
+else
+    printf 'execution finished. Report: %s\n' "$REPORT"
+fi

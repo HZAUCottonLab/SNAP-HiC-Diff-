@@ -108,6 +108,26 @@ def test_scan_rule_consumes_the_annotated_table():
     assert "--loci-per-batch" in block
 
 
+def test_prune_runs_locally_so_the_checkpoint_is_never_re_expanded():
+    """Prune must be declared local.
+
+    Its input function reads the scan checkpoint. A cluster job is re-expanded
+    on the worker by an inner Snakemake that does not inherit
+    ``--allowed-rules``, so the worker re-resolves the checkpoint and schedules
+    its upstream (`compute_gap_qc` asks for 80 threads) inside a one-core job,
+    which is killed at the memory limit before prune's shell runs. Local
+    execution keeps that expansion in the driver, whose DAG is already resolved.
+
+    Inline ``localrule <name>:`` blocks do not parse in this snakemake version
+    when the rule declares a ``report=`` output, so the ``localrules:``
+    directive is the form that works.
+    """
+    rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    assert "localrules: prune_locus_heatmaps" in rules
+    assert "\nlocalrule prune_locus_heatmaps:" not in rules
+    assert "\nrule prune_locus_heatmaps:" in rules
+
+
 def test_prune_rule_depends_on_every_batch_manifest():
     rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
     assert "def locus_batch_manifests(wildcards):" in rules
