@@ -105,7 +105,7 @@ def test_scan_rule_consumes_the_annotated_table():
     )[0]
     assert 'annotated_locus_path(w.comparison, "primary")' in block
     assert "--annotated" in block
-    assert "--loci-per-batch" in block
+    assert '--config "{input.config}"' in block
 
 
 def test_prune_runs_locally_so_the_checkpoint_is_never_re_expanded():

@@ -6,6 +6,7 @@ figure belongs to.
 """
 
 from pathlib import Path
+import json
 
 import pandas as pd
 
@@ -23,6 +24,8 @@ MANIFEST_COLUMNS = (
     "batch_id", "locus_id", "comparison", "region_id", "chrom",
     "event_start", "event_end", "plot_start", "plot_end", "status",
     "gap_scale", "png", "pdf",
+    "config_sha256", "boundaries_a_sha256", "boundaries_b_sha256",
+    "provenance_sha256", "status_detail",
 )
 
 INPUT_COLUMNS = (
@@ -172,3 +175,20 @@ def write_atomic(frame: pd.DataFrame, path: Path, columns) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def write_json_if_changed(path: Path, payload: dict) -> bool:
+    """Atomically publish canonical JSON, preserving mtime for equal content."""
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    path = Path(path)
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("." + path.name + ".tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return True

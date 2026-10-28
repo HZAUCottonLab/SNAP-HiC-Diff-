@@ -160,8 +160,11 @@ script = pathlib.Path(sys.argv[-1])
 text = script.read_text()
 properties = json.loads(next(line.split("=", 1)[1] for line in text.splitlines() if line.startswith("# properties =")))
 def stamp():
-    batches = next(root.glob("output/multiscale/r4000/*/is_change/locus_heatmaps/batches.tsv"), None)
-    return None if batches is None else [batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest()]
+    result = {}
+    for name in ("batches.tsv", "effective_config.json"):
+        path = next(root.glob("output/multiscale/r4000/*/is_change/locus_heatmaps/" + name), None)
+        result[name] = None if path is None else [path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()]
+    return result
 before = stamp()
 executed = re.sub(r" --allowed-rules .*?(?= --|$)", "", text)
 worker = root / ("worker_" + str(properties["jobid"]) + ".sh")
@@ -185,11 +188,11 @@ print("fixture" + str(properties["jobid"]))
             "--max-status-checks-per-second", "10", "--seconds-between-status-checks", "1"]
 
 
-def _run(root, config, heatmaps, name, extra=(), cluster=True):
+def _run(root, config, heatmaps, name, extra=(), cluster=True, configfiles=()):
     entry = REPO / "Snakefile.locus_heatmap"
     assert entry.is_file(), "dedicated entry is missing"
     argv = ["snakemake", "--snakefile", str(entry), "--cores", "1", "--local-cores", "1",
-            "--configfile", str(config), "--printshellcmds", "--latency-wait", "2"]
+            "--configfile", str(config), *map(str, configfiles), "--printshellcmds", "--latency-wait", "2"]
     # Verify the exact existing environment before allowing Snakemake to use
     # conda. A missing hash fails here, before any environment creation attempt.
     prefix = next(parent / ".snakemake/conda" for parent in (REPO, *REPO.parents)
@@ -228,16 +231,98 @@ def _assert_isolated(root, text):
         assert "unify_tad_boundaries" not in worker["output"]
         if worker["rule"] == "plot_locus_heatmap_batch":
             assert "localcheckpoint scan_locus_heatmap:" not in worker["output"]
+            assert "localrule effective_locus_heatmap_config:" not in worker["output"]
             assert worker["after"] == worker["before"], "worker rewrote frozen checkpoint batches"
+            assert worker["after"]["effective_config.json"] is not None
     return workers
+
+
+def test_preview_never_writes_snapshot_or_batches(tmp_path):
+    root, cfg, _, heatmaps = _fixture(tmp_path)
+    result, text = _run(root, cfg, heatmaps, "preview", extra=["-n"], cluster=False)
+    assert result.returncode == 0, text
+    assert not (heatmaps / "effective_config.json").exists()
+    assert not (heatmaps / "batches.tsv").exists()
+
+
+def test_merged_configurations_reach_actual_render_and_revert(tmp_path):
+    from PIL import Image
+    root, cfg, _, heatmaps = _fixture(tmp_path)
+    default = yaml.safe_load(cfg.read_text())
+    default["smoothing"]["sigma"] = 1.25
+    cfg.write_text(yaml.safe_dump(default))
+    override = root / "config/extra.yaml"
+    override.write_text(yaml.safe_dump({"locus_heatmap": {"dpi": 36, "context_bp": 16000,
+                                                       "formats": ["png"]}, "smoothing": {"sigma": 2.5}}))
+    cli = ["--config", "locus_heatmap=" + json.dumps({"dpi": 42, "context_bp": 12000, "formats": ["png"]}),
+           "smoothing=" + json.dumps({"sigma": 3.5}), "--"]
+    phases = [("default", (), (), 30, 8000, ["png", "pdf"], 1.25),
+              ("extra", (), (override,), 36, 16000, ["png"], 2.5),
+              ("cli", cli, (override,), 42, 12000, ["png"], 3.5),
+              ("reverted", (), (), 30, 8000, ["png", "pdf"], 1.25)]
+    hashes, stamps, widths = [], [], []
+    for name, extra, configfiles, dpi, context, formats, sigma in phases:
+        result, text = _run(root, cfg, heatmaps, name, extra=extra, configfiles=configfiles, cluster=name == "cli")
+        assert result.returncode == 0, text
+        if name == "cli":
+            _assert_isolated(root, text)
+        snapshot = heatmaps / "effective_config.json"
+        merged = json.loads(snapshot.read_text())
+        assert merged["locus_heatmap"]["dpi"] == dpi
+        assert merged["locus_heatmap"]["context_bp"] == context
+        assert merged["locus_heatmap"]["formats"] == formats
+        assert merged["smoothing"]["sigma"] == sigma
+        table = pd.read_csv(heatmaps / "batch_b0000.manifest.tsv", sep="\t", keep_default_na=False)
+        assert table["status"].tolist() == ["ok"]
+        assert table["plot_end"].tolist() == [12000 + context]
+        assert table["config_sha256"].tolist() == [hashlib.sha256(snapshot.read_bytes()).hexdigest()]
+        assert table["status_detail"].tolist() == [""]
+        for key, path_key in (("boundaries_a_sha256", "boundaries_a"), ("boundaries_b_sha256", "boundaries_b"),
+                              ("provenance_sha256", "provenance_report")):
+            assert table[key].tolist() == [hashlib.sha256(Path(merged[path_key]).read_bytes()).hexdigest()]
+        if formats == ["png"]:
+            assert table["pdf"].tolist() == [""]
+            assert not list(heatmaps.rglob("*.pdf")), "prune must remove the old PDF"
+        assert not list(root.rglob("nan"))
+        png = Path(table.iloc[0]["png"])
+        with Image.open(png) as image:
+            widths.append(image.width)
+            image_size = list(image.size)
+        evidence = root / "phase-evidence" / name
+        evidence.mkdir(parents=True)
+        (evidence / "effective_config.json").write_bytes(snapshot.read_bytes())
+        (evidence / "manifest.tsv").write_bytes((heatmaps / "batch_b0000.manifest.tsv").read_bytes())
+        for fmt in formats:
+            (evidence / ("figure." + fmt)).write_bytes(Path(table.iloc[0][fmt]).read_bytes())
+        (evidence / "render-proof.json").write_text(json.dumps({"dpi": dpi, "context_bp": context,
+            "formats": formats, "sigma": sigma, "image_size": image_size,
+            "image_sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
+            "config_sha256": table.iloc[0]["config_sha256"], "plot_end": int(table.iloc[0]["plot_end"])}))
+        hashes.append(table.iloc[0]["config_sha256"])
+        stamps.append(png.stat().st_mtime_ns)
+    assert hashes[0] == hashes[3] and len(set(hashes)) == 3
+    assert len(set(stamps)) == 4, "every configuration transition must redraw"
+    assert widths[1] > widths[0] and widths[2] > widths[1] and widths[3] == widths[0]
 
 
 @pytest.mark.parametrize("scenario", ["cold", "force_batch", "updated_scan"])
 def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, scenario):
     root, cfg, loci, heatmaps = _fixture(tmp_path)
+    if scenario == "cold":
+        config = yaml.safe_load(cfg.read_text())
+        config["locus_heatmap"]["loci_per_batch"] = 1
+        cfg.write_text(yaml.safe_dump(config))
+        frame = pd.read_csv(loci, sep="\t")
+        second = frame.iloc[0].copy()
+        second["region_id"] = 2
+        second["summit"] = second["point_bp"] = 12000
+        pd.concat([frame, second.to_frame().T]).to_csv(loci, sep="\t", index=False)
+        _fixture_provenance(root, cfg, loci)
     result, text = _run(root, cfg, heatmaps, "cold")
     assert result.returncode == 0, text
-    _assert_isolated(root, text)
+    workers = _assert_isolated(root, text)
+    if scenario == "cold":
+        assert sum(worker["rule"] == "plot_locus_heatmap_batch" for worker in workers) == 2
     manifest = heatmaps / "batch_b0000.manifest.tsv"
     table = pd.read_csv(manifest, sep="\t")
     assert table["status"].tolist() == ["ok"]
@@ -245,6 +330,8 @@ def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, 
     assert all(p.is_file() and p.stat().st_size for p in images)
     batches = heatmaps / "batches.tsv"
     before = (batches.stat().st_mtime_ns, hashlib.sha256(batches.read_bytes()).hexdigest())
+    snapshot = heatmaps / "effective_config.json"
+    snapshot_before = (snapshot.stat().st_mtime_ns, hashlib.sha256(snapshot.read_bytes()).hexdigest())
     image_times = [p.stat().st_mtime_ns for p in images]
     if scenario == "cold":
         worker_count = len((root / "workers.jsonl").read_text().splitlines())
@@ -270,6 +357,7 @@ def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, 
         assert pd.read_csv(batches, sep="\t")["point_bp"].tolist() == [12000]
         assert batches.stat().st_mtime_ns != before[0]
     _assert_isolated(root, text)
+    assert snapshot_before == (snapshot.stat().st_mtime_ns, hashlib.sha256(snapshot.read_bytes()).hexdigest())
 
 
 def test_missing_source_input_fails_without_loading_external_producer(tmp_path):

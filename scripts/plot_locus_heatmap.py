@@ -24,8 +24,7 @@ import cooler
 
 from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic
 from locus_heatmap_config import parse_locus_heatmap_settings
-from verify_locus_heatmap_provenance import validate_report, source_paths
-from locus_heatmap_workflow import heatmap_context
+from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
 from sliding_window import _build_2d_gap_masks, global_robust_zscore
 
 SEQUENTIAL_CMAP = "YlOrRd"
@@ -102,7 +101,6 @@ def parse_args(argv=None):
     parser.add_argument("--boundaries-a", required=True)
     parser.add_argument("--boundaries-b", required=True)
     parser.add_argument("--provenance-report", required=True)
-    parser.add_argument("--sigma", type=float, default=1.0)
     return parser.parse_args(argv)
 
 
@@ -578,6 +576,22 @@ def sample_pair(comparison):
     )
 
 
+def output_paths(locus, formats, output_root=None):
+    """Validate requested scalar paths before any rendering or placeholder write."""
+    result = {}
+    for fmt in formats:
+        value = locus.get(fmt)
+        if value is None or pd.isna(value) or not str(value).strip():
+            raise ValueError(f"locus {locus['locus_id']} missing {fmt} output path")
+        path = Path(str(value).strip())
+        if path.suffix.lower() != "." + fmt:
+            raise ValueError(f"locus {locus['locus_id']} {fmt} output path has wrong suffix: {path}")
+        if output_root is not None and not path.resolve().is_relative_to(Path(output_root).resolve()):
+            raise ValueError(f"locus {locus['locus_id']} output path escapes output root: {path}")
+        result[fmt] = str(path)
+    return result
+
+
 def main(argv=None):
     args = parse_args(argv)
     import yaml
@@ -585,15 +599,13 @@ def main(argv=None):
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_locus_heatmap_settings(config, int(config["resolution"]))
-    expected_sources = {"events": args.boundary_events} if args.boundary_events else None
-    if "outdir" in config:
-        context = heatmap_context(config, Path(__file__).resolve().parents[1])
-        sample_a, sample_b = context["COMPARISON_SAMPLES"][args.comparison]
-        expected_sources = source_paths(context["SOURCE_OUTDIR"], args.comparison, config["resolution"])
-        if args.boundary_events:
-            expected_sources["events"] = args.boundary_events
-    else:
-        sample_a, sample_b = sample_pair(args.comparison)
+    if config["comparison"] != args.comparison:
+        raise ValueError("effective configuration comparison does not match batch")
+    sample_a, sample_b = config["sample_a"], config["sample_b"]
+    sigma = config["smoothing"]["sigma"]
+    expected_sources = source_paths(config["source_outdir"], args.comparison, config["resolution"])
+    if args.boundary_events:
+        expected_sources["events"] = args.boundary_events
     validated = validate_report(
         args.provenance_report, args.comparison, sample_a, sample_b,
         args.boundaries_a, args.boundaries_b, args.config,
@@ -606,6 +618,10 @@ def main(argv=None):
     batch = batches.loc[batches["batch_id"].astype(str) == str(args.batch_id)].copy()
     if batch.empty:
         raise SystemExit(f"batch {args.batch_id} has no loci in {args.batches}")
+    records = [(locus, output_paths(locus, settings.formats, config["output_outdir"]))
+               for locus in batch.to_dict("records")]
+    hashes = {"config_sha256": sha256(args.config), "boundaries_a_sha256": sha256(args.boundaries_a),
+              "boundaries_b_sha256": sha256(args.boundaries_b), "provenance_sha256": sha256(args.provenance_report)}
 
     inputs = {
         "raw": {
@@ -641,12 +657,7 @@ def main(argv=None):
     }
 
     rows = []
-    for locus in batch.to_dict("records"):
-        paths = {}
-        for fmt in settings.formats:
-            paths[fmt] = str(locus.get(fmt, "") or "")
-        if not all(paths.values()):
-            raise SystemExit(f"locus {locus['locus_id']} has no output path for every format")
+    for locus, paths in records:
         row = {
             "batch_id": args.batch_id,
             "locus_id": locus["locus_id"],
@@ -661,10 +672,12 @@ def main(argv=None):
             "gap_scale": settings.gap_scale,
             "png": paths.get("png", ""),
             "pdf": paths.get("pdf", ""),
+            "status_detail": "",
+            **hashes,
         }
         try:
             assembled = assemble_panels(
-                locus, settings, args.sigma, inputs, sample_a, sample_b, raw_totals, cache
+                locus, settings, sigma, inputs, sample_a, sample_b, raw_totals, cache
             )
             row["status"] = assembled["status"]
             if assembled["status"] == "ok":
@@ -681,6 +694,7 @@ def main(argv=None):
                 row["plot_start"] = assembled["start"]
                 row["plot_end"] = assembled["end"]
             else:
+                row["status_detail"] = "{}: {}".format(assembled["status"], locus["locus_id"])
                 render_placeholder(
                     paths,
                     "{}: {}".format(assembled["status"], locus["locus_id"]),
@@ -688,6 +702,7 @@ def main(argv=None):
                 )
         except MissingWeightError as error:
             row["status"] = "missing_cooler"
+            row["status_detail"] = f"{type(error).__name__}: {error}"
             print(f"ERROR locus {locus['locus_id']}: {error}", file=sys.stderr, flush=True)
             render_placeholder(
                 paths, "missing_cooler: {}\nno ICE weights".format(locus["locus_id"]),
@@ -695,6 +710,7 @@ def main(argv=None):
             )
         except Exception as error:  # a single bad locus must not take the batch down
             row["status"] = "failed"
+            row["status_detail"] = f"{type(error).__name__}: {error}"
             traceback.print_exc()
             print(f"ERROR locus {locus['locus_id']}: {type(error).__name__}: {error}",
                   file=sys.stderr, flush=True)

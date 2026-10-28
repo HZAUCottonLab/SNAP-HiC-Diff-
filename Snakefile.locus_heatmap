@@ -9,8 +9,9 @@ configfile: "config/chroms.yaml"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(workflow.snakefile))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from locus_heatmap_config import parse_locus_heatmap_settings
-from locus_heatmap_workflow import heatmap_context
+from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli
 
+config = normalize_heatmap_cli(config, workflow.config_settings.config)
 LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
 LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
 

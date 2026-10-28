@@ -19,10 +19,11 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from locus_heatmap_config import parse_locus_heatmap_settings
-from locus_heatmap_workflow import heatmap_context
+from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli
 from tad_config import parse_tad_settings
 from window_scale_config import build_window_scales
 
+config = normalize_heatmap_cli(config, workflow.config_settings.config)
 CWORLD_IS = parse_cworld_is_settings(config)
 TAD = parse_tad_settings(config)
 IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)

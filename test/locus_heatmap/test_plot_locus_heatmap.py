@@ -14,6 +14,26 @@ import plot_locus_heatmap as plotter
 from locus_heatmap_config import parse_locus_heatmap_settings
 
 
+@pytest.mark.parametrize("value", [None, float("nan"), "", "  ", pd.NA])
+def test_requested_output_path_must_be_real(value):
+    with pytest.raises(ValueError, match="output path"):
+        plotter.output_paths({"locus_id": "x", "png": value}, ("png",))
+
+
+def test_output_paths_only_checks_requested_formats(tmp_path):
+    png = str(tmp_path / "x.png")
+    assert plotter.output_paths({"locus_id": "x", "png": png, "pdf": float("nan")}, ("png",)) == {"png": png}
+
+
+@pytest.mark.parametrize("name", ["../escape.png", "wrong.pdf", "link/x.png"])
+def test_output_paths_rejects_wrong_suffix_or_output_root_escape(tmp_path, name):
+    outside = tmp_path.parent / (tmp_path.name + "-outside")
+    outside.mkdir()
+    (tmp_path / "link").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="output path"):
+        plotter.output_paths({"locus_id": "x", "png": str(tmp_path / name)}, ("png",), tmp_path)
+
+
 SETTINGS = parse_locus_heatmap_settings(
     {
         "resolution": 4000,
@@ -494,6 +514,75 @@ class _FakeCooler:
         return _FakeSelector(1.0)
 
 
+def _snapshot_main(monkeypatch, tmp_path):
+    root, batches, config, *_ = _batch_fixture(tmp_path)
+    frame = pd.read_csv(batches, sep="\t").iloc[:1].copy()
+    frame["comparison"] = "opaque_label"
+    frame.to_csv(batches, sep="\t", index=False)
+    import yaml
+    snapshot = yaml.safe_load(config.read_text())
+    snapshot.update(comparison="opaque_label", sample_a="actual_A", sample_b="actual_B")
+    config.write_text(yaml.safe_dump(snapshot))
+    monkeypatch.setattr(plotter, "validate_report", lambda *a, **kw: {
+        side: pd.DataFrame(columns=["chrom", "start", "end"]) for side in ("a", "b")})
+    argv = ["--batches", str(batches), "--batch-id", "b0000", "--manifest", str(root / "manifest.tsv"),
+            "--config", str(config), "--comparison", "opaque_label", "--boundaries-a", str(root / "validated-a.tsv"),
+            "--boundaries-b", str(root / "validated-b.tsv"), "--provenance-report", str(root / "validated.json")]
+    return root, batches, config, argv
+
+
+@pytest.mark.parametrize("dpi,context,sigma", [(60, 8000, 1.0), (72, 16000, 2.5), (84, 12000, 3.5)])
+def test_snapshot_settings_and_samples_reach_render_call(monkeypatch, tmp_path, dpi, context, sigma):
+    import yaml
+    root, _, config, argv = _snapshot_main(monkeypatch, tmp_path)
+    snapshot = yaml.safe_load(config.read_text())
+    snapshot["locus_heatmap"].update(dpi=dpi, context_bp=context)
+    snapshot["smoothing"]["sigma"] = sigma
+    config.write_text(yaml.safe_dump(snapshot))
+    assembled, rendered = [], []
+    def assemble(locus, settings, actual_sigma, inputs, sample_a, sample_b, *rest):
+        assembled.append((settings.context_bp, actual_sigma, sample_a, sample_b))
+        return {"status": "ok", "start": 0, "end": 4000, "panels": {}}
+    def render(panels, settings, locus, sample_a, sample_b, *rest, **kwargs):
+        rendered.append((settings.dpi, settings.formats, sample_a, sample_b))
+    monkeypatch.setattr(plotter, "assemble_panels", assemble)
+    monkeypatch.setattr(plotter, "render_locus", render)
+    plotter.main(argv)
+    assert assembled == [(context, sigma, "actual_A", "actual_B")]
+    assert rendered == [(dpi, ("png",), "actual_A", "actual_B")]
+
+
+def test_invalid_output_path_fails_before_rendering_or_placeholder(monkeypatch, tmp_path):
+    _, batches, _, argv = _snapshot_main(monkeypatch, tmp_path)
+    frame = pd.read_csv(batches, sep="\t")
+    frame["png"] = str(tmp_path / "outside.png")
+    frame.to_csv(batches, sep="\t", index=False)
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid path must fail before a rendering/placeholder call")
+    monkeypatch.setattr(plotter, "assemble_panels", forbidden)
+    monkeypatch.setattr(plotter, "render_placeholder", forbidden)
+    with pytest.raises(ValueError, match="output path"):
+        plotter.main(argv)
+
+
+@pytest.mark.parametrize("failure", ["no_coverage", "missing_weight", "exception"])
+def test_placeholder_manifest_records_reason(monkeypatch, tmp_path, failure):
+    root, _, _, argv = _snapshot_main(monkeypatch, tmp_path)
+    def assemble(*args):
+        if failure == "missing_weight":
+            raise plotter.MissingWeightError("weights absent")
+        if failure == "exception":
+            raise ValueError("scientific failure")
+        return {"status": "no_coverage"}
+    monkeypatch.setattr(plotter, "assemble_panels", assemble)
+    monkeypatch.setattr(plotter, "render_placeholder", lambda *a: None)
+    plotter.main(argv)
+    row = pd.read_csv(root / "manifest.tsv", sep="\t", keep_default_na=False).iloc[0]
+    assert row["status_detail"]
+    expected = {"no_coverage": "no_coverage", "missing_weight": "weights absent", "exception": "scientific failure"}[failure]
+    assert expected in row["status_detail"]
+
+
 def _batch_fixture(tmp_path):
     """Five loci, three on chr1 then two on chr2, plus one file per input family."""
     root = tmp_path / "batch"
@@ -538,6 +627,9 @@ def _batch_fixture(tmp_path):
     config = root / "config.yaml"
     config.write_text(
         "resolution: 4000\n"
+        "comparison: A__vs__B\nsample_a: A\nsample_b: B\n"
+        f"source_outdir: {root}\noutput_outdir: {root / 'out'}\n"
+        "smoothing: {sigma: 1.0}\n"
         "locus_heatmap:\n"
         "  enabled: true\n"
         "  loci_per_batch: 50\n"
@@ -551,6 +643,8 @@ def _batch_fixture(tmp_path):
         "  gap_scale: w100\n"
         "  max_bins: 2000\n"
     )
+    for name in ("validated-a.tsv", "validated-b.tsv", "validated.json"):
+        (root / name).write_text("validated by isolated test\n")
     return root, batches, config, chrom_sizes, raw, iced, oe
 
 
@@ -589,8 +683,8 @@ def test_a_batch_opens_and_loads_each_input_once(monkeypatch, tmp_path):
         "--manifest", str(manifest),
         "--config", str(config),
         "--comparison", "A__vs__B",
-        "--boundaries-a", "validated-a.tsv", "--boundaries-b", "validated-b.tsv",
-        "--provenance-report", "validated.json",
+        "--boundaries-a", str(root / "validated-a.tsv"), "--boundaries-b", str(root / "validated-b.tsv"),
+        "--provenance-report", str(root / "validated.json"),
         "--raw-a", *raw["A"].values(),
         "--raw-b", *raw["B"].values(),
         "--iced-a", *iced["A"].values(),

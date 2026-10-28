@@ -1,8 +1,39 @@
 """Read-only path and sample context shared by both heatmap workflow entries."""
 from pathlib import Path
 from types import SimpleNamespace
+from copy import deepcopy
+from dataclasses import asdict
+import json
+from math import isfinite
 
 import yaml
+
+
+def normalize_heatmap_cli(config, cli_overrides):
+    """Restore scalar types lost by Snakemake's nested CLI BaseLoader.
+
+    Only explicitly supplied, declared numeric/boolean fields are converted;
+    configfile values retain the strict validation of the normal parser.
+    Copies keep raw Snakemake config/params identical on driver and workers.
+    """
+    result = deepcopy(config)
+    heatmap = cli_overrides.get("locus_heatmap", {})
+    if isinstance(heatmap, dict):
+        for field in ("enabled", "loci_per_batch", "context_bp", "resolution", "dpi", "max_bins",
+                      "colour_percentiles", "delta_percentiles"):
+            if field not in heatmap:
+                continue
+            value = heatmap[field]
+            if isinstance(value, list):
+                value = [yaml.safe_load(item) if isinstance(item, str) else item for item in value]
+            elif isinstance(value, str):
+                value = yaml.safe_load(value)
+            result["locus_heatmap"][field] = value
+    smoothing = cli_overrides.get("smoothing", {})
+    if isinstance(smoothing, dict) and "sigma" in smoothing:
+        sigma = smoothing["sigma"]
+        result["smoothing"]["sigma"] = yaml.safe_load(sigma) if isinstance(sigma, str) else sigma
+    return result
 
 
 def prebuilt_heatmap_environment(repo_root, conda_prefix):
@@ -59,3 +90,37 @@ def heatmap_context(config, repo_root):
         "CHROMS": list(config.get("chroms", [])),
         "COMPARISON_SAMPLES": pairs,
     }
+
+
+def effective_heatmap_config(config, comparison):
+    """Return the complete merged config with explicit normalized render inputs.
+
+    Science parsers consume the same snapshot as rendering. In particular,
+    relocating it must preserve the existing config/config.yaml-relative bad
+    region path used by the upstream boundary workflow.
+    """
+    from locus_heatmap_config import parse_locus_heatmap_settings
+
+    context = heatmap_context(config, Path(__file__).resolve().parents[1])
+    settings = parse_locus_heatmap_settings(config, config["resolution"])
+    sample_a, sample_b = context["COMPARISON_SAMPLES"][comparison]
+    sigma = config["smoothing"]["sigma"]
+    if isinstance(sigma, bool) or not isinstance(sigma, (int, float)) or not isfinite(sigma) or sigma < 0:
+        raise ValueError("smoothing.sigma must be finite and nonnegative")
+    result = deepcopy(config)
+    result["locus_heatmap"] = asdict(settings)
+    result["smoothing"]["sigma"] = float(sigma)
+    boundary_root = str(config.get("locus_heatmap_boundaries_dir", context["SOURCE_OUTDIR"] + "/tad_boundaries"))
+    result.update(comparison=comparison, sample_a=sample_a, sample_b=sample_b,
+                  source_outdir=context["SOURCE_OUTDIR"], output_outdir=context["OUTDIR"],
+                  chroms=context["CHROMS"],
+                  boundaries_a=f"{boundary_root}/{sample_a}.multires.unified.boundaries.tsv",
+                  boundaries_b=f"{boundary_root}/{sample_b}.multires.unified.boundaries.tsv",
+                  provenance_report=str(config.get("locus_heatmap_provenance_report", context["SOURCE_OUTDIR"] +
+                      f"/tad_boundary_events/{comparison}.locus_heatmap_provenance.json")))
+    tad = result.get("tad", {})
+    bad = tad.get("bad_region_bed")
+    if tad.get("badregionfilter") and bad and not Path(bad).is_absolute():
+        tad["bad_region_bed"] = str((Path("config") / bad).resolve())
+    # JSON types make both producers and workers compare exactly the same params.
+    return json.loads(json.dumps(result, ensure_ascii=False, allow_nan=False))

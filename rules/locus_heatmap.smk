@@ -15,11 +15,19 @@
 #   Depends on every batch manifest and deletes figures no current manifest
 #   declares, so the directory always matches the current locus set.
 
+import json
+from pathlib import Path
+from locus_heatmap_workflow import effective_heatmap_config
+from locus_heatmap_common import write_json_if_changed
+
 HEATMAP_MULTISCALE_ROOT = LOCUS_HEATMAP_CONTEXT["MULTISCALE_ROOT"]
 HEATMAP_SOURCE_OUTDIR = LOCUS_HEATMAP_CONTEXT["SOURCE_OUTDIR"]
 HEATMAP_SCALE_ROOT = LOCUS_HEATMAP_CONTEXT["SCALE_ROOT"]
 HEATMAP_CHROMS = LOCUS_HEATMAP_CONTEXT["CHROMS"]
 LOCUS_HEATMAP_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
+HEATMAP_HELPERS = [SCRIPT_DIR + "/scripts/" + name for name in (
+    "locus_heatmap_workflow.py", "locus_heatmap_config.py", "locus_heatmap_common.py",
+    "plot_is_change_loci.py")]
 
 
 def heatmap_pair_samples(comparison):
@@ -61,10 +69,23 @@ def locus_batch_manifests(wildcards):
     return expand(root + "/batch_{batch_id}.manifest.tsv", batch_id=batch_ids)
 
 
+rule effective_locus_heatmap_config:
+    input:
+        helpers=HEATMAP_HELPERS,
+    output:
+        snapshot=LOCUS_HEATMAP_ROOT + "/effective_config.json",
+    params:
+        payload=lambda w: json.dumps(effective_heatmap_config(config, w.comparison), sort_keys=True, ensure_ascii=False),
+    run:
+        write_json_if_changed(Path(output.snapshot), json.loads(params.payload))
+
+
 checkpoint scan_locus_heatmap:
     input:
         annotated=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
         script=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        helpers=HEATMAP_HELPERS,
     output:
         batches=LOCUS_HEATMAP_ROOT + "/batches.tsv",
     log:
@@ -75,8 +96,6 @@ checkpoint scan_locus_heatmap:
     params:
         script=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
         outdir=HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps",
-        loci_per_batch=LOCUS_HEATMAP.loci_per_batch,
-        formats=",".join(LOCUS_HEATMAP.formats),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -87,8 +106,7 @@ checkpoint scan_locus_heatmap:
             --annotated "{input.annotated}" \
             --outdir "{params.outdir}" \
             --batches "{output.batches}" \
-            --loci-per-batch {params.loci_per_batch} \
-            --formats "{params.formats}" \
+            --config "{input.config}" \
             > "{log}" 2>&1
         """
 
@@ -96,6 +114,8 @@ checkpoint scan_locus_heatmap:
 rule plot_locus_heatmap_batch:
     input:
         batches=rules.scan_locus_heatmap.output.batches,
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        helpers=HEATMAP_HELPERS + [SCRIPT_DIR + "/scripts/sliding_window.py"],
         raw_a=lambda w: expand(
             HEATMAP_SOURCE_OUTDIR + "/raw/{sample}/{sample}__{chrom}.raw.cool",
             sample=heatmap_pair_samples(w.comparison)[0], chrom=HEATMAP_CHROMS,
@@ -148,7 +168,6 @@ rule plot_locus_heatmap_batch:
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/plot_locus_heatmap.py",
-        sigma=config["smoothing"]["sigma"],
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -159,7 +178,7 @@ rule plot_locus_heatmap_batch:
             --batches "{input.batches}" \
             --batch-id "{wildcards.batch_id}" \
             --manifest "{output.manifest}" \
-            --config config/config.yaml \
+            --config "{input.config}" \
             --comparison "{wildcards.comparison}" \
             --raw-a {input.raw_a} \
             --raw-b {input.raw_b} \
@@ -173,7 +192,6 @@ rule plot_locus_heatmap_batch:
             --boundaries-a "{input.boundaries_a}" \
             --boundaries-b "{input.boundaries_b}" \
             --provenance-report "{input.provenance}" \
-            --sigma {params.sigma} \
             > "{log}" 2>&1
         touch "{output.done}"
         """
@@ -188,7 +206,7 @@ rule plot_locus_heatmap_batch:
 # execution keeps that expansion in the driver's own process, where the DAG is
 # already resolved. The prune itself is bookkeeping — 3144 rows in about 7 s and
 # 122 MB — and the driver is itself started on a compute node.
-localrules: prune_locus_heatmaps
+localrules: prune_locus_heatmaps, effective_locus_heatmap_config
 
 
 rule prune_locus_heatmaps:

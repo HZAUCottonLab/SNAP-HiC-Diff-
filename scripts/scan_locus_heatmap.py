@@ -2,6 +2,7 @@
 """Turn boundary-annotated loci into a deterministic list of plot batches."""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from locus_heatmap_common import (
     sort_loci,
     write_atomic,
 )
+from locus_heatmap_config import parse_locus_heatmap_settings
 
 
 def parse_args(argv=None):
@@ -23,8 +25,7 @@ def parse_args(argv=None):
     parser.add_argument("--annotated", required=True, help="boundary-annotated primary loci TSV")
     parser.add_argument("--outdir", required=True, help="locus_heatmaps directory")
     parser.add_argument("--batches", required=True, help="output batches TSV")
-    parser.add_argument("--loci-per-batch", required=True, type=int)
-    parser.add_argument("--formats", required=True, help="comma-separated output formats")
+    parser.add_argument("--config", required=True, help="merged effective configuration JSON")
     return parser.parse_args(argv)
 
 
@@ -65,16 +66,15 @@ def build_batches(primary, outdir, formats, loci_per_batch):
 
 def main(argv=None):
     args = parse_args(argv)
-    formats = tuple(item.strip() for item in args.formats.split(",") if item.strip())
-    if not formats:
-        raise SystemExit("--formats must list at least one format")
+    config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    settings = parse_locus_heatmap_settings(config, config["resolution"])
     primary = load_primary(args.annotated)
-    batches = build_batches(primary, args.outdir, formats, args.loci_per_batch)
+    batches = build_batches(primary, args.outdir, settings.formats, settings.loci_per_batch)
     write_atomic(batches, Path(args.batches), BATCH_COLUMNS)
     n_batches = batches["batch_id"].nunique() if not batches.empty else 0
     print(
         "batches={} loci={} per_batch={}".format(
-            n_batches, len(batches), args.loci_per_batch
+            n_batches, len(batches), settings.loci_per_batch
         ),
         file=sys.stdout,
     )
