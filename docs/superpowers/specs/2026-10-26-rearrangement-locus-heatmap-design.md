@@ -2,8 +2,17 @@
 
 **Date:** 2026-10-26
 **Branch:** `feat/rearrangement-locus-heatmap`, cut from `master` (`48864e2`)
-**Status:** Implemented on this branch; 1572 figures produced and verified on
-real data (2026-10-27).
+**Status:** Implemented and staged acceptance completed on 2026-10-28. The
+1572 figures from 2026-10-27 remain historical output. The corrected run passed
+the explicit source gate, preview, nine-locus smoke/decode and independent
+visual/resource gates. All 32 batches contain 1572 original loci, each `ok`,
+with 1572 PNGs and 1572 PDFs independently decoded and scientific fields
+unchanged. Owner-only repair, a following no-op, exact two-orphan cleanup,
+bounded dpi change/restoration and final SOURCE observation passed. All 50
+redrawn owner pairs were decoded again. The final related regression passed
+387 tests. New staged output does not replace the original result directory.
+See [the run guide](../../locus-heatmaps.md) for the current preparation,
+dedicated drawing entry, audit, repair and pruning contract.
 
 ## Intent
 
@@ -245,21 +254,19 @@ pre-computes one norm per column and re-renders.
 
 ## Annotations on the figure
 
-- White lines marking each sample's own boundary intervals inside the plotted
-  window (as in the reference template). A's boundaries on the A row, B's on
-  the B row — never cross-drawn, since the two samples' boundaries coincide
-  only when the locus point falls inside a boundary in both
-  (`strengthened_in_B`, `weakened_in_B`, `boundary_in_both`) and only for the
-  intervals that contain it, not for every boundary in the window.
+- White lines mark every individual validated unified boundary interval that
+  intersects the plotted window. A's intervals appear on the A row and B's
+  intervals on the B row; the Delta panel carries only the point crosshair.
+  Shared point states do not imply identical boundary endpoints. Complex
+  boundary-event envelopes must not substitute for individual intervals.
 
-  Source: `results/tad_boundary_events/{comparison}.boundary_events.tsv`, the
-  same table the existing plotter reads via `--boundary-events`
-  (`scripts/plot_is_change_loci.py:40`). It carries `a_start`, `a_end`,
-  `b_start`, `b_end` per event (`BOUNDARY_EVENT_COLUMNS`,
-  `scripts/is_boundary_io.py`), which is exactly the per-sample interval pair
-  the overlay needs. The annotated loci table alone is insufficient: it holds
-  only the one matched event's boundary ids, not every boundary in a 940 kb
-  window.
+  The explicit provenance preparation recovers per-sample
+  `{sample}.multires.unified.boundaries.tsv` tables from the original multires
+  BEDs and verifies annotations, point-map multiplicity and event membership/
+  geometry. Drawing requires these tables plus a compatible report through
+  `--boundaries-a`, `--boundaries-b`, and `--provenance-report`.
+  `--boundary-events` additionally binds the original event-table path; its
+  outer event envelope is not drawing geometry.
 - A state chip in the figure suptitle, reading
   `{comparison}  {chrom}:{start}-{end}  ·  {point_state} / {point_source} / {evidence_tier}`
   (`state_chip()`, `scripts/plot_locus_heatmap.py:264`). It is text, not a
@@ -280,14 +287,16 @@ pre-computes one norm per column and re-renders.
 
 ```
 results/multiscale/r4000/{comparison}/is_change/locus_heatmaps/
+├── effective_config.json                    # full effective science/render config
 ├── batches.tsv                              # batch_id, region_id, and the
 │                                            # per-locus identity fields
 ├── batch_{id}.manifest.tsv                  # one row per locus in that batch:
 │                                            # locus_id, region_id, chrom,
 │                                            # start, end, batch_id, status,
 │                                            # gap_scale, png, pdf
-├── batch_{id}/{comparison}_region_{region_id}_locus_{rank}_raw.png
-├── batch_{id}/{comparison}_region_{region_id}_locus_{rank}_raw.pdf
+├── batch_{id}/{comparison}_region_{region_id}_locus_{rank}.png
+├── batch_{id}/{comparison}_region_{region_id}_locus_{rank}.pdf
+├── audit_report.json                        # expected identities/files/provenance
 └── prune_report.tsv                         # what prune removed and why
 ```
 
@@ -295,8 +304,11 @@ The filename carries `rank_within_region`, not `region_id` alone, because one
 region can hold several primary loci (see *Identity of a locus*).
 
 `status` is one of `ok`, `no_coverage`, `missing_cooler`, `too_wide`,
-`no_boundary`, `failed`. A locus that fails still gets a grey placeholder image
-and a manifest row — it never silently vanishes and never takes its batch down.
+`no_boundary`, `failed`. Handled coverage/width conditions get an explicit
+placeholder and manifest row. Unexpected failures preserve diagnostic rows,
+fail the batch and prevent a successful final manifest/done receipt. Audit
+rejects incomplete expected loci, artifacts, statuses or provenance before
+pruning. A file count or `.done` marker alone does not prove completion.
 
 `too_wide` exists because `broad_shift` has no upper length bound: its only
 constraint is a minimum of `max(3, ceil(scale_bp / 2 / resolution))` bases
@@ -307,30 +319,44 @@ placeholder rather than silently coarsened to a different resolution.
 
 ## Rule structure
 
-Three rules. The batch wildcard is unknown at parse time, so this is the
+Four rules include the effective-configuration snapshot. The batch wildcard is
+unknown at parse time, so this is the
 checkpoint pattern the repo already uses for `detect_cool_samples` and
 `plot_knn_significant_heatmap`.
 
 ```python
+rule effective_locus_heatmap_config:
+    output: locus_heatmaps/effective_config.json
+    # writes only when the complete normalized configuration changes
+
 checkpoint scan_locus_heatmap:
-    input:  annotated loci table (primary tier)
+    input:  annotated loci table (primary tier), effective_config.json
     output: locus_heatmaps/batches.tsv
     # sorts, groups, writes batch_id per locus
 
 rule plot_locus_heatmap_batch:
     input:  checkpoints.scan_locus_heatmap.get(**wildcards).batches,
             both samples' raw/iced coolers and oe npz (per chrom, expanded),
-            gap TSVs, script
+            gap TSVs, validated individual boundaries, provenance report,
+            original annotations/map/events/QC, effective_config.json, helpers
     output: batch_{batch_id}.manifest.tsv, batch_{batch_id}.done
             # PNG/PDF are side effects: their names are data-dependent
     threads: 1
     # loops serially over the batch's loci
 
 rule prune_locus_heatmaps:
-    input:  batches.tsv + every batch manifest + every batch .done
+    input:  batches.tsv + every batch manifest + effective_config.json
     output: prune_report.tsv
-    # deletes PNGs/PDFs not present in the current manifests
+    # fresh audit first; deletes only safe orphan regular PNG/PDF entries
 ```
+
+The downstream-only `Snakefile.locus_heatmap` contains no upstream analysis
+producers. Its compute driver uses at most two one-CPU plot workers, audits
+after rendering, repairs only owning batches when requested, and refreshes
+pruning even when a previous prune report exists. Both preview interfaces are
+read-only with respect to business products. Main-workflow fresh analysis
+first disables heatmaps until upstream sources exist, explicitly prepares the
+provenance certificate, then invokes the dedicated drawing entry.
 
 ### Why one job per batch, and not per locus
 
@@ -433,8 +459,10 @@ supported configuration.
 - Cluster submission goes through `config/dsub_submit.sh {threads} {rulename}`
   with `--executor cluster-generic` (`run_snakemake.sh`), so `{threads}` is the
   node's core request. Batches request 1.
-- The worktree has no populated `results/`, so verification must be synthetic
-  fixtures plus dry-runs until a real data directory is available.
+- Existing results remain read-only during repair. New boundaries, evidence
+  and figures use a separate staging root. Real source compatibility, smoke,
+  first-batch resources, full audit/decode and recovery are separate gates;
+  synthetic fixtures do not establish correctness of real figures.
 
 ## Verification
 
@@ -447,16 +475,25 @@ supported configuration.
 2. A batching test: N=137 → 3 batches of 50/50/37; N=501 → 11 batches; an
    upstream edit that removes a locus changes `batches.tsv` and orphans one
    figure; prune removes exactly that file and nothing else.
-3. A workflow test asserting the three rules exist, that `rule all` includes
-   them when `enabled: true`, and that `enabled: false` removes them.
+3. Workflow tests for effective configuration, scan, plotting and pruning;
+   main-workflow inclusion follows `enabled`, while the dedicated entry has
+   only downstream drawing rules and cannot rebuild missing science inputs.
 4. A configuration test: `locus_heatmap.enabled: true` together with
    `is_boundary_annotation.enabled: false` does not fail at DAG build. The
    Snakefile checks the pair at parse time, prints a
    `WARNING[LOCUS_HEATMAP_CONFIG_INVALID]` line naming the conflict, and
    disables locus heatmaps for that run, so the rest of the DAG still builds.
-5. Dry-run on the real config, then a real run on one comparison if a
-   populated `results/` is available; the first real batch of 5 loci is timed
-   to calibrate `loci_per_batch`.
+5. Real source compatibility and business-product-free preview, then unchanged
+   real rows covering observed states, point sources, complex boundaries,
+   available chromosome edges, longest viewport and a contiguous hard gap.
+   Inspect PNG/PDF output before timing one complete 50-locus batch on its
+   actual one-CPU worker. Only then expand to all 32 batches/1572 loci, audit
+   every identity/label/provenance field and independently decode both formats.
+   Missing-image owner-only repair, a following no-op, exact orphan cleanup
+   and bounded dpi change/restoration complete the acceptance. No original
+   primary row has a start-zero viewport in the current data; the nearest
+   genuine viewport begins at 256 kb and zero-start clipping remains a
+   separately identified synthetic test.
 
 ## Open item for the builder
 
