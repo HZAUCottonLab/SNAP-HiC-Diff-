@@ -16,7 +16,7 @@ import scipy.sparse as sp
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
-COMPARISON = "A_vs_B"
+COMPARISON = "H1398_vs_L134"
 
 
 def test_context_separates_source_and_output_and_uses_pairs_file(tmp_path):
@@ -65,7 +65,7 @@ def _fixture(tmp_path):
     cfg.update(outdir=str(root / "output"), locus_heatmap_source_outdir=str(root / "source"), chroms=["chr1"])
     cfg["locus_heatmap"].update(context_bp=8000, formats=["png", "pdf"], dpi=30)
     pairs = root / "config/pairs.yaml"
-    pairs.write_text("comparisons:\n- {name: A_vs_B, sample_a: A, sample_b: B}\n")
+    pairs.write_text("comparisons:\n- {name: H1398_vs_L134, sample_a: H1398, sample_b: L134}\n")
     cfg["window_compare"]["pairs_file"] = str(pairs)
     config_path = root / "config/config.yaml"
     config_path.write_text(yaml.safe_dump(cfg))
@@ -76,11 +76,12 @@ def _fixture(tmp_path):
     row = dict(comparison=COMPARISON, region_id=1, chrom="chr1", event_start=8000,
                event_end=12000, summit=8000, is_change_type="transition", confidence_tier="primary",
                rank_within_region=1, point_state="gained_in_B", point_source="summit", point_bp=8000,
-               evidence_tier="high")
+               evidence_tier="high", discovery_mode="synthetic", insulation_direction="stronger_in_B",
+               refinement_direction="valley")
     pd.DataFrame([row]).to_csv(loci, sep="\t", index=False)
     bins = pd.DataFrame({"chrom": ["chr1"] * 8, "start": np.arange(8) * 4000, "end": (np.arange(8) + 1) * 4000})
     pixels = pd.DataFrame([(i, j, (i + j) % 7 + 1) for i in range(8) for j in range(i, 8)], columns=["bin1_id", "bin2_id", "count"])
-    for sample in ("A", "B"):
+    for sample in ("H1398", "L134"):
         for folder, suffix in (("raw", ".raw.cool"), ("balanced", "_iced.cool")):
             path = source / folder / sample / f"{sample}__chr1{suffix}"
             path.parent.mkdir(parents=True)
@@ -97,10 +98,11 @@ def _fixture(tmp_path):
     events = source / f"tad_boundary_events/{COMPARISON}.boundary_events.tsv"
     events.parent.mkdir()
     events.write_text("event_id\tchrom\tevent_start\tevent_end\n")
+    _fixture_provenance(root, config_path, loci)
     sentinel = root / "UPSTREAM_SENTINEL"
     # The normal external workflow would offer an 80-thread producer for missing inputs.
     (root / "Snakefile").write_text(
-        f'rule compute_gap_qc:\n    output: "{source}/oe/A/A__chr1_oe.npz"\n'
+        f'rule compute_gap_qc:\n    output: "{source}/oe/H1398/H1398__chr1_oe.npz"\n'
         '    threads: 80\n'
         f'    shell: "touch {sentinel}; exit 91"\n'
         'rule unify_tad_boundaries:\n    output: "unused.boundaries"\n'
@@ -108,6 +110,45 @@ def _fixture(tmp_path):
     )
     heatmaps = root / f"output/multiscale/r4000/{COMPARISON}/is_change/locus_heatmaps"
     return root, config_path, loci, heatmaps
+
+
+def _fixture_provenance(root, config_path, loci):
+    """Publish a complete, internally verified synthetic scientific baseline.
+
+    Real sample names select manifest rows only; all matrices/tables are local
+    synthetic inputs. The renderer never opens or hashes those real mcools.
+    """
+    sys.path.insert(0, str(REPO / "scripts"))
+    import verify_locus_heatmap_provenance as provenance
+    from is_boundary_io import UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS
+    from is_boundary_point_state import attach_point_state
+    source = root / "source"
+    boundary_root = source / "tad_boundaries"
+    boundary_root.mkdir(exist_ok=True)
+    boundaries, unified = {}, {}
+    for side, sample, start, end in (("a", "H1398", 0, 4000), ("b", "L134", 8000, 16000)):
+        frame = pd.DataFrame([( "chr1", start, end, "U1", (start + end) // 2, "raw_only",
+            "raw", "R1", "", "4000", 1, 1, "")], columns=UNIFIED_BOUNDARY_COLUMNS)
+        path = boundary_root / f"{sample}.multires.unified.boundaries.tsv"
+        frame.to_csv(path, sep="\t", index=False)
+        boundaries[side], unified[side] = frame, str(path)
+    frame = pd.read_csv(loci, sep="\t")
+    annotated, mapping = attach_point_state(frame.reset_index(drop=True), boundaries["a"], boundaries["b"],
+        "H1398", "L134", COMPARISON, 4000, 12000)
+    annotated.drop(columns="locus_key", errors="ignore").to_csv(loci, sep="\t", index=False)
+    paths = provenance.source_paths(source, COMPARISON, 4000)
+    annotated.iloc[:0].drop(columns="locus_key", errors="ignore").to_csv(paths["preliminary"], sep="\t", index=False)
+    mapping.to_csv(paths["point_map"], sep="\t", index=False)
+    pd.DataFrame(columns=BOUNDARY_EVENT_COLUMNS).to_csv(paths["events"], sep="\t", index=False)
+    pd.DataFrame({"metric": ["jitter_threshold_bp"], "value": [12000]}).to_csv(paths["matching_qc"], sep="\t", index=False)
+    assert provenance.verify_compatibility(paths, boundaries, COMPARISON, ("H1398", "L134"), 4000, 12000) == []
+    relevant, _, _, _ = provenance.scientific_configuration(config_path, paths["matching_qc"], ("H1398", "L134"))
+    report = {"schema_version": 1, "comparison": COMPARISON, "sample_a": "H1398", "sample_b": "L134",
+        "compatible": True, "point_state_equal": True, "point_map_equal": True, "event_members_equal": True,
+        "source_paths": paths, "source_hashes": {k: provenance.sha256(v) for k, v in paths.items()},
+        "unified_paths": unified, "unified_sha256": {k: provenance.sha256(v) for k, v in unified.items()},
+        "scientific_config_sha256": provenance._json_hash(relevant)}
+    (source / "tad_boundary_events" / f"{COMPARISON}.locus_heatmap_provenance.json").write_text(json.dumps(report))
 
 
 def _cluster_commands(root):
@@ -221,7 +262,9 @@ def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, 
     else:
         frame = pd.read_csv(loci, sep="\t")
         frame["point_bp"] = 12000
+        frame["summit"] = 12000
         frame.to_csv(loci, sep="\t", index=False)
+        _fixture_provenance(root, cfg, loci)
         result, text = _run(root, cfg, heatmaps, "updated")
         assert result.returncode == 0, text
         assert pd.read_csv(batches, sep="\t")["point_bp"].tolist() == [12000]
@@ -231,7 +274,7 @@ def test_real_cluster_workers_are_isolated_and_do_not_rewrite_batches(tmp_path, 
 
 def test_missing_source_input_fails_without_loading_external_producer(tmp_path):
     root, cfg, _, heatmaps = _fixture(tmp_path)
-    missing = root / "source/oe/A/A__chr1_oe.npz"
+    missing = root / "source/oe/H1398/H1398__chr1_oe.npz"
     missing.unlink()
     result, text = _run(root, cfg, heatmaps, "missing", cluster=False)
     assert result.returncode != 0

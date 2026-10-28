@@ -297,12 +297,13 @@ def test_boundaries_only_inside_the_window_are_kept():
         "b_start": [0, 108_000, 500_000],
         "b_end": [4000, 112_000, 504_000],
     })
-    spans = plotter._boundaries_for(events, None, "chr1", 90_000, 200_000, "a")
+    spans = plotter.boundary_spans(events.rename(columns={"a_start": "start", "a_end": "end"}), "chr1", 90_000, 200_000)
     assert spans == [(100_000, 104_000)]
 
 
-def test_boundaries_missing_table_returns_empty():
-    assert plotter._boundaries_for(None, None, "chr1", 0, 1000, "a") == []
+def test_boundaries_missing_table_is_rejected():
+    with pytest.raises(TypeError):
+        plotter.boundary_spans(None, "chr1", 0, 1000)
 
 
 # ── point state chip ──────────────────────────────────────────────────────────
@@ -562,6 +563,11 @@ def test_a_batch_opens_and_loads_each_input_once(monkeypatch, tmp_path):
     """
     root, batches, config, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
 
+    # This test isolates matrix reuse; scientific report validation has its own
+    # fixtures and source-replacement regressions in test_locus_heatmap_provenance.
+    monkeypatch.setattr(plotter, "validate_report", lambda *a, **kw: {
+        side: pd.DataFrame(columns=["chrom", "start", "end"]) for side in ("a", "b")})
+
     opens = {}
     monkeypatch.setattr(
         plotter.cooler, "Cooler",
@@ -583,6 +589,8 @@ def test_a_batch_opens_and_loads_each_input_once(monkeypatch, tmp_path):
         "--manifest", str(manifest),
         "--config", str(config),
         "--comparison", "A__vs__B",
+        "--boundaries-a", "validated-a.tsv", "--boundaries-b", "validated-b.tsv",
+        "--provenance-report", "validated.json",
         "--raw-a", *raw["A"].values(),
         "--raw-b", *raw["B"].values(),
         "--iced-a", *iced["A"].values(),

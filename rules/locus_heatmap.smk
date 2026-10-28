@@ -37,6 +37,16 @@ def heatmap_boundary_event_path(comparison):
     return HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.boundary_events.tsv".format(comparison)
 
 
+def heatmap_unified_boundary_path(comparison, side):
+    root = config.get("locus_heatmap_boundaries_dir", HEATMAP_SOURCE_OUTDIR + "/tad_boundaries")
+    return str(root) + "/{}.multires.unified.boundaries.tsv".format(heatmap_pair_samples(comparison)[side])
+
+
+def heatmap_provenance_path(comparison):
+    return str(config.get("locus_heatmap_provenance_report", HEATMAP_SOURCE_OUTDIR +
+                         "/tad_boundary_events/{}.locus_heatmap_provenance.json".format(comparison)))
+
+
 def locus_batch_manifests(wildcards):
     """Expand the batch manifests declared by the scan checkpoint."""
     result = checkpoints.scan_locus_heatmap.get(comparison=wildcards.comparison).output.batches
@@ -119,6 +129,14 @@ rule plot_locus_heatmap_batch:
             sample=heatmap_pair_samples(w.comparison)[1], chrom=HEATMAP_CHROMS,
         ),
         events=lambda w: heatmap_boundary_event_path(w.comparison),
+        boundaries_a=lambda w: heatmap_unified_boundary_path(w.comparison, 0),
+        boundaries_b=lambda w: heatmap_unified_boundary_path(w.comparison, 1),
+        provenance=lambda w: heatmap_provenance_path(w.comparison),
+        primary=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+        preliminary=lambda w: heatmap_annotated_locus_path(w.comparison, "preliminary"),
+        point_map=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.boundary_point_map.tsv".format(w.comparison),
+        matching_qc=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.matching_qc.tsv".format(w.comparison),
+        provenance_script=SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py",
         script=SCRIPT_DIR + "/scripts/plot_locus_heatmap.py",
     output:
         manifest=LOCUS_HEATMAP_ROOT + "/batch_{batch_id}.manifest.tsv",
@@ -152,6 +170,9 @@ rule plot_locus_heatmap_batch:
             --gaps-a {input.gaps_a} \
             --gaps-b {input.gaps_b} \
             --boundary-events "{input.events}" \
+            --boundaries-a "{input.boundaries_a}" \
+            --boundaries-b "{input.boundaries_b}" \
+            --provenance-report "{input.provenance}" \
             --sigma {params.sigma} \
             > "{log}" 2>&1
         touch "{output.done}"

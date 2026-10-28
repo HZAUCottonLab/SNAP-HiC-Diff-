@@ -24,6 +24,8 @@ import cooler
 
 from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic
 from locus_heatmap_config import parse_locus_heatmap_settings
+from verify_locus_heatmap_provenance import validate_report, source_paths
+from locus_heatmap_workflow import heatmap_context
 from sliding_window import _build_2d_gap_masks, global_robust_zscore
 
 SEQUENTIAL_CMAP = "YlOrRd"
@@ -97,6 +99,9 @@ def parse_args(argv=None):
     parser.add_argument("--gaps-a", nargs="+", default=[])
     parser.add_argument("--gaps-b", nargs="+", default=[])
     parser.add_argument("--boundary-events", default=None)
+    parser.add_argument("--boundaries-a", required=True)
+    parser.add_argument("--boundaries-b", required=True)
+    parser.add_argument("--provenance-report", required=True)
     parser.add_argument("--sigma", type=float, default=1.0)
     return parser.parse_args(argv)
 
@@ -436,25 +441,10 @@ def render_placeholder(paths, message, dpi):
         raise
 
 
-def _boundaries_for(events, locus, chrom, start, end, side):
-    if events is None:
-        return []
-    if side not in ("a", "b"):
-        raise ValueError("side must be a or b")
-    table = events
-    if chrom is not None:
-        table = table[table["chrom"] == chrom]
-    spans = set()
-    for row in table.itertuples(index=False):
-        lo = getattr(row, f"{side}_start")
-        hi = getattr(row, f"{side}_end")
-        if pd.isna(lo) or pd.isna(hi):
-            continue
-        lo, hi = int(lo), int(hi)
-        if hi < start or lo > end:
-            continue
-        spans.add((lo, hi))
-    return sorted(spans)
+def boundary_spans(frame, chrom, start, end):
+    """Return individual unified intervals intersecting a half-open viewport."""
+    hits = frame[(frame["chrom"] == chrom) & (frame["start"] < end) & (frame["end"] > start)]
+    return sorted(set(zip(hits["start"].astype(int), hits["end"].astype(int))))
 
 
 def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals,
@@ -595,6 +585,23 @@ def main(argv=None):
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_locus_heatmap_settings(config, int(config["resolution"]))
+    expected_sources = {"events": args.boundary_events} if args.boundary_events else None
+    if "outdir" in config:
+        context = heatmap_context(config, Path(__file__).resolve().parents[1])
+        sample_a, sample_b = context["COMPARISON_SAMPLES"][args.comparison]
+        expected_sources = source_paths(context["SOURCE_OUTDIR"], args.comparison, config["resolution"])
+        if args.boundary_events:
+            expected_sources["events"] = args.boundary_events
+    else:
+        sample_a, sample_b = sample_pair(args.comparison)
+    validated = validate_report(
+        args.provenance_report, args.comparison, sample_a, sample_b,
+        args.boundaries_a, args.boundaries_b, args.config,
+        expected_sources,
+    )
+    # Partition once per batch; rendering never uses event envelopes as lines.
+    boundary_index = {side: {chrom: group for chrom, group in frame.groupby("chrom", sort=False)}
+                      for side, frame in validated.items()}
     batches = pd.read_csv(args.batches, sep="\t")
     batch = batches.loc[batches["batch_id"].astype(str) == str(args.batch_id)].copy()
     if batch.empty:
@@ -632,8 +639,6 @@ def main(argv=None):
         "a": genome_raw_total(args.raw_a, cache),
         "b": genome_total_or_zero(args.raw_b, cache),
     }
-    events = _load_events(args.boundary_events)
-    sample_a, sample_b = sample_pair(args.comparison)
 
     rows = []
     for locus in batch.to_dict("records"):
@@ -663,12 +668,10 @@ def main(argv=None):
             )
             row["status"] = assembled["status"]
             if assembled["status"] == "ok":
-                boundaries_a = _boundaries_for(
-                    events, locus, locus["chrom"], assembled["start"], assembled["end"], "a"
-                )
-                boundaries_b = _boundaries_for(
-                    events, locus, locus["chrom"], assembled["start"], assembled["end"], "b"
-                )
+                boundaries_a, boundaries_b = [boundary_spans(
+                    boundary_index[side].get(locus["chrom"], validated[side].iloc[:0]),
+                    locus["chrom"], assembled["start"], assembled["end"])
+                    for side in ("a", "b")]
                 render_locus(
                     assembled["panels"], settings, locus, sample_a, sample_b,
                     boundaries_a, boundaries_b,
