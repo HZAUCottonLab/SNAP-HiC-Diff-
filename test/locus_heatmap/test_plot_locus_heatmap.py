@@ -111,10 +111,10 @@ def test_densify_keeps_reported_ln_oe_of_zero_as_present(tmp_path):
     assert np.isnan(block[3, 3])
 
 
-def test_densify_rejects_empty_interval(tmp_path):
+def test_densify_rejects_out_of_range_grid(tmp_path):
     path = tmp_path / "s__chr1_oe.npz"
     sp.save_npz(str(path), sp.csr_matrix((4, 4)))
-    with pytest.raises(ValueError, match="empty interval"):
+    with pytest.raises(ValueError, match="grid"):
         plotter._densify_ln_oe(str(path), "chr1", 16_000, 32_000, 4000)
 
 
@@ -509,6 +509,10 @@ class _FakeCooler:
         opens[path] = opens.get(path, 0) + 1
         self.chromsizes = pd.Series(chrom_sizes)
         self.info = {"sum": 1_000_000.0}
+        self.binsize = 4000
+
+    def bins(self):
+        return _FakeBinsSelector()
 
     def matrix(self, balance=False):
         return _FakeSelector(1.0)
@@ -780,3 +784,170 @@ def test_render_locus_closes_its_figure_when_the_chip_raises():
             {"png": "unused.png"}, point_bp=6000,
         )
     assert set(plt.get_fignums()) == before
+
+
+# ── shared complete-bin grid ──────────────────────────────────────────────────
+
+def test_terminal_partial_bin_is_excluded():
+    locus = pd.Series({"chrom": "chr1", "event_start": 8000, "event_end": 12000})
+    assert plotter.locus_interval(locus, SETTINGS, {"chr1": 18000}) == (0, 16000)
+
+
+def test_non_aligned_event_snaps_inward():
+    locus = pd.Series({"chrom": "chr1", "event_start": 100001, "event_end": 108001})
+    assert plotter.locus_interval(locus, SETTINGS, {"chr1": 1000000}) == (96000, 116000)
+
+
+def test_common_chrom_sizes_uses_only_shared_shorter_chromosomes():
+    assert plotter.common_chrom_sizes(
+        {"chr1": 18000, "only_a": 4000}, {"chr1": 20000, "only_b": 8000}
+    ) == {"chr1": 18000}
+
+
+@pytest.mark.parametrize("shape", [(3, 3), (4, 5)])
+def test_oe_grid_rejects_missing_tail_or_non_square_source(tmp_path, shape):
+    path = tmp_path / "short_oe.npz"
+    sp.save_npz(path, sp.csr_matrix(shape))
+    with pytest.raises(ValueError, match="grid"):
+        plotter._densify_ln_oe(path, "chr1", 0, 16000, 4000)
+
+
+def test_gap_grid_rejects_off_grid_start_in_window(tmp_path):
+    path = tmp_path / "gaps.tsv"
+    pd.DataFrame({"chrom": ["chr1"], "bin_start": [4001]}).to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="grid"):
+        plotter._gap_bin_mask(path, "chr1", 0, 16000, 4000, 4)
+
+
+def _real_terminal_batch(monkeypatch, tmp_path, size_a=18000, size_b=20000):
+    root, batches, _, argv = _snapshot_main(monkeypatch, tmp_path)
+    frame = pd.read_csv(batches, sep="\t")
+    frame.loc[:, "event_start"] = 8000
+    frame.loc[:, "event_end"] = 12000
+    frame.loc[:, "point_bp"] = 10000
+    frame.to_csv(batches, sep="\t", index=False)
+    paths = {}
+    for side, size in (("a", size_a), ("b", size_b)):
+        chrom = "chr2" if size is None else "chr1"
+        size = 20000 if size is None else size
+        starts = np.arange(0, size, 4000)
+        bins = pd.DataFrame({"chrom": chrom, "start": starts,
+                             "end": np.minimum(starts + 4000, size), "weight": 1.0})
+        rows, cols = np.triu_indices(len(starts))
+        pixels = pd.DataFrame({"bin1_id": rows, "bin2_id": cols, "count": rows + cols + 1})
+        for family, suffix in (("raw", ".raw.cool"), ("iced", "_iced.cool")):
+            path = root / f"{side}__{chrom}{suffix}"
+            plotter.cooler.create_cooler(str(path), bins, pixels)
+            argv.extend([f"--{family}-{side}", str(path)])
+            paths[(family, side)] = path
+        path = root / f"{side}__{chrom}_oe.npz"
+        _write_oe_band(path, len(starts))
+        argv.extend([f"--oe-{side}", str(path)])
+        paths[("oe", side)] = path
+    return root, batches, argv, paths
+
+
+@pytest.mark.parametrize("size_a,size_b", [(18000, 20000), (20000, 18000)])
+def test_real_coolers_render_all_panels_on_shared_complete_grid(monkeypatch, tmp_path, size_a, size_b):
+    root, _, argv, _ = _real_terminal_batch(monkeypatch, tmp_path, size_a, size_b)
+    observed = []
+    original_render = plotter.render_locus
+    def render(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
+               start, end, output_paths, **kwargs):
+        observed.append((start, end, {key: value.shape for key, value in panels.items()}))
+        # Exercise the real plotting extents and point lines as well as assembly.
+        original_render(panels, settings, locus, sample_a, sample_b,
+                        boundaries_a, boundaries_b, start, end, output_paths, **kwargs)
+    monkeypatch.setattr(plotter, "render_locus", render)
+    plotter.main(argv)
+    row = pd.read_csv(root / "manifest.tsv", sep="\t").iloc[0]
+    assert row["status"] == "ok"
+    assert (row["plot_start"], row["plot_end"]) == (0, 16000)
+    assert len(observed) == 1
+    assert observed[0][:2] == (0, 16000)
+    assert set(observed[0][2].values()) == {(4, 4)}
+    assert Path(row["png"]).is_file()
+
+
+def test_missing_sample_a_chromosome_is_not_borrowed_from_b(monkeypatch, tmp_path):
+    root, _, argv, _ = _real_terminal_batch(monkeypatch, tmp_path, None, 20000)
+    observed = []
+    original = plotter.assemble_panels
+    def assemble(locus, settings, sigma, inputs, *rest):
+        observed.append(inputs["sizes"])
+        return original(locus, settings, sigma, inputs, *rest)
+    monkeypatch.setattr(plotter, "assemble_panels", assemble)
+    plotter.main(argv)
+    row = pd.read_csv(root / "manifest.tsv", sep="\t").iloc[0]
+    assert observed == [{}]
+    assert row["status"] == "missing_cooler"
+
+
+@pytest.mark.parametrize("point", [16000, 17000, -1])
+def test_point_outside_full_bin_window_has_specific_manifest_reason(monkeypatch, tmp_path, point):
+    root, batches, argv, _ = _real_terminal_batch(monkeypatch, tmp_path)
+    frame = pd.read_csv(batches, sep="\t")
+    frame.loc[:, "point_bp"] = point
+    frame.to_csv(batches, sep="\t", index=False)
+    monkeypatch.setattr(plotter, "render_locus", lambda *a, **kw: pytest.fail("outside point rendered"))
+    plotter.main(argv)
+    row = pd.read_csv(root / "manifest.tsv", sep="\t").iloc[0]
+    assert row["status"] == "no_coverage"
+    assert row["status_detail"] == "point_outside_full_bin_window"
+
+
+def test_empty_clipped_window_skips_matrix_reads():
+    locus = {"chrom": "chr1", "event_start": 20000, "event_end": 22000}
+    result = plotter.assemble_panels(locus, SETTINGS, 1.0, {"sizes": {"chr1": 2000}},
+                                     "A", "B", {"a": 1e6, "b": 1e6})
+    assert result["status"] == "no_coverage"
+    assert result["panels"] == {}
+
+
+@pytest.mark.parametrize("defect", ["resolution", "start", "end", "shape"])
+@pytest.mark.parametrize("family,side", [("raw", "a"), ("raw", "b"), ("iced", "a"), ("iced", "b")])
+def test_panel_grid_rejects_misaligned_cooler(monkeypatch, tmp_path, defect, family, side):
+    _, _, _, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
+    paths = {"raw": {"a": raw["A"], "b": raw["B"]},
+             "iced": {"a": iced["A"], "b": iced["B"]},
+             "oe": {"a": oe["A"], "b": oe["B"]},
+             "gaps": {"a": {}, "b": {}}, "sizes": chrom_sizes}
+    broken = paths[family][side]["chr1"]
+    def handle(path):
+        result = _FakeCooler(path, {}, chrom_sizes)
+        if path == broken:
+            if defect == "resolution":
+                result.binsize = 2000
+            elif defect == "shape":
+                result.matrix = lambda **kw: _WrongShapeSelector()
+            else:
+                normal = result.bins
+                def bins():
+                    selector = normal()
+                    original = selector.fetch
+                    def fetch(region):
+                        frame = original(region)
+                        frame.loc[frame.index[0], defect] += 1
+                        return frame
+                    selector.fetch = fetch
+                    return selector
+                result.bins = bins
+        return result
+    monkeypatch.setattr(plotter.cooler, "Cooler", handle)
+    monkeypatch.setattr(plotter, "build_panels", lambda *a: pytest.fail("invalid grid reached derived panels"))
+    locus = {"chrom": "chr1", "event_start": 100000, "event_end": 108000, "point_bp": 104000}
+    with pytest.raises(ValueError, match="grid"):
+        plotter.assemble_panels(locus, SETTINGS, 1.0, paths, "A", "B", {"a": 1e6, "b": 1e6})
+
+
+class _WrongShapeSelector:
+    def fetch(self, region):
+        return np.ones((5, 5))
+
+
+class _FakeBinsSelector:
+    def fetch(self, region):
+        chrom, span = region.split(":")
+        lo, hi = map(int, span.split("-"))
+        starts = np.arange(lo, hi, 4000)
+        return pd.DataFrame({"chrom": chrom, "start": starts, "end": starts + 4000})

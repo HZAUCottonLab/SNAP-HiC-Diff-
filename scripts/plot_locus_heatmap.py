@@ -131,13 +131,17 @@ def genome_raw_total(paths, cache=None):
 
 # ── matrix assembly ───────────────────────────────────────────────────────────
 
+def common_chrom_sizes(a: dict, b: dict) -> dict:
+    """Only shared chromosomes, clipped to the shorter sample's length."""
+    return {chrom: min(int(a[chrom]), int(b[chrom])) for chrom in a.keys() & b.keys()}
+
+
 def locus_interval(locus, settings, chrom_sizes):
-    size = int(chrom_sizes[locus.chrom])
-    start = (int(locus.event_start) - settings.context_bp) // settings.resolution * settings.resolution
-    end = -(-(int(locus.event_end) + settings.context_bp) // settings.resolution) * settings.resolution
-    start = max(0, start)
-    end = min(size, end)
-    return start, end
+    resolution = settings.resolution
+    lo = max(0, int(locus.event_start) - settings.context_bp)
+    hi = min(int(chrom_sizes[locus.chrom]), int(locus.event_end) + settings.context_bp)
+    return ((lo + resolution - 1) // resolution * resolution,
+            hi // resolution * resolution)
 
 
 def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None):
@@ -150,11 +154,14 @@ def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None):
         matrix = cache.oe_matrix(path, chrom)
     else:
         matrix = sp.load_npz(path).tocsr()
-    n_bins = matrix.shape[0]
     lo_bin = lo // resolution
-    hi_bin = min(hi // resolution, n_bins)
-    if hi_bin <= lo_bin:
-        raise ValueError(f"empty interval for {chrom}:{lo}-{hi}")
+    hi_bin = hi // resolution
+    if (matrix.shape[0] != matrix.shape[1] or lo < 0 or hi <= lo
+            or lo % resolution or hi % resolution or hi_bin > matrix.shape[0]):
+        raise ValueError(
+            f"O/E grid mismatch for {chrom}:{lo}-{hi} at {resolution} bp: "
+            f"source shape {matrix.shape} does not cover the requested complete bins"
+        )
     block = matrix[lo_bin:hi_bin, lo_bin:hi_bin].tocoo()
     dense = np.zeros(block.shape, dtype=float)
     presence = np.zeros(block.shape, dtype=bool)
@@ -180,6 +187,8 @@ def _gap_bin_mask(path, chrom, lo, hi, resolution, n_bins):
         return mask
     rows = table[(table["chrom"] == chrom) & (table["bin_start"] >= lo) & (table["bin_start"] < hi)]
     for start in rows["bin_start"]:
+        if not np.isfinite(start) or start % resolution:
+            raise ValueError(f"gap grid mismatch for {chrom}: off-grid bin_start {start}")
         local = int(start) // resolution - lo // resolution
         if 0 <= local < n_bins:
             mask[local] = True
@@ -445,6 +454,33 @@ def boundary_spans(frame, chrom, start, end):
     return sorted(set(zip(hits["start"].astype(int), hits["end"].astype(int))))
 
 
+def validate_panel_grids(panels, inputs, chrom, start, end, resolution, cache=None):
+    """Require exact, common complete-bin coordinates before deriving any panels."""
+    expected_starts = np.arange(start, end, resolution)
+    expected_ends = expected_starts + resolution
+    expected_shape = (len(expected_starts), len(expected_starts))
+    for name, matrix in panels.items():
+        if matrix.shape != expected_shape:
+            raise ValueError(f"{name} grid mismatch: shape {matrix.shape}, expected {expected_shape}")
+    for family in ("raw", "iced"):
+        for side in ("a", "b"):
+            path = inputs[family][side][chrom]
+            handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
+            if handle.binsize != resolution:
+                raise ValueError(
+                    f"{family}_{side} grid mismatch: resolution {handle.binsize}, expected {resolution}"
+                )
+            bins = handle.bins().fetch(f"{chrom}:{start}-{end}")
+            if (not np.array_equal(bins["chrom"].astype(str).to_numpy(),
+                                   np.repeat(chrom, len(expected_starts)))
+                    or not np.array_equal(bins["start"].to_numpy(), expected_starts)
+                    or not np.array_equal(bins["end"].to_numpy(), expected_ends)):
+                raise ValueError(
+                    f"{family}_{side} grid mismatch for {chrom}:{start}-{end}: "
+                    "bin coordinates differ from the requested complete-bin grid"
+                )
+
+
 def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals,
                     cache=None):
     chrom = locus["chrom"]
@@ -461,6 +497,10 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
     }
     if width_bins <= 0:
         result["status"] = "no_coverage"
+        return result
+    if not start <= point_bp_for(locus) < end:
+        result["status"] = "no_coverage"
+        result["status_detail"] = "point_outside_full_bin_window"
         return result
     if width_bins > settings.max_bins:
         result["status"] = "too_wide"
@@ -485,7 +525,20 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
         result["status"] = "no_coverage"
         return result
 
-    n_bins = ln_oe_a.shape[0]
+    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"], cache)
+    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"], cache)
+    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end, cache)
+    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end, cache)
+    if raw_a is None or iced_b is None or raw_b is None or iced_a is None:
+        result["status"] = "no_coverage"
+        return result
+    validate_panel_grids(
+        {"raw_a": raw_a, "raw_b": raw_b, "iced_a": iced_a, "iced_b": iced_b,
+         "ln_oe_a": ln_oe_a, "ln_oe_b": ln_oe_b},
+        inputs, chrom, start, end, settings.resolution, cache,
+    )
+
+    n_bins = width_bins
     gap_a = _gap_bin_mask(
         inputs["gaps"]["a"].get(chrom), chrom, start, end, settings.resolution, n_bins
     )
@@ -499,15 +552,6 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
     hard_a = hard_gap_mask(gap_a, n_bins)
     hard_b = hard_gap_mask(gap_b, n_bins)
     delta[hard_a | hard_b] = np.nan
-
-    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"], cache)
-    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"], cache)
-    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end, cache)
-    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end, cache)
-
-    if raw_a is None or iced_b is None or raw_b is None or iced_a is None:
-        result["status"] = "no_coverage"
-        return result
 
     result["panels"] = {
         "raw_a": raw_a, "raw_b": raw_b,
@@ -647,9 +691,12 @@ def main(argv=None):
     # whole-chromosome ln(O/E) matrices move in and out of it as the batch
     # walks through the chromosomes.
     cache = BatchCache()
-    for path in args.iced_a + args.iced_b:
-        handle = cache.cooler(path)
-        inputs["sizes"].update({str(k): int(v) for k, v in handle.chromsizes.items()})
+    sample_sizes = {"a": {}, "b": {}}
+    for side, paths in (("a", args.iced_a), ("b", args.iced_b)):
+        for path in paths:
+            handle = cache.cooler(path)
+            sample_sizes[side].update({str(k): int(v) for k, v in handle.chromsizes.items()})
+    inputs["sizes"] = common_chrom_sizes(sample_sizes["a"], sample_sizes["b"])
 
     raw_totals = {
         "a": genome_raw_total(args.raw_a, cache),
@@ -694,7 +741,8 @@ def main(argv=None):
                 row["plot_start"] = assembled["start"]
                 row["plot_end"] = assembled["end"]
             else:
-                row["status_detail"] = "{}: {}".format(assembled["status"], locus["locus_id"])
+                row["status_detail"] = assembled.get(
+                    "status_detail", "{}: {}".format(assembled["status"], locus["locus_id"]))
                 render_placeholder(
                     paths,
                     "{}: {}".format(assembled["status"], locus["locus_id"]),

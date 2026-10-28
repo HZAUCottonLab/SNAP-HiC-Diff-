@@ -55,7 +55,7 @@ def test_context_prefers_explicit_pairs_override(tmp_path):
     assert context["COMPARISON_SAMPLES"] == {"custom": ("actual_A", "actual_B")}
 
 
-def _fixture(tmp_path):
+def _fixture(tmp_path, chrom_sizes=None):
     root = tmp_path / "fixture"
     root.mkdir()
     for name in ("rules", "scripts", "env"):
@@ -79,19 +79,24 @@ def _fixture(tmp_path):
                evidence_tier="high", discovery_mode="synthetic", insulation_direction="stronger_in_B",
                refinement_direction="valley")
     pd.DataFrame([row]).to_csv(loci, sep="\t", index=False)
-    bins = pd.DataFrame({"chrom": ["chr1"] * 8, "start": np.arange(8) * 4000, "end": (np.arange(8) + 1) * 4000})
-    pixels = pd.DataFrame([(i, j, (i + j) % 7 + 1) for i in range(8) for j in range(i, 8)], columns=["bin1_id", "bin2_id", "count"])
+    chrom_sizes = chrom_sizes or {"H1398": 32000, "L134": 32000}
     for sample in ("H1398", "L134"):
+        size = chrom_sizes[sample]
+        starts = np.arange(0, size, 4000)
+        n_bins = len(starts)
+        bins = pd.DataFrame({"chrom": "chr1", "start": starts, "end": np.minimum(starts + 4000, size)})
+        pixels = pd.DataFrame([(i, j, (i + j) % 7 + 1) for i in range(n_bins) for j in range(i, n_bins)],
+                              columns=["bin1_id", "bin2_id", "count"])
         for folder, suffix in (("raw", ".raw.cool"), ("balanced", "_iced.cool")):
             path = source / folder / sample / f"{sample}__chr1{suffix}"
             path.parent.mkdir(parents=True)
             cooler.create_cooler(str(path), bins, pixels)
             if folder == "balanced":
                 with h5py.File(path, "r+") as handle:
-                    handle["bins"].create_dataset("weight", data=np.ones(8))
+                    handle["bins"].create_dataset("weight", data=np.ones(n_bins))
         oe = source / f"oe/{sample}/{sample}__chr1_oe.npz"
         oe.parent.mkdir(parents=True)
-        sp.save_npz(str(oe), sp.csr_matrix(np.ones((8, 8)) * 0.25))
+        sp.save_npz(str(oe), sp.csr_matrix(np.ones((n_bins, n_bins)) * 0.25))
         gaps = source / f"window_scales/r4000/w100/windows/{sample}/{sample}__chr1_gaps.tsv"
         gaps.parent.mkdir(parents=True)
         gaps.write_text("chrom\tstart\tend\n")
@@ -370,3 +375,19 @@ def test_missing_source_input_fails_without_loading_external_producer(tmp_path):
     assert str(missing) in text
     assert not (root / "UPSTREAM_SENTINEL").exists()
     assert "compute_gap_qc" not in text and "unify_tad_boundaries" not in text
+
+
+@pytest.mark.parametrize("size_a,size_b", [(18000, 20000), (20000, 18000)])
+def test_provenance_backed_workflow_renders_shared_terminal_grid(tmp_path, size_a, size_b):
+    root, cfg, _, heatmaps = _fixture(tmp_path, {"H1398": size_a, "L134": size_b})
+    result, text = _run(root, cfg, heatmaps, "terminal", cluster=False)
+    assert result.returncode == 0, text
+    table = pd.read_csv(heatmaps / "batch_b0000.manifest.tsv", sep="\t", keep_default_na=False)
+    assert table["status"].tolist() == ["ok"]
+    assert table["status_detail"].tolist() == [""]
+    assert table["plot_start"].tolist() == [0]
+    assert table["plot_end"].tolist() == [16000]
+    for fmt in ("png", "pdf"):
+        image = Path(table.iloc[0][fmt])
+        assert image.is_file() and image.stat().st_size
+    assert not (root / "UPSTREAM_SENTINEL").exists()
