@@ -35,5 +35,8 @@ print(pairs[0]["name"])
 PY
 )"
 fi
+# Keep an explicitly selected pairs file in the merged workflow configuration,
+# so comparison discovery and the downstream sample mapping use one source.
+export PAIRS_FILE="${PAIRS_FILE:-}"
 exec bash "$WORKDIR/scripts/cluster/run_locus_heatmaps.dsub" \
     "$COMPARISON" "${SOURCE_OUTDIR:-$OUTDIR_ARG}" "$OUTDIR_ARG" "$CONFIG" "$MODE"

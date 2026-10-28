@@ -41,6 +41,20 @@ def test_context_separates_source_and_output_and_uses_pairs_file(tmp_path):
     assert before == set(tmp_path.rglob("*")), "context construction must not write files"
 
 
+def test_context_prefers_explicit_pairs_override(tmp_path):
+    spec = importlib.util.spec_from_file_location("heatmap_pairs_context", REPO / "scripts/locus_heatmap_workflow.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    default_pairs = tmp_path / "default.yaml"
+    default_pairs.write_text("comparisons:\n- {name: old, sample_a: wrong_A, sample_b: wrong_B}\n")
+    override_pairs = tmp_path / "override.yaml"
+    override_pairs.write_text("comparisons:\n- {name: custom, sample_a: actual_A, sample_b: actual_B}\n")
+    context = module.heatmap_context({"outdir": "output", "resolution": 4000,
+        "window_compare": {"pairs_file": str(default_pairs)},
+        "locus_heatmap_pairs_file": str(override_pairs)}, REPO)
+    assert context["COMPARISON_SAMPLES"] == {"custom": ("actual_A", "actual_B")}
+
+
 def _fixture(tmp_path):
     root = tmp_path / "fixture"
     root.mkdir()

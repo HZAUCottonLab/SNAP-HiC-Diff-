@@ -57,6 +57,22 @@ elif ! SHARED_CONDA_PREFIX="$(find_shared_conda "$WORKDIR")"; then
     exit 1
 fi
 cd "$WORKDIR"
+PREBUILT_ENVIRONMENT="$(python3 - "$WORKDIR" "$SHARED_CONDA_PREFIX" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+from locus_heatmap_workflow import prebuilt_heatmap_environment
+try:
+    print(prebuilt_heatmap_environment(sys.argv[1], sys.argv[2]))
+except (OSError, ValueError) as error:
+    print(f"ERROR: {error}", file=sys.stderr)
+    raise SystemExit(1)
+PY
+)"
+SNAKEMAKE_PAIRS_ARGS=()
+if [[ -n "${PAIRS_FILE:-}" ]]; then
+    SNAKEMAKE_PAIRS_ARGS=("locus_heatmap_pairs_file=$PAIRS_FILE")
+fi
 RESOLUTION="$(python3 - "$CONFIG_YAML" <<'PY'
 import sys, yaml
 with open(sys.argv[1]) as handle:
@@ -66,13 +82,13 @@ PY
 REPORT="${OUTPUT_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/locus_heatmaps/prune_report.tsv"
 export CONDA_OFFLINE=true CONDA_ENVS_PATH="$SHARED_CONDA_PREFIX"
 mkdir -p logs/cluster
-printf 'Comparison: %s\nSource: %s\nReport: %s\n' "$COMPARISON" "$SOURCE_OUTDIR" "$REPORT"
+printf 'Comparison: %s\nSource: %s\nReport: %s\nPrebuilt environment: %s\n' "$COMPARISON" "$SOURCE_OUTDIR" "$REPORT" "$PREBUILT_ENVIRONMENT"
 snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
     --snakefile "$WORKDIR/Snakefile.locus_heatmap" \
     --executor cluster-generic --use-conda --conda-prefix "$SHARED_CONDA_PREFIX" \
     --local-cores 1 --cores 1 --jobs 2 \
     --configfile "$CONFIG_YAML" \
-    --config "outdir=$OUTPUT_OUTDIR" "locus_heatmap_source_outdir=$SOURCE_OUTDIR" \
+    --config "outdir=$OUTPUT_OUTDIR" "locus_heatmap_source_outdir=$SOURCE_OUTDIR" "${SNAKEMAKE_PAIRS_ARGS[@]}" \
     --latency-wait 180 --keep-going \
     --cluster-generic-submit-cmd "bash config/dsub_submit.sh {threads} {rulename}" \
     --cluster-generic-status-cmd "bash config/dsub_status.sh" \
