@@ -225,11 +225,14 @@ TAD-based — per user decision.
 **Per figure, shared between A and B. Not global across loci.** — user decision
 2026-10-26.
 
-- Columns 1–6: one `Normalize` shared by rows A and B, from pooled P2–P98 of
-  that figure's finite cells in that column. Masked/unavailable cells render
-  grey `0.85`. This matches the existing convention in
-  `scripts/plot_is_change_loci.py:160-168`.
-- Column 7 (Δ): symmetric P1–P99, `RdBu_r`-style diverging, `0` at white.
+- Columns 1–6 each share the same `Normalize` object between A and B within
+  that figure. Raw and ICE use pooled finite-cell P2–P98 limits. Signed
+  Ln(O/E), Fill gap, Z-score and Gaussian use symmetric limits
+  `[-max(abs(P2), abs(P98)), +max(abs(P2), abs(P98))]`, centred at zero.
+  Masked/unavailable cells render grey `0.85`.
+- Column 7 (Δ): symmetric `±max(abs(P1), abs(P99))`, `RdBu_r`-style diverging,
+  `0` at white. The approved 2026-10-28 repair preserves these existing colour
+  formulas; this paragraph reconciles the earlier all-six pooled-bounds wording.
 - Colourbar geometry (length, tick count, position above the column) is
   identical across figures even though the numeric extents differ, so figures
   can be laid side by side without re-laying them out.

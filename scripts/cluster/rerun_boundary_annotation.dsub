@@ -10,7 +10,8 @@
 # carries both sample ids, and every path follows from it.
 #
 # Usage:
-#   dsub -s scripts/cluster/rerun_boundary_annotation.dsub -a "<comparison>"
+#   dsub -q arm -aa -R 'cpu=2' bash scripts/cluster/rerun_boundary_annotation.dsub <comparison>
+#   # Only inside an already allocated compute job:
 #   COMPARISON=H1398_vs_L134 bash scripts/cluster/rerun_boundary_annotation.dsub
 #
 # When no comparison is given, the first pair in data/window_compare_pairs.yaml

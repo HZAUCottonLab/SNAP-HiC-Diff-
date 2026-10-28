@@ -212,7 +212,8 @@ def test_vectorized_fill_matches_the_reference_loop():
     both = np.isfinite(reference) & np.isfinite(vectorized)
     differing = both & ~np.isclose(reference, vectorized, atol=1e-10)
     for y, x in zip(*np.where(differing)):
-        distances = np.sqrt((y - src_y) ** 2 + (x - src_x) ** 2)
+        distances = (np.sqrt((y - src_y) ** 2 + (x - src_x) ** 2)
+                     - 0.5 * (src_y == y) - 0.5 * (src_x == x))
         nearest = distances.min()
         tied_values = set(source_values[distances == nearest])
         assert round(reference[y, x], 10) in tied_values
@@ -991,3 +992,80 @@ def test_placeholder_write_failure_keeps_failed_diagnostic(monkeypatch, tmp_path
     table = pd.read_csv(root / 'batch_b0000.failed.tsv', sep='\t')
     assert table['status'].tolist() == ['failed']
     assert 'disk write failure' in table.iloc[0]['status_detail']
+
+
+def test_weighted_fill_prefers_unique_same_row_minimum():
+    from sliding_window import _fill_gaps_2d_nearest
+    matrix = np.full((16, 16), np.nan)
+    matrix[5, 13] = matrix[13, 5] = 1.0
+    matrix[7, 12] = matrix[12, 7] = 2.0
+    gap = np.zeros(16, dtype=bool)
+    assert _fill_gaps_2d_nearest(matrix, gap)[5, 10] == 1.0
+    assert plotter.fill_gaps_vectorized(matrix, gap)[5, 10] == 1.0
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_weighted_lookup_sparse_asymmetric_and_tied_sources(seed):
+    rng = np.random.default_rng(seed)
+    source = rng.random((19, 23)) < 0.035
+    source[3, 8] = source[5, 6] = True
+    target = ~source
+    yy, xx = plotter._nearest_source_indices(source, target)
+    sy, sx = np.where(source)
+    for y, x, actual_y, actual_x in zip(*np.where(target), yy, xx):
+        score = np.hypot(sy-y, sx-x) - 0.5*(sy == y) - 0.5*(sx == x)
+        actual = np.hypot(actual_y-y, actual_x-x) - 0.5*(actual_y == y) - 0.5*(actual_x == x)
+        assert actual == pytest.approx(score.min())
+
+
+@pytest.mark.parametrize("value", [0.0, np.nan])
+@pytest.mark.parametrize("gap_bins", [[], [3], [3, 4], [3, 4, 5]])
+def test_weighted_fill_empty_zero_and_exact_masks(value, gap_bins):
+    from sliding_window import _fill_gaps_2d_nearest
+    matrix = np.full((12, 12), value)
+    gap = np.zeros(12, dtype=bool)
+    gap[gap_bins] = True
+    assert np.allclose(plotter.fill_gaps_vectorized(matrix, gap),
+                       _fill_gaps_2d_nearest(matrix, gap), equal_nan=True)
+
+
+def test_rendered_asymmetric_signed_columns_share_zero_centred_norm(monkeypatch, tmp_path):
+    captured = {}
+    monkeypatch.setattr(plotter, "_save", lambda figure, paths, dpi: captured.update(figure=figure))
+    panels = _synthetic_panels()
+    for key in panels:
+        panels[key] = np.linspace(-1, 5, 16).reshape(4, 4)
+    for key in ("raw_a", "raw_b", "iced_a", "iced_b"):
+        panels[key] = np.linspace(1, 5, 16).reshape(4, 4)
+    locus = {"comparison": "A_vs_B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
+             "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high"}
+    plotter.render_locus(panels, SETTINGS, locus, "A", "B", [], [], 0, 16000,
+                        {"png": str(tmp_path / "norm.png")}, point_bp=6000)
+    images = [axis.images[0] for axis in captured["figure"].axes if axis.images]
+    assert len(images) == 13
+    for column in range(6):
+        norm = images[2*column].norm
+        assert norm is images[2*column+1].norm
+        if column >= 2:
+            assert (norm.vmin, norm.vmax) == pytest.approx((-5.0, 5.0))
+        else:
+            assert (norm.vmin, norm.vmax) == pytest.approx((1.0, 5.0))
+    assert (images[-1].norm.vmin, images[-1].norm.vmax) == pytest.approx((-5.0, 5.0))
+    plt.close(captured["figure"])
+
+
+def test_too_wide_manifest_preserves_aligned_interval_and_limit(monkeypatch, tmp_path):
+    root, _, config, argv = _snapshot_main(monkeypatch, tmp_path)
+    from dataclasses import replace
+    settings = replace(SETTINGS, context_bp=8000, max_bins=2)
+    original_assemble = plotter.assemble_panels
+    def assemble(locus, *args):
+        return original_assemble(locus, settings, 1.0, {"sizes": {"chr1": 1_000_000}},
+                                 "A", "B", {})
+    monkeypatch.setattr(plotter, "assemble_panels", assemble)
+    monkeypatch.setattr(plotter, "render_placeholder", lambda *a: None)
+    plotter.main(argv)
+    row = pd.read_csv(root / "manifest.tsv", sep="\t").iloc[0]
+    assert row.status == "too_wide"
+    assert (row.plot_start, row.plot_end) == (92000, 116000)
+    assert "width_bins=6" in row.status_detail and "max_bins=2" in row.status_detail

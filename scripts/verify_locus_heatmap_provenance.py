@@ -3,6 +3,12 @@
 
 Recovery establishes a new source baseline, not historical byte identity. Only
 small direct tables are rehashed by rendering; mcool hashes are recorded once.
+
+Point-map distance semantics v2 default to signed nearest edge (inside zero,
+before point-start, after point-end; the right endpoint is outside at zero).
+Explicit legacy_min_endpoint replay reproduces the v1 historical metadata bug
+only for comparison. It never changes classification or the immutable source;
+a separate corrected map records the current producer's geometry-based values.
 """
 import argparse
 from collections import Counter
@@ -236,7 +242,10 @@ def source_paths(source, comparison, resolution):
             'matching_qc': str(event_root / f'{comparison}.matching_qc.tsv')}
 
 
-def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, tolerance):
+def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, tolerance,
+                         edge_distance_convention='nearest', metadata=None, corrected_map_path=None):
+    if edge_distance_convention not in ('nearest', 'legacy_min_endpoint'):
+        raise ValueError(f'unknown point-map edge-distance convention: {edge_distance_convention}')
     diffs, maps = [], []
     for tier in ('primary', 'preliminary'):
         frame = _table(paths[tier], (*ANNOTATION_KEYS, *POINT_STATE_COLUMNS))
@@ -254,6 +263,27 @@ def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, to
         maps.append(mapping)
     old_map = _table(paths['point_map'], POINT_BOUNDARY_COLUMNS)
     rebuilt_map = pd.concat(maps, ignore_index=True)
+    # This map was reconstructed from the point and individual unified interval,
+    # never from possibly erroneous coordinates in the historical map.
+    before = rebuilt_map['locus_summit'] < rebuilt_map['start']
+    details = {'point_map_edge_distance_semantics_version': 2,
+               'point_map_edge_distance_convention': edge_distance_convention,
+               'legacy_formula_affected_rows': int(before.sum()),
+               'known_legacy_error_count': int(before.sum()) if edge_distance_convention == 'legacy_min_endpoint' else 0,
+               'corrected_point_map_convention': 'nearest'}
+    if corrected_map_path is not None:
+        corrected_map_path = Path(corrected_map_path).resolve()
+        if corrected_map_path in {Path(path).resolve() for path in paths.values()}:
+            raise ValueError('corrected point map must not overwrite source tables')
+        atomic_write_tsv(rebuilt_map, corrected_map_path, POINT_BOUNDARY_COLUMNS)
+        details.update(corrected_point_map_path=str(corrected_map_path),
+                       corrected_point_map_sha256=sha256(corrected_map_path))
+    if metadata is not None:
+        metadata.update(details)
+    if edge_distance_convention == 'legacy_min_endpoint':
+        rebuilt_map = rebuilt_map.copy()
+        rebuilt_map.loc[before, 'edge_distance_bp'] = (
+            rebuilt_map.loc[before, 'locus_summit'] - rebuilt_map.loc[before, 'end'])
     diffs.extend(compare_frames(old_map, rebuilt_map, POINT_BOUNDARY_COLUMNS,
         ('comparison', 'locus_key', 'sample', 'boundary_id'), 'point_map'))
     events = _table(paths['events'], BOUNDARY_EVENT_COLUMNS, ('boundary_event_id',))
@@ -382,7 +412,10 @@ def recover(args):
         report['source_hashes'] = {key: sha256(path) for key, path in paths.items()}
         if report['source_hashes'] != initial_hashes:
             raise ValueError('source tables changed during recovery')
-        diffs = verify_compatibility(paths, boundaries, args.comparison, samples, settings.base_bin_bp, relevant['shift_tolerance_bp'])
+        diffs = verify_compatibility(paths, boundaries, args.comparison, samples, settings.base_bin_bp,
+            relevant['shift_tolerance_bp'],
+            edge_distance_convention=getattr(args, 'point_map_edge_distance_convention', 'nearest'),
+            metadata=report, corrected_map_path=report_path.with_suffix('.corrected-point-map.tsv'))
         if {key: sha256(path) for key, path in paths.items()} != initial_hashes:
             raise ValueError('source tables changed during compatibility checking')
         checks = Counter(row[0] for row in diffs)
@@ -408,6 +441,8 @@ def main(argv=None):
         parser.add_argument('--' + option, required=True)
     parser.add_argument('--code-provenance', help='submission snapshot directory for workers without Git')
     parser.add_argument('--reuse-recovery-report', help='verify small tables using an explicitly bound existing recovery baseline')
+    parser.add_argument('--point-map-edge-distance-convention', choices=('nearest', 'legacy_min_endpoint'),
+                        default='nearest', help='explicit historical metadata replay; current nearest-edge semantics are the default')
     return recover(parser.parse_args(argv))
 
 

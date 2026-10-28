@@ -570,3 +570,21 @@ def test_annotation_cli_preserves_input_columns_before_annotation_columns(tmp_pa
     )
     assert observed.loc[0, "region_id"] == "r1"
     assert observed.loc[0, "boundary_event_id"] == "e1"
+
+
+@pytest.mark.parametrize("scales,expected_masked,expected_rescued", [([32000], 0, 1),
+    ([32000, 60000, 120000], 1, 0), ([], 0, 0)])
+def test_producer_to_qc_keeps_mask_overlap_and_rescue_evidence(scales, expected_masked, expected_rescued):
+    from is_boundary_annotation import annotation_qc
+    loci = pd.DataFrame([_locus(region_id="multi", support_scales="32000,60000,120000")])
+    events = pd.DataFrame([_event()], columns=BOUNDARY_EVENT_COLUMNS)
+    strength = pd.DataFrame([_strength()], columns=STRENGTH_SUMMARY_COLUMNS)
+    mask = _scaled_masked([("chr1", 100000, 104000, "FLANK_COVERAGE", scale) for scale in scales])
+    annotated = annotate_loci(loci, events, strength, mask,
+        type("S", (), {"base_bin_bp": 4000})(), is_change_settings=_ChangeSettings())
+    assert annotated.iloc[0].position_state == ("ambiguous" if expected_masked else "conserved")
+    qc = annotation_qc(annotated, annotated.iloc[:0], events,
+                      pd.DataFrame({"robust_z": [1.0]}), strength).set_index("metric")["value"]
+    assert qc["masked_loci"] == expected_masked
+    assert qc["mask_rescued_loci"] == expected_rescued
+    assert qc["mask_overlapping_loci"] == int(bool(scales))

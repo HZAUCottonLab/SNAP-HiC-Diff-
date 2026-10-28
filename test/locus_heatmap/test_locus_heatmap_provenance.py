@@ -191,7 +191,8 @@ def test_submission_snapshot_binds_untracked_code(tmp_path, monkeypatch):
         provenance.code_metadata(snapshot)
 
 
-def test_recovery_cli_without_worker_git_writes_final_report(provenance_fixture, monkeypatch):
+@pytest.mark.parametrize("convention", ["nearest", "legacy_min_endpoint"])
+def test_recovery_cli_without_worker_git_writes_final_report(provenance_fixture, monkeypatch, convention):
     paths, tables, config, report, unified = provenance_fixture
     repo = config.parent
     original_repo = Path(__file__).resolve().parents[2]
@@ -220,11 +221,26 @@ def test_recovery_cli_without_worker_git_writes_final_report(provenance_fixture,
     monkeypatch.setattr(provenance, '_mcool_metadata', lambda *args: (
         ['chr1'], {'chr1': 20000}, pd.DataFrame({'chrom': ['chr1'], 'start': [4000], 'end': [8000], 'weight': [1.0]})))
     monkeypatch.setattr(provenance, 'unify_boundaries', lambda *args, **kwargs: tables['a'])
+    template = pd.read_csv(paths['primary'], sep='\t')
+    template['summit'] = 0
+    annotated, mapping = attach_point_state(template, tables['a'], tables['b'], 'A', 'B', 'A_vs_B', 4000, 12000)
+    for tier in ('primary', 'preliminary'):
+        annotated.to_csv(paths[tier], sep='\t', index=False)
+    mapping = pd.concat([mapping, mapping], ignore_index=True)
+    mapping['edge_distance_bp'] = -8000 if convention == 'legacy_min_endpoint' else -4000
+    mapping.to_csv(paths['point_map'], sep='\t', index=False)
     code = provenance.main(['--config', str(config), '--source-outdir', str(source), '--comparison', 'A_vs_B',
-        '--output-dir', str(repo / 'recovered'), '--report', str(report), '--code-provenance', str(snapshot)])
+        '--output-dir', str(repo / 'recovered'), '--report', str(report), '--code-provenance', str(snapshot),
+        '--point-map-edge-distance-convention', convention])
     final = json.loads(report.read_text())
     assert code == 0 and final['compatible'] is True and final['stage'] == 'complete'
     assert final['historical_byte_identity'] == 'unknown'
+    assert final['point_map_edge_distance_convention'] == convention
+    assert final['point_map_edge_distance_semantics_version'] == 2
+    assert final['known_legacy_error_count'] == (4 if convention == 'legacy_min_endpoint' else 0)
+    assert final['legacy_formula_affected_rows'] == 4
+    assert final['corrected_point_map_sha256'] == provenance.sha256(final['corrected_point_map_path'])
+    assert pd.read_csv(final['corrected_point_map_path'], sep='\t')['edge_distance_bp'].eq(-4000).all()
     assert final['code_commit'] == 'b' * 40
     assert len(final['mcool_hashes']) == 2
     assert not pd.read_csv(final['differences_path'], sep='\t').shape[0]
@@ -287,3 +303,55 @@ def test_reuse_requires_exact_scientific_and_boundary_baseline(provenance_fixtur
     current['source_hashes'] = {**report['source_hashes'], 'primary': 'changed'}
     with pytest.raises(ValueError, match='source_hashes'):
         provenance.reuse_recovery(current, report_path, config.parent, ('A', 'B'))
+
+
+@pytest.mark.parametrize("corrupt", [None, "center_offset_bp", "start", "inside", "multiplicity"])
+def test_explicit_legacy_replay_preserves_all_fields_and_corrected_sidecar(provenance_fixture, tmp_path, corrupt):
+    paths, tables, *_ = provenance_fixture
+    template = pd.read_csv(paths["primary"], sep="\t")
+    template["summit"] = 0
+    annotated, mapping = attach_point_state(template, tables["a"], tables["b"], "A", "B", "A_vs_B", 4000, 12000)
+    for tier in ("primary", "preliminary"):
+        annotated.to_csv(paths[tier], sep="\t", index=False)
+    corrected = pd.concat([mapping, mapping], ignore_index=True)
+    # Independent geometry: point 0 lies before [4000,8000).
+    corrected["edge_distance_bp"] = -4000
+    legacy = corrected.copy()
+    legacy["edge_distance_bp"] = -8000
+    if corrupt == "multiplicity":
+        legacy = legacy.iloc[:-1]
+    elif corrupt:
+        legacy.loc[0, corrupt] = False if corrupt == "inside" else 123
+        if corrupt == "inside":
+            legacy.loc[0, corrupt] = True
+    legacy.to_csv(paths["point_map"], sep="\t", index=False)
+    source_hash = provenance.sha256(paths["point_map"])
+    assert provenance.verify_compatibility(paths, tables, "A_vs_B", ("A", "B"), 4000, 12000)
+    metadata = {}
+    sidecar = tmp_path / "corrected.tsv"
+    differences = provenance.verify_compatibility(paths, tables, "A_vs_B", ("A", "B"), 4000, 12000,
+        edge_distance_convention="legacy_min_endpoint", metadata=metadata, corrected_map_path=sidecar)
+    assert bool(differences) == bool(corrupt)
+    assert metadata["point_map_edge_distance_convention"] == "legacy_min_endpoint"
+    assert metadata["known_legacy_error_count"] == 4
+    assert metadata["corrected_point_map_sha256"] == provenance.sha256(sidecar)
+    actual = pd.read_csv(sidecar, sep="\t")
+    assert provenance.compare_frames(corrected, actual, POINT_BOUNDARY_COLUMNS,
+        ("comparison", "locus_key", "sample", "boundary_id"), "corrected") == []
+    assert provenance.sha256(paths["point_map"]) == source_hash
+
+
+def test_replay_rejects_unknown_distance_convention(provenance_fixture):
+    paths, tables, *_ = provenance_fixture
+    with pytest.raises(ValueError, match="convention"):
+        provenance.verify_compatibility(paths, tables, "A_vs_B", ("A", "B"), 4000, 12000,
+                                       edge_distance_convention="guess")
+
+
+def test_corrected_map_cannot_overwrite_original_source(provenance_fixture):
+    paths, tables, *_ = provenance_fixture
+    original = Path(paths['point_map']).read_bytes()
+    with pytest.raises(ValueError, match='must not overwrite'):
+        provenance.verify_compatibility(paths, tables, 'A_vs_B', ('A', 'B'), 4000, 12000,
+                                       corrected_map_path=paths['point_map'])
+    assert Path(paths['point_map']).read_bytes() == original

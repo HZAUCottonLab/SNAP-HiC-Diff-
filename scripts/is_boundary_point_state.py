@@ -151,7 +151,7 @@ def point_rows(locus, boundary_index, sample, comparison, base_bin_bp):
             "center_bp": center,
             "inside": bool(start <= point < end),
             "center_offset_bp": point - center,
-            "edge_distance_bp": 0 if start <= point < end else min(point - start, point - end),
+            "edge_distance_bp": 0 if start <= point < end else (point - start if point < start else point - end),
             "signal_support": item.signal_support,
             "support_resolutions": item.support_resolutions,
             "n_supporting_resolutions": int(item.n_supporting_resolutions),

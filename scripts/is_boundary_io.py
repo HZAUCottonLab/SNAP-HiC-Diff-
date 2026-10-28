@@ -46,7 +46,7 @@ ANNOTATION_COLUMNS = (
     "strength_support_bands", "is_consistency_state", "evidence_tier", "boundary_a_id",
     "boundary_b_id", "shift_bp", "signal_support_a", "signal_support_b",
     "resolution_support_a", "resolution_support_b", "n_boundary_candidates",
-    "jitter_threshold_bp", "max_shift_bp", "annotation_reason",
+    "jitter_threshold_bp", "max_shift_bp", "annotation_reason", "mask_overlap_reasons",
 )
 STRENGTH_LONG_COLUMNS = (
     "comparison", "boundary_event_id", "chrom", "position_state",

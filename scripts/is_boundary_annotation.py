@@ -269,6 +269,7 @@ def annotate_loci(loci, events, strength_summary, masked, settings, tad_unevalua
     for locus in loci.itertuples(index=False):
         local_events = ordered[ordered["chrom"].eq(locus.chrom)]
         ids = associated_event_ids(locus, local_events, settings.base_bin_bp)
+        raw_mask_reasons = _mask_reasons(locus, masked, settings.base_bin_bp)
         mask_reasons = _mask_reasons(
             locus, masked, settings.base_bin_bp, is_change_settings
         )
@@ -318,6 +319,7 @@ def annotate_loci(loci, events, strength_summary, masked, settings, tad_unevalua
             "evidence_tier": "",
             "n_boundary_candidates": len(selected_ids),
             "annotation_reason": reason,
+            "mask_overlap_reasons": ",".join(raw_mask_reasons),
         }
         tier_row = pd.Series({
             **locus._asdict(), **annotation,
@@ -349,8 +351,12 @@ def summarize_annotations(primary, preliminary):
 def annotation_qc(primary, preliminary, events, strength_long, strength_summary):
     """Return concise evaluability and sensitivity diagnostics for annotation outputs."""
     loci = pd.concat((primary, preliminary), ignore_index=True)
-    mask_overlap = loci["annotation_reason"].str.startswith("mask_overlap:", na=False)
-    ambiguous_mask = mask_overlap & loci["position_state"].eq("ambiguous")
+    blocking_mask = loci["annotation_reason"].str.startswith("mask_overlap:", na=False)
+    # New producer output retains raw overlap evidence even after scale rescue.
+    # Legacy tables lack that evidence, so retain their existing QC semantics.
+    mask_overlap = (loci["mask_overlap_reasons"].fillna("").ne("")
+                    if "mask_overlap_reasons" in loci else blocking_mask)
+    ambiguous_mask = blocking_mask & loci["position_state"].eq("ambiguous")
     rows = [
         # ``masked_loci`` counts loci whose state actually became ambiguous
         # because every supporting scale was masked.  The raw number of loci

@@ -196,16 +196,36 @@ def _gap_bin_mask(path, chrom, lo, hi, resolution, n_bins):
 
 
 def _nearest_source_indices(source_mask, target_mask):
-    """Indices of the Euclidean-nearest source for every target cell.
+    """Minimise the reference Euclidean score with 0.5 row/column discounts.
 
-    Equivalent to the double loop in `sliding_window._interpolate_2d_nearest`,
-    which is O(targets x sources) and takes minutes on a 150-250 bin locus
-    window. This runs in O(n^2) via a distance transform.
+    An ordinary EDT candidate covers all unaligned sources. Only a source on
+    the target's row or column can improve it through a discount; directional
+    scans provide those candidates. Work and memory stay O(matrix cells),
+    rather than O(targets * sources). Equal weighted minima may break ties
+    differently from the reference's row-major scan.
     """
     from scipy.ndimage import distance_transform_edt
 
     indices = distance_transform_edt(~source_mask, return_distances=False, return_indices=True)
-    return indices[0][target_mask], indices[1][target_mask]
+    y, x = np.where(target_mask)
+    best_y, best_x = indices[0][target_mask], indices[1][target_mask]
+    best_score = (np.hypot(y - best_y, x - best_x)
+                  - 0.5 * (y == best_y) - 0.5 * (x == best_x))
+    for axis in (0, 1):
+        size = source_mask.shape[axis]
+        coordinate = np.arange(size).reshape((-1, 1) if axis == 0 else (1, -1))
+        before = np.maximum.accumulate(np.where(source_mask, coordinate, -size), axis=axis)
+        after = np.flip(np.minimum.accumulate(
+            np.flip(np.where(source_mask, coordinate, 2 * size), axis=axis), axis=axis), axis=axis)
+        target_coordinate = y if axis == 0 else x
+        for candidates in (before, after):
+            candidate = candidates[target_mask]
+            score = np.abs(target_coordinate - candidate) - 0.5
+            better = (candidate >= 0) & (candidate < size) & (score < best_score)
+            best_y[better] = candidate[better] if axis == 0 else y[better]
+            best_x[better] = x[better] if axis == 0 else candidate[better]
+            best_score[better] = score[better]
+    return best_y, best_x
 
 
 def fill_gaps_vectorized(sub_oe, gap_mask):
@@ -504,6 +524,8 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
         return result
     if width_bins > settings.max_bins:
         result["status"] = "too_wide"
+        result["status_detail"] = (f"too_wide: interval=[{start},{end}); "
+                                   f"width_bins={width_bins}; max_bins={settings.max_bins}")
         return result
 
     for key in ("raw", "iced", "oe"):
@@ -712,6 +734,8 @@ def main(argv=None):
                 locus, settings, sigma, inputs, sample_a, sample_b, raw_totals, cache
             )
             row["status"] = assembled["status"]
+            row["plot_start"] = assembled.get("start", "")
+            row["plot_end"] = assembled.get("end", "")
             if assembled["status"] == "ok":
                 boundaries_a, boundaries_b = [boundary_spans(
                     boundary_index[side].get(locus["chrom"], validated[side].iloc[:0]),
@@ -723,8 +747,6 @@ def main(argv=None):
                     assembled["start"], assembled["end"], paths,
                     point_bp=point_bp_for(locus),
                 )
-                row["plot_start"] = assembled["start"]
-                row["plot_end"] = assembled["end"]
             else:
                 row["status_detail"] = assembled.get(
                     "status_detail", "{}: {}".format(assembled["status"], locus["locus_id"]))

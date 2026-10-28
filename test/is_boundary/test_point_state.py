@@ -136,3 +136,14 @@ def test_shift_never_crosses_chromosomes():
         2: {"state": GAINED, "chrom": "A03", "point": 101000, "direction": "valley"},
     }
     assert mark_shifts(states, tolerance_bp=12000) == {}
+
+
+@pytest.mark.parametrize("point,signed,inside", [(96000, -4000, False), (100000, 0, True),
+    (104000, 0, True), (108000, 0, False), (112000, 4000, False)])
+def test_map_signed_nearest_edge_and_half_open_endpoints(point, signed, inside):
+    index = BoundaryIndex(_boundaries([("A02", 100000, 108000, "b1")]))
+    rows, hits, distance, _, _ = point_rows(_locus(summit=point), index, "A", "A_vs_B", 4000)
+    assert rows[0]["edge_distance_bp"] == signed
+    assert rows[0]["inside"] is inside
+    assert distance == abs(signed)
+    assert hits == int(inside)
