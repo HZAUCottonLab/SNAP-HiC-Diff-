@@ -25,6 +25,22 @@ def test_output_paths_only_checks_requested_formats(tmp_path):
     assert plotter.output_paths({"locus_id": "x", "png": png, "pdf": float("nan")}, ("png",)) == {"png": png}
 
 
+@pytest.mark.parametrize('kind', ['directory_image', 'non_directory_parent', 'non_directory_root'])
+def test_output_paths_rejects_blocked_nonregular_destination(tmp_path, kind):
+    root = tmp_path / 'figures'
+    root.mkdir()
+    image = root / 'batch' / 'image.png'
+    if kind == 'directory_image':
+        image.mkdir(parents=True)
+    elif kind == 'non_directory_parent':
+        image.parent.write_bytes(b'blocked parent')
+    else:
+        root.rmdir()
+        root.write_bytes(b'blocked root')
+    with pytest.raises(ValueError, match='output'):
+        plotter.output_paths({'locus_id': 'x', 'png': str(image)}, ('png',), root)
+
+
 @pytest.mark.parametrize("name", ["../escape.png", "wrong.pdf", "link/x.png"])
 def test_output_paths_rejects_wrong_suffix_or_output_root_escape(tmp_path, name):
     outside = tmp_path.parent / (tmp_path.name + "-outside")
@@ -580,8 +596,14 @@ def test_placeholder_manifest_records_reason(monkeypatch, tmp_path, failure):
         return {"status": "no_coverage"}
     monkeypatch.setattr(plotter, "assemble_panels", assemble)
     monkeypatch.setattr(plotter, "render_placeholder", lambda *a: None)
-    plotter.main(argv)
-    row = pd.read_csv(root / "manifest.tsv", sep="\t", keep_default_na=False).iloc[0]
+    exit_code = plotter.main(argv)
+    if failure == "exception":
+        assert exit_code == 1
+        assert not (root / "manifest.tsv").exists()
+        manifest = root / "batch_b0000.failed.tsv"
+    else:
+        manifest = root / "manifest.tsv"
+    row = pd.read_csv(manifest, sep="\t", keep_default_na=False).iloc[0]
     assert row["status_detail"]
     expected = {"no_coverage": "no_coverage", "missing_weight": "weights absent", "exception": "scientific failure"}[failure]
     assert expected in row["status_detail"]
@@ -951,3 +973,21 @@ class _FakeBinsSelector:
         lo, hi = map(int, span.split("-"))
         starts = np.arange(lo, hi, 4000)
         return pd.DataFrame({"chrom": chrom, "start": starts, "end": starts + 4000})
+
+
+@pytest.mark.parametrize('reason', ['no_coverage', 'missing_weight'])
+def test_placeholder_write_failure_keeps_failed_diagnostic(monkeypatch, tmp_path, reason):
+    root, _, _, argv = _snapshot_main(monkeypatch, tmp_path)
+    def assemble(*args):
+        if reason == 'missing_weight':
+            raise plotter.MissingWeightError('no weights')
+        return {'status': reason}
+    def failed_write(*args):
+        raise OSError('disk write failure')
+    monkeypatch.setattr(plotter, 'assemble_panels', assemble)
+    monkeypatch.setattr(plotter, 'render_placeholder', failed_write)
+    assert plotter.main(argv) == 1
+    assert not (root / 'manifest.tsv').exists()
+    table = pd.read_csv(root / 'batch_b0000.failed.tsv', sep='\t')
+    assert table['status'].tolist() == ['failed']
+    assert 'disk write failure' in table.iloc[0]['status_detail']

@@ -192,3 +192,58 @@ def write_json_if_changed(path: Path, payload: dict) -> bool:
         temporary.unlink(missing_ok=True)
         raise
     return True
+
+
+def plain_output_path(path, root):
+    """Keep lexical paths inside root, rejecting links before any resolution."""
+    import os
+    path, root = Path(path), Path(root)
+    if '..' in path.parts:
+        raise ValueError(f'output path contains traversal: {path}')
+    path = Path(os.path.abspath(path))
+    root = Path(os.path.abspath(root))
+    if not path.is_relative_to(root):
+        raise ValueError(f'output path escapes output root: {path}')
+    current = root
+    if current.is_symlink():
+        raise ValueError(f'symlink output root: {current}')
+    if current.exists() and not current.is_dir():
+        raise ValueError(f'output root is not a directory: {current}')
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f'symlink output path: {current}')
+        if current.exists():
+            if current != path and not current.is_dir():
+                raise ValueError(f'output path parent is not a directory: {current}')
+            if current == path and not current.is_file():
+                raise ValueError(f'output path is not a regular file: {current}')
+    return path
+
+
+def output_paths(locus, formats, output_root=None):
+    """Validate requested scalar destinations before rendering or auditing."""
+    result = {}
+    for fmt in formats:
+        value = locus.get(fmt)
+        if value is None or pd.isna(value) or not str(value).strip():
+            raise ValueError(f"locus {locus['locus_id']} missing {fmt} output path")
+        path = Path(str(value).strip())
+        if path.suffix.lower() != '.' + fmt:
+            raise ValueError(f"locus {locus['locus_id']} {fmt} output path has wrong suffix: {path}")
+        if output_root is not None:
+            plain_output_path(path, output_root)
+        result[fmt] = str(path)
+    return result
+
+
+def reject_output_symlinks(root):
+    """Check every entry, including non-images and dangling/directory links."""
+    import os
+    root = Path(root)
+    plain_output_path(root, root)
+    for directory, directories, files in os.walk(root, followlinks=False):
+        for name in directories + files:
+            path = Path(directory) / name
+            if path.is_symlink():
+                raise ValueError(f'symlink in output root: {path}')

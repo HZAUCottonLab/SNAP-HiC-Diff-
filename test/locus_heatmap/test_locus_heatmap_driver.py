@@ -85,11 +85,16 @@ def test_old_wrapper_honors_string_preview_switch(tmp_path, dry_run):
         assert "DRY_RUN must be 0 or 1" in result.stderr
         assert not Path(env["ARGV_CAPTURE"]).exists()
     else:
-        assert result.returncode == 0, result.stdout + result.stderr
+        # This fake Snakemake writes no checkpoint. Production must refuse
+        # completion in execute modes; real success is covered by repair tests.
+        assert (result.returncode == 0) == (dry_run == "1"), result.stdout + result.stderr
         argv = json.loads(Path(env["ARGV_CAPTURE"]).read_text())
         assert ("-n" in argv) == (dry_run == "1"), argv
         assert ("-p" in argv) == (dry_run == "1"), argv
-        assert ("preview finished" if dry_run == "1" else "execution finished") in result.stdout
+        if dry_run == "1":
+            assert "preview finished" in result.stdout
+        else:
+            assert "execution finished" not in result.stdout
     assert not Path(env["SUBMIT_CAPTURE"]).exists()
     assert not (heatmaps / "prune_report.tsv").exists()
     assert not list(root.rglob("*config*.json"))
@@ -104,7 +109,7 @@ def test_driver_uses_isolated_entry_and_bounded_resources(tmp_path, mode):
     assert driver.is_file(), "dedicated heatmap driver is missing"
     result = subprocess.run(["bash", str(driver), "A_vs_B", "source", "results", "config/config.yaml", mode],
                             cwd=root, env=env, text=True, capture_output=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert (result.returncode == 0) == (mode == "preview"), result.stdout + result.stderr
     argv = json.loads(Path(env["ARGV_CAPTURE"]).read_text())
     assert Path(argv[argv.index("--snakefile") + 1]).name == "Snakefile.locus_heatmap"
     assert argv[argv.index("--local-cores") + 1] == "1"

@@ -49,8 +49,24 @@ def _seed_scan_checkpoint(workdir, batch_ids):
 
 def _prune_dry_run(tmp_path, batch_ids):
     """Build the DAG for prune_report.tsv without touching real data."""
+    import json
+    import sys
+    import yaml
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from locus_heatmap_workflow import effective_heatmap_config
+
     workdir = _isolated_workdir(tmp_path / "workdir")
-    _seed_scan_checkpoint(workdir, batch_ids)
+    # Prune now consumes the canonical configuration as well as the scan.
+    # Bind the synthetic comparison faithfully instead of relying on the
+    # production pairs file, which contains no TESTA_vs_TESTB entry.
+    pairs = tmp_path / "pairs.yaml"
+    pairs.write_text("comparisons:\n- {name: TESTA_vs_TESTB, sample_a: TESTA, sample_b: TESTB}\n")
+    config = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    config["locus_heatmap_pairs_file"] = str(pairs)
+    locus_root = _seed_scan_checkpoint(workdir, batch_ids)
+    (locus_root / "effective_config.json").write_text(
+        json.dumps(effective_heatmap_config(config, COMPARISON)) + "\n")
     target = (
         "results/multiscale/r4000/{}/is_change/locus_heatmaps/prune_report.tsv".format(
             COMPARISON
@@ -62,6 +78,8 @@ def _prune_dry_run(tmp_path, batch_ids):
             "-n",
             "-s",
             str(REPO / "Snakefile"),
+            "--config",
+            "locus_heatmap_pairs_file=" + str(pairs),
             "--rerun-triggers",
             "mtime",
             "--allowed-rules",

@@ -22,7 +22,7 @@ import scipy.sparse as sp
 from scipy.ndimage import gaussian_filter
 import cooler
 
-from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic
+from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic, output_paths
 from locus_heatmap_config import parse_locus_heatmap_settings
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
 from sliding_window import _build_2d_gap_masks, global_robust_zscore
@@ -620,21 +620,6 @@ def sample_pair(comparison):
     )
 
 
-def output_paths(locus, formats, output_root=None):
-    """Validate requested scalar paths before any rendering or placeholder write."""
-    result = {}
-    for fmt in formats:
-        value = locus.get(fmt)
-        if value is None or pd.isna(value) or not str(value).strip():
-            raise ValueError(f"locus {locus['locus_id']} missing {fmt} output path")
-        path = Path(str(value).strip())
-        if path.suffix.lower() != "." + fmt:
-            raise ValueError(f"locus {locus['locus_id']} {fmt} output path has wrong suffix: {path}")
-        if output_root is not None and not path.resolve().is_relative_to(Path(output_root).resolve()):
-            raise ValueError(f"locus {locus['locus_id']} output path escapes output root: {path}")
-        result[fmt] = str(path)
-    return result
-
 
 def main(argv=None):
     args = parse_args(argv)
@@ -752,24 +737,29 @@ def main(argv=None):
             row["status"] = "missing_cooler"
             row["status_detail"] = f"{type(error).__name__}: {error}"
             print(f"ERROR locus {locus['locus_id']}: {error}", file=sys.stderr, flush=True)
-            render_placeholder(
-                paths, "missing_cooler: {}\nno ICE weights".format(locus["locus_id"]),
-                settings.dpi,
-            )
-        except Exception as error:  # a single bad locus must not take the batch down
+            try:
+                render_placeholder(
+                    paths, "missing_cooler: {}\nno ICE weights".format(locus["locus_id"]),
+                    settings.dpi,
+                )
+            except Exception as placeholder_error:
+                row["status"] = "failed"
+                row["status_detail"] += f"; placeholder failed: {placeholder_error}"
+        except Exception as error:  # finish diagnostics, then fail the batch
             row["status"] = "failed"
             row["status_detail"] = f"{type(error).__name__}: {error}"
             traceback.print_exc()
             print(f"ERROR locus {locus['locus_id']}: {type(error).__name__}: {error}",
                   file=sys.stderr, flush=True)
-            render_placeholder(
-                paths,
-                "failed: {}\n{}: {}".format(locus["locus_id"], type(error).__name__, error),
-                settings.dpi,
-            )
+            # Diagnostic output must survive even if placeholder rendering failed.
         rows.append(row)
 
+    if any(row["status"] == "failed" for row in rows):
+        diagnostic = Path(args.manifest).with_name(f"batch_{args.batch_id}.failed.tsv")
+        write_atomic(pd.DataFrame(rows), diagnostic, MANIFEST_COLUMNS)
+        return 1
     write_atomic(pd.DataFrame(rows), Path(args.manifest), MANIFEST_COLUMNS)
+    Path(args.manifest).with_name(f"batch_{args.batch_id}.failed.tsv").unlink(missing_ok=True)
     print(f"batch {args.batch_id}: {len(rows)} loci")
 
 

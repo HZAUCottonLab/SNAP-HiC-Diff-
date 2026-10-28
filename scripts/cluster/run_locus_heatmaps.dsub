@@ -81,9 +81,9 @@ PY
 )"
 REPORT="${OUTPUT_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/locus_heatmaps/prune_report.tsv"
 export CONDA_OFFLINE=true CONDA_ENVS_PATH="$SHARED_CONDA_PREFIX"
-mkdir -p logs/cluster
 printf 'Comparison: %s\nSource: %s\nReport: %s\nPrebuilt environment: %s\n' "$COMPARISON" "$SOURCE_OUTDIR" "$REPORT" "$PREBUILT_ENVIRONMENT"
-snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
+run_snakemake() {
+    snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
     --snakefile "$WORKDIR/Snakefile.locus_heatmap" \
     --executor cluster-generic --use-conda --conda-prefix "$SHARED_CONDA_PREFIX" \
     --local-cores 1 --cores 1 --jobs 2 \
@@ -93,9 +93,66 @@ snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
     --cluster-generic-submit-cmd "bash config/dsub_submit.sh {threads} {rulename}" \
     --cluster-generic-status-cmd "bash config/dsub_status.sh" \
     --cluster-generic-cancel-cmd dkill --cluster-generic-cancel-nargs 1 \
-    -- "$REPORT"
+    "$@"
+}
 if [[ ${#SNAKEMAKE_DRY_ARGS[@]} -gt 0 ]]; then
+    run_snakemake -- "$REPORT"
     printf 'preview finished. Report target: %s\n' "$REPORT"
 else
+    HEATMAP_ROOT="$(dirname "$REPORT")"
+    BATCHES="${HEATMAP_ROOT}/batches.tsv"
+    SNAPSHOT="${HEATMAP_ROOT}/effective_config.json"
+    AUDIT_REPORT="${HEATMAP_ROOT}/audit_report.json"
+    # Refresh the checkpoint and scientific configuration before reading identities.
+    run_snakemake -- "$BATCHES"
+    mapfile -t MANIFESTS < <("$PREBUILT_ENVIRONMENT/bin/python" - "$BATCHES" "$HEATMAP_ROOT" <<'PY'
+import sys
+from pathlib import Path
+import pandas as pd
+table = pd.read_csv(sys.argv[1], sep="\t", dtype=str, keep_default_na=False)
+for batch in sorted(set(table["batch_id"])):
+    print(Path(sys.argv[2]) / f"batch_{batch}.manifest.tsv")
+PY
+)
+    if [[ ${#MANIFESTS[@]} -gt 0 ]]; then
+        run_snakemake -- "${MANIFESTS[@]}"
+    fi
+    run_audit() {
+        "$PREBUILT_ENVIRONMENT/bin/python" "$WORKDIR/scripts/audit_locus_heatmaps.py" \
+            --batches "$BATCHES" --manifests "${MANIFESTS[@]}" --config "$SNAPSHOT" \
+            --root "$HEATMAP_ROOT" --report "$AUDIT_REPORT"
+    }
+    if run_audit; then
+        AUDIT_EXIT=0
+    else
+        AUDIT_EXIT=$?
+    fi
+    if [[ $AUDIT_EXIT -ne 0 ]]; then
+        if [[ $AUDIT_EXIT -ne 2 || "$MODE" != repair ]]; then
+            echo "ERROR: heatmap audit failed (exit $AUDIT_EXIT); pruning stopped" >&2
+            exit "$AUDIT_EXIT"
+        fi
+        # Exit 2 is expected for missing artifacts; malformed/fatal receipts stop.
+        REPAIR_TARGETS="$("$PREBUILT_ENVIRONMENT/bin/python" - "$AUDIT_REPORT" "$BATCHES" "$HEATMAP_ROOT" <<'PY'
+import json, sys
+from pathlib import Path
+import pandas as pd
+receipt = json.loads(Path(sys.argv[1]).read_text())
+known = set(pd.read_csv(sys.argv[2], sep="\t", dtype=str)["batch_id"])
+batches = receipt.get("missing_batch_ids")
+if (receipt.get("complete") is not False or receipt.get("repairable") is not True
+        or receipt.get("fatal_errors") != [] or not isinstance(batches, list)
+        or not batches or not set(batches) <= known):
+    raise SystemExit("ERROR: invalid or fatal audit receipt; refusing repair")
+for batch in sorted(set(batches)):
+    print(Path(sys.argv[3]) / f"batch_{batch}.manifest.tsv")
+PY
+)"
+        mapfile -t REPAIR_MANIFESTS <<< "$REPAIR_TARGETS"
+        run_snakemake --force -- "${REPAIR_MANIFESTS[@]}"
+        run_audit
+    fi
+    # Force just this report: a new orphan does not change DAG input mtimes.
+    run_snakemake --force -- "$REPORT"
     printf 'execution finished. Report: %s\n' "$REPORT"
 fi

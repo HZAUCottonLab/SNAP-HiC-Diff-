@@ -212,6 +212,10 @@ localrules: prune_locus_heatmaps, effective_locus_heatmap_config
 rule prune_locus_heatmaps:
     input:
         manifests=locus_batch_manifests,
+        batches=rules.scan_locus_heatmap.output.batches,
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        helpers=HEATMAP_HELPERS + [SCRIPT_DIR + "/scripts/audit_locus_heatmaps.py",
+                                  SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py"],
         script=SCRIPT_DIR + "/scripts/prune_locus_heatmaps.py",
     output:
         report=LOCUS_HEATMAP_ROOT + "/prune_report.tsv",
@@ -232,6 +236,8 @@ rule prune_locus_heatmaps:
         python {params.script} \
             --root "{params.root}" \
             --manifests {input.manifests} \
+            --batches "{input.batches}" \
+            --config "{input.config}" \
             --report "{output.report}" \
             > "{log}" 2>&1
         """
