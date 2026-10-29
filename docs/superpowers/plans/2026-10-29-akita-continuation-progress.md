@@ -398,6 +398,41 @@ The config and live upstream launcher hashes remain unchanged. The remaining
 still pending. An isolated first80 insulation preflight is being prepared;
 no early insulation writer has been submitted or final-job dependency changed.
 
+### First80 insulation now overlaps upstream — 2026-10-30 00:46 (+08)
+
+The unchanged `downstream_is` target can run on completed batches without
+waiting for full-cohort backgrounds. Its private execution directory is
+`tmp/support_v2_early_is_first80`; its relative matrix temporary files and
+Snakemake state are separate from the active upstream workdir. Scientific
+outputs use the same corrected support_v2 IS paths and unchanged ten distances.
+
+Compute preflights **40755833** and **40755847** succeeded (69s and56s).
+Independent review then found an unbound selector file; the operational runner
+now consumes the validated selector, compares it with the accepted first80
+snapshot and seals its hash. **40755851 SUCCEEDED**,00:38:18–00:39:44 (86s):
+a changed same-size selector was rejected before any Snakemake command, while
+the correct selector and all500 balanced inputs passed. The exact dryrun is
+500 IS producers,500 merges and1 aggregate target, with no other producer.
+Final scoped rereview passed spec and quality; this is launch evidence, not
+scientific output acceptance.
+
+New job **40755980** was first submitted waiting on40751850 success. Before
+releasing it, the parent added its success condition to final job40751874 and
+verified the scheduler's actual dependency. It then changed40755980 to wait on
+the already successful pilot audit40751786. At00:46:26, both40755980 and the
+original40751850 were RUNNING;40755980 started00:44:55 and began IS rules at
+00:46:02 after repeating its source/selection/DAG checks. Final40751874 now
+requires **40751856=SUCCEEDED AND40755980=SUCCEEDED**;40751856 still requires
+the complete upstream40751850. The queued wrapper's original submission
+header is historical; current scheduler dependencies are recorded in
+`results/continuation_20261029/early_is_first80/scheduler_handoff.txt`.
+
+The new job must still finish all500 samples and pass its source, manifest,
+ten-distance geometry, merged-value/NA and hash audit before its scoped success
+receipt exists. All full300 gates remain mandatory. Evidence and reviewed
+operational scripts are in `results/continuation_20261029/early_is_first80/`.
+No running upstream script, scientific parameter, cohort or user file changed.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

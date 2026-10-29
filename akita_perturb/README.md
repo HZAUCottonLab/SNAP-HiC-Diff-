@@ -5,7 +5,7 @@ In-silico test of SNAP-HiC-Diff against defined sequence perturbations. Akita
 1 Mb of DNA. We edit the DNA in defined ways, predict control and perturbed
 maps, and ask whether the pipeline recovers the edit.
 
-## Verified status (2026-10-29)
+## Verified status (2026-10-30)
 
 **Corrected inputs are accepted; the full benchmark rerun is in progress.** Donau diagnostic
 **40748879** confirmed that the legacy log2 writer lost prediction support:
@@ -45,6 +45,13 @@ were terminated after this finding. The corrected version uses
   content hashes. These safeguards passed 58 focused tests in **40753336**
   and independent rereview at commit **00eccd6**; they have not yet accepted
   the unfinished full300 outputs.
+- At 00:21 (+08), the pilot and upstream job **40751850** together completed
+  the first100 loci (2050 nonempty metric targets); only the first20 have independent numerical
+  acceptance so far. **40755980** started at00:44:55 to calculate insulation
+  for the completed first80 loci (500 samples) in a separate workdir. Its
+  exact input/DAG preflight, selector-drift check and independent rereview
+  passed. Final job40751874 now waits for both this job and full300 audit
+  40751856 to succeed; early insulation output acceptance is still pending.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
