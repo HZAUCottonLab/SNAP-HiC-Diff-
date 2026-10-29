@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Render one comparable Hi-C figure per rearrangement locus.
 
-Two sample rows by seven columns: Raw, Iced, Ln(O/E), Fill gap, Z-score,
-Gaussian, and a B-A delta column spanning both rows. Colour norms are shared
+Two sample rows, six stages, square B-A Diff, boundary tracks and IS curves.
+Colour norms are shared
 between the two samples inside a figure, never across figures.
 """
 
 import argparse
+import json
 import os
 import sys
 import traceback
@@ -24,6 +25,8 @@ import cooler
 
 from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic, output_paths
 from locus_heatmap_config import parse_locus_heatmap_settings
+from locus_heatmap_tracks import TrackCache, track_inputs_sha256, track_source_paths
+from locus_heatmap_common import write_json_if_changed
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
 from sliding_window import _build_2d_gap_masks, classify_gap_bins, global_robust_zscore
 
@@ -125,6 +128,7 @@ def parse_args(argv=None):
     parser.add_argument("--boundaries-a", required=True)
     parser.add_argument("--boundaries-b", required=True)
     parser.add_argument("--provenance-report", required=True)
+    parser.add_argument("--viewport", nargs=2, type=int)
     return parser.parse_args(argv)
 
 
@@ -168,7 +172,7 @@ def locus_interval(locus, settings, chrom_sizes):
             hi // resolution * resolution)
 
 
-def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None):
+def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None, *, diagnostics=None):
     """Slice one chromosome's sparse ln(O/E) and mark presence explicitly.
 
     The stored matrix holds only pixels where O/E was computable and positive;
@@ -191,6 +195,9 @@ def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None):
     presence = np.zeros(block.shape, dtype=bool)
     dense[block.row, block.col] = block.data
     presence[block.row, block.col] = True
+    if diagnostics is not None:
+        diagnostics.update(sparse_unstored_pixels=int((~presence).sum()),
+                           stored_nonfinite_pixels=int((presence & ~np.isfinite(dense)).sum()))
     return np.where(presence, dense, np.nan)
 
 
@@ -424,68 +431,10 @@ def _colourbar(figure, cax, image):
 
 def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
                  start, end, output_paths, point_bp=None, *, tracks=None):
-    if tracks is not None:
-        return _render_tracks(panels, settings, locus, sample_a, sample_b,
-                              start, end, output_paths, point_bp, tracks)
-    if getattr(settings, 'layout_version', None) == 'tracks_v2':
-        raise ValueError('tracks_v2 requires tracks')
-    column_specs = [
-        ("Raw", panels["raw_a"], panels["raw_b"], False, SEQUENTIAL_CMAP),
-        ("Iced", panels["iced_a"], panels["iced_b"], False, SEQUENTIAL_CMAP),
-        ("Ln(O/E)", panels["ln_oe_a"], panels["ln_oe_b"], True, DIVERGING_CMAP),
-        ("Fill gap", panels["filled_a"], panels["filled_b"], True, DIVERGING_CMAP),
-        ("Z-score", panels["zscore_a"], panels["zscore_b"], True, DIVERGING_CMAP),
-        ("Gaussian", panels["gaussian_a"], panels["gaussian_b"], True, DIVERGING_CMAP),
-    ]
-    figure = plt.figure(figsize=(2.1 * len(column_specs) + 2.1, 6.4), constrained_layout=True)
-    # Every exit from here must close the figure: `plt.figure` registers it, and
-    # `main`'s per-locus handler renders a placeholder of its own, so a figure
-    # abandoned by a raised error would stay in the registry for the whole batch.
-    # `_save` closes on the success path; this handler covers the failure path.
-    try:
-        grid = figure.add_gridspec(3, len(column_specs) + 1, height_ratios=[0.10, 1.0, 1.0])
-
-        for column, (title, values_a, values_b, signed, cmap) in enumerate(column_specs):
-            norm = shared_norm(values_a, values_b, settings.colour_percentiles, signed)
-            top = figure.add_subplot(grid[1, column])
-            bottom = figure.add_subplot(grid[2, column], sharex=top, sharey=top)
-            if norm is not None:
-                image = _draw(top, values_a, start, end, norm, cmap, boundaries_a, point_bp)
-                _draw(bottom, values_b, start, end, norm, cmap, boundaries_b, point_bp)
-                _colourbar(figure, figure.add_subplot(grid[0, column]), image)
-            else:
-                top.text(0.5, 0.5, "no data", ha="center", va="center", transform=top.transAxes)
-                bottom.text(0.5, 0.5, "no data", ha="center", va="center", transform=bottom.transAxes)
-            top.set_title(title, fontsize=10, pad=14)
-            if column == 0:
-                top.set_ylabel(sample_a)
-                bottom.set_ylabel(sample_b)
-
-        delta = panels["delta"]
-        axis = figure.add_subplot(grid[1:, len(column_specs)])
-        norm = shared_norm(delta, delta, settings.delta_percentiles, True)
-        if norm is not None:
-            # The Δ column spans both rows and has no y-label, so sample A's
-            # boundary lines would read as boundaries in the difference. The
-            # design forbids cross-drawing; the point crosshair stays.
-            image = _draw(axis, delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
-            _colourbar(figure, figure.add_subplot(grid[0, len(column_specs)]), image)
-        else:
-            axis.text(0.5, 0.5, "no data", ha="center", va="center", transform=axis.transAxes)
-        axis.set_title("Δ (B−A)", fontsize=10, pad=14)
-
-        figure.suptitle(
-            "{}  {}:{}-{}  ·  {}".format(
-                locus.get("comparison", ""), locus.get("chrom", ""),
-                int(locus.get("event_start", 0)), int(locus.get("event_end", 0)),
-                state_chip(locus),
-            ),
-            fontsize=9,
-        )
-        _save(figure, output_paths, settings.dpi)
-    except BaseException:
-        plt.close(figure)
-        raise
+    if tracks is None:
+        raise ValueError("tracks_v2 requires tracks")
+    return _render_tracks(panels, settings, locus, sample_a, sample_b,
+                          start, end, output_paths, point_bp, tracks)
 
 
 def layout_axes(figure):
@@ -543,6 +492,9 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         axes['delta'].set_box_aspect(1)
         axes['delta'].set_title(f'Diff: {sample_b} − {sample_a}', fontsize=9, pad=2)
         for row, side in enumerate(('a', 'b')):
+            axes['boundaries'][row][0].set_ylabel(
+                f'{(sample_a, sample_b)[row]}\nboundaries', fontsize=7,
+                rotation=0, ha='right', va='center', labelpad=6)
             for ax in axes['boundaries'][row]:
                 for center in tracks['boundaries_' + side]['center_bp']:
                     ax.axvline(center, color='black', linewidth=.7)
@@ -562,7 +514,7 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         if figure.locus_diagnostics['no_finite_is']:
             is_ax.text(.5, .5, 'no finite IS', ha='center', transform=is_ax.transAxes)
         is_ax.set_xlim(start, end)
-        is_ax.set_title('IS (32 kb)', fontsize=9)
+        is_ax.set_title(f'IS ({settings.is_window_bp / 1000:g} kb); span {(end-start) / 1000:g} kb', fontsize=8)
         is_ax.legend(fontsize=6, loc='best')
         is_ax.tick_params(labelsize=6)
         is_ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
@@ -573,6 +525,7 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
         assert all(abs(axes['boundaries'][r][c].get_position().x0 - axes['heatmaps'][r][c].get_position().x0) < 1e-9 for r in range(2) for c in range(6))
         _save(figure, paths, settings.dpi)
+        return {**figure.locus_diagnostics, 'geometry': report}
     except BaseException:
         plt.close(figure)
         raise
@@ -640,12 +593,18 @@ def validate_panel_grids(panels, inputs, chrom, start, end, resolution, cache=No
 
 
 def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_totals,
-                    cache=None):
+                    cache=None, *, viewport=None):
     chrom = locus["chrom"]
     if chrom not in inputs["sizes"]:
         return {"start": 0, "end": 0, "status": "missing_cooler", "panels": {}}
     size = inputs["sizes"][chrom]
-    start, end = locus_interval(pd.Series(locus), settings, {chrom: size})
+    if viewport is None:
+        start, end = locus_interval(pd.Series(locus), settings, {chrom: size})
+    else:
+        start, end = viewport
+        if not (type(start) is int and type(end) is int and 0 <= start < end <= size
+                and start % settings.resolution == end % settings.resolution == 0):
+            raise ValueError('invalid explicit viewport')
     width_bins = (end - start) // settings.resolution
     result = {
         "start": start,
@@ -671,24 +630,26 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
             if chrom not in inputs[key][side]:
                 result["status"] = "missing_cooler"
                 return result
+    diagnostics = {side: {'raw': {}, 'iced': {}, 'ln_oe': {}} for side in ('a', 'b')}
+    result['diagnostics'] = diagnostics
     ln_oe_a = _mask_diagonal(
         _densify_ln_oe(inputs["oe"]["a"][chrom], chrom, start, end, settings.resolution,
-                       cache),
+                       cache, diagnostics=diagnostics['a']['ln_oe']),
         DIAGONAL_SKIP,
     )
     ln_oe_b = _mask_diagonal(
         _densify_ln_oe(inputs["oe"]["b"][chrom], chrom, start, end, settings.resolution,
-                       cache),
+                       cache, diagnostics=diagnostics['b']['ln_oe']),
         DIAGONAL_SKIP,
     )
     if not np.isfinite(ln_oe_a).any() or not np.isfinite(ln_oe_b).any():
         result["status"] = "no_coverage"
         return result
 
-    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"], cache)
-    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"], cache)
-    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end, cache)
-    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end, cache)
+    raw_a = _raw_block(inputs["raw"]["a"][chrom], chrom, start, end, raw_totals["a"], cache, diagnostics=diagnostics['a']['raw'])
+    raw_b = _raw_block(inputs["raw"]["b"][chrom], chrom, start, end, raw_totals["b"], cache, diagnostics=diagnostics['b']['raw'])
+    iced_a = _iced_block(inputs["iced"]["a"][chrom], chrom, start, end, cache, diagnostics=diagnostics['a']['iced'])
+    iced_b = _iced_block(inputs["iced"]["b"][chrom], chrom, start, end, cache, diagnostics=diagnostics['b']['iced'])
     if raw_a is None or iced_b is None or raw_b is None or iced_a is None:
         result["status"] = "no_coverage"
         return result
@@ -698,20 +659,25 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
         inputs, chrom, start, end, settings.resolution, cache,
     )
 
-    n_bins = width_bins
-    gap_a = _gap_bin_mask(
-        inputs["gaps"]["a"].get(chrom), chrom, start, end, settings.resolution, n_bins
-    )
-    gap_b = _gap_bin_mask(
-        inputs["gaps"]["b"].get(chrom), chrom, start, end, settings.resolution, n_bins
-    )
-    filled_a, zscore_a, gaussian_a = build_panels(ln_oe_a, gap_a, sigma)
-    filled_b, zscore_b, gaussian_b = build_panels(ln_oe_b, gap_b, sigma)
-
-    delta = filled_b - filled_a
-    hard_a = hard_gap_mask(gap_a, n_bins)
-    hard_b = hard_gap_mask(gap_b, n_bins)
-    delta[hard_a | hard_b] = np.nan
+    classes = {}
+    gap_cache = cache if cache is not None else BatchCache()
+    for side in ('a', 'b'):
+        full_size = inputs['sample_sizes'][side][chrom]
+        full = gap_cache.gap_classes(inputs['gaps'][side][chrom], chrom, full_size,
+                                     settings.resolution, settings.max_fill_gap_bins)
+        classes[side] = tuple(mask[start // settings.resolution:end // settings.resolution] for mask in full)
+        mask = full[0] | full[1]
+        edges = np.diff(np.r_[False, mask, False].astype(int))
+        diagnostics[side]['gap_runs'] = [
+            {'start': int(lo * settings.resolution), 'end': int(min(hi * settings.resolution, full_size)),
+             'bins': int(hi-lo), 'fillable': bool(hi-lo <= settings.max_fill_gap_bins)}
+            for lo, hi in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
+            if lo * settings.resolution < end and hi * settings.resolution > start]
+        diagnostics[side].update(visible_short_gap_bins=int(classes[side][0].sum()),
+                                 visible_hard_gap_bins=int(classes[side][1].sum()))
+    filled_a, zscore_a, gaussian_a = build_panels(ln_oe_a, None, sigma, gap_classes=classes['a'])
+    filled_b, zscore_b, gaussian_b = build_panels(ln_oe_b, None, sigma, gap_classes=classes['b'])
+    delta = np.where(np.isfinite(filled_a) & np.isfinite(filled_b), filled_b-filled_a, np.nan)
 
     result["panels"] = {
         "raw_a": raw_a, "raw_b": raw_b,
@@ -722,21 +688,26 @@ def assemble_panels(locus, settings, sigma, inputs, sample_a, sample_b, raw_tota
         "gaussian_a": gaussian_a, "gaussian_b": gaussian_b,
         "delta": delta,
     }
+    diagnostics['stage_nonfinite_pixels'] = {key: int((~np.isfinite(value)).sum()) for key, value in result['panels'].items()}
+    diagnostics['diagonal_excluded_pixels'] = int((np.abs(np.subtract.outer(np.arange(width_bins), np.arange(width_bins))) <= DIAGONAL_SKIP).sum())
+    diagnostics['count_note'] = 'Causes overlap; counts are not additive. Diagonal exclusion applies from Ln(O/E).'
     return result
 
 
-def _raw_block(path, chrom, start, end, total, cache=None):
+def _raw_block(path, chrom, start, end, total, cache=None, *, diagnostics=None):
     if not total or not np.isfinite(total):
         return None
     handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
     matrix = np.asarray(handle.matrix(balance=False).fetch(f"{chrom}:{start}-{end}"), dtype=float)
     if matrix.size == 0:
         return None
-    matrix = np.where(matrix > 0, matrix / total * 1e6, np.nan)
+    if diagnostics is not None:
+        diagnostics.update(nonpositive_pixels=int((matrix <= 0).sum()), nonfinite_pixels=int((~np.isfinite(matrix)).sum()))
+    matrix = np.where(np.isfinite(matrix) & (matrix > 0), matrix / total * 1e6, np.nan)
     return matrix
 
 
-def _iced_block(path, chrom, start, end, cache=None):
+def _iced_block(path, chrom, start, end, cache=None, *, diagnostics=None):
     handle = cache.cooler(path) if cache is not None else cooler.Cooler(path)
     try:
         matrix = np.asarray(
@@ -748,10 +719,14 @@ def _iced_block(path, chrom, start, end, cache=None):
         raise
     if matrix.size == 0:
         return None
+    if diagnostics is not None:
+        weights = handle.bins().fetch(f'{chrom}:{start}-{end}')['weight'].to_numpy(dtype=float)
+        diagnostics.update(nonpositive_pixels=int((matrix <= 0).sum()), nonfinite_pixels=int((~np.isfinite(matrix)).sum()),
+                           nonfinite_weight_bins=int((~np.isfinite(weights)).sum()))
     # A non-positive balanced value is absent data, not a low signal: a
     # structural zero would otherwise be painted at the bottom of `YlOrRd`
     # while the raw panel masks the same pixel grey.
-    return np.where(matrix > 0, matrix, np.nan)
+    return np.where(np.isfinite(matrix) & (matrix > 0), matrix, np.nan)
 
 
 def _load_events(path):
@@ -807,10 +782,17 @@ def main(argv=None):
     batch = batches.loc[batches["batch_id"].astype(str) == str(args.batch_id)].copy()
     if batch.empty:
         raise SystemExit(f"batch {args.batch_id} has no loci in {args.batches}")
+    if args.viewport is not None and len(batch) != 1:
+        raise ValueError('explicit viewport requires exactly one selected locus')
     records = [(locus, output_paths(locus, settings.formats, config["output_outdir"]))
                for locus in batch.to_dict("records")]
     hashes = {"config_sha256": sha256(args.config), "boundaries_a_sha256": sha256(args.boundaries_a),
               "boundaries_b_sha256": sha256(args.boundaries_b), "provenance_sha256": sha256(args.provenance_report)}
+    track_paths = track_source_paths(config['source_outdir'], sample_a, sample_b, config['chroms'], settings.is_window_bp)
+    if track_paths != config['track_source_paths']:
+        raise ValueError('track sources differ from effective configuration; refresh snapshot')
+    hashes.update(track_inputs_sha256=track_inputs_sha256(track_paths), layout_version=settings.layout_version)
+    tracks_cache = TrackCache(track_paths, sample_a, sample_b, resolution=settings.resolution, window_bp=settings.is_window_bp)
 
     inputs = {
         "raw": {
@@ -842,13 +824,21 @@ def main(argv=None):
             handle = cache.cooler(path)
             sample_sizes[side].update({str(k): int(v) for k, v in handle.chromsizes.items()})
     inputs["sizes"] = common_chrom_sizes(sample_sizes["a"], sample_sizes["b"])
+    inputs['sample_sizes'] = sample_sizes
+    if args.viewport is not None:
+        start, end = args.viewport
+        locus = records[0][0]
+        if not (0 <= start < end <= inputs['sizes'].get(locus['chrom'], 0)
+                and start % settings.resolution == end % settings.resolution == 0
+                and start <= point_bp_for(locus) < end):
+            raise ValueError('invalid explicit viewport or point outside viewport')
 
     raw_totals = {
         "a": genome_raw_total(args.raw_a, cache),
         "b": genome_total_or_zero(args.raw_b, cache),
     }
 
-    rows = []
+    rows, diagnostics = [], []
     for locus, paths in records:
         row = {
             "batch_id": args.batch_id,
@@ -869,7 +859,8 @@ def main(argv=None):
         }
         try:
             assembled = assemble_panels(
-                locus, settings, sigma, inputs, sample_a, sample_b, raw_totals, cache
+                locus, settings, sigma, inputs, sample_a, sample_b, raw_totals, cache,
+                **({'viewport': tuple(args.viewport)} if args.viewport is not None else {})
             )
             row["status"] = assembled["status"]
             row["plot_start"] = assembled.get("start", "")
@@ -879,12 +870,23 @@ def main(argv=None):
                     boundary_index[side].get(locus["chrom"], validated[side].iloc[:0]),
                     locus["chrom"], assembled["start"], assembled["end"])
                     for side in ("a", "b")]
-                render_locus(
+                tracks = tracks_cache.for_locus(locus['chrom'], assembled['start'], assembled['end'])
+                geometry = render_locus(
                     assembled["panels"], settings, locus, sample_a, sample_b,
                     boundaries_a, boundaries_b,
                     assembled["start"], assembled["end"], paths,
                     point_bp=point_bp_for(locus),
+                    tracks=tracks,
                 )
+                visible_audit = {}
+                for side in ('a', 'b'):
+                    audit = tracks['audit_' + side]
+                    audit = audit[(audit['start'] < assembled['end']) & (audit['end'] > assembled['start'])]
+                    visible_audit[side] = json.loads(audit.to_json(orient='records'))
+                diagnostics.append({'locus_id': locus['locus_id'], 'point_bp': point_bp_for(locus),
+                    'start': assembled['start'], 'end': assembled['end'],
+                    'matrices': assembled.get('diagnostics', {}), 'render': geometry,
+                    'boundary_audit': visible_audit})
             else:
                 row["status_detail"] = assembled.get(
                     "status_detail", "{}: {}".format(assembled["status"], locus["locus_id"]))
@@ -914,6 +916,9 @@ def main(argv=None):
             # Diagnostic output must survive even if placeholder rendering failed.
         rows.append(row)
 
+    write_json_if_changed(Path(args.manifest).with_suffix('.diagnostics.json'),
+                          {'inputs': hashes, 'track_source_paths': track_paths,
+                           'raw_genome_totals': raw_totals, 'loci': diagnostics})
     if any(row["status"] == "failed" for row in rows):
         diagnostic = Path(args.manifest).with_name(f"batch_{args.batch_id}.failed.tsv")
         write_atomic(pd.DataFrame(rows), diagnostic, MANIFEST_COLUMNS)

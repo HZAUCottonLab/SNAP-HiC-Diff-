@@ -38,6 +38,21 @@ def test_valid_config_round_trips():
     assert settings.delta_percentiles == (1.0, 99.0)
     assert settings.formats == ("png", "pdf")
     assert settings.gap_scale == "w100"
+    assert settings.max_fill_gap_bins == 3
+    assert settings.is_window_bp == 32000
+    assert settings.layout_version == 'tracks_v2'
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('max_fill_gap_bins', True), ('max_fill_gap_bins', -1),
+    ('is_window_bp', True), ('is_window_bp', 32001),
+    ('layout_version', 'legacy'),
+])
+def test_redesign_settings_reject_invalid_values(field, value):
+    config = base_config()
+    config['locus_heatmap'][field] = value
+    with pytest.raises(ValueError, match='LOCUS_HEATMAP_CONFIG_INVALID'):
+        parse_locus_heatmap_settings(config, 4000)
 
 
 def test_repo_config_parses_with_the_real_resolution():

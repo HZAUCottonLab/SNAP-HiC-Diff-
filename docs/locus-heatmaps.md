@@ -2,7 +2,11 @@
 
 The dedicated entry `Snakefile.locus_heatmap` draws the existing primary loci. It has only effective-configuration, scan, plot and prune rules; audit runs explicitly in the compute driver before pruning. Missing analysis inputs stop this entry. Use the main `Snakefile` for upstream analysis.
 
-Each primary locus gets PNG and PDF output. Fifty loci form one deterministic batch; the original stable locus identity and point-state round-robin assignment are preserved. The figure has Raw, Iced, Ln(O/E), Fill gap, Z-score, Gaussian and Δ panels. Raw CPM uses totals from all configured chromosomes, the two sample rows share each panel's colour scale, and Δ is filled B minus filled A. The 4 kb viewport clips to the shorter sample chromosome, rounds inward and excludes an incomplete terminal bin. Boundaries are individual validated unified intervals; event envelopes are not drawing geometry.
+Each primary locus gets PNG and PDF output. Fifty loci form one deterministic batch; the original stable locus identity and point-state round-robin assignment are preserved. The `tracks_v2` figure has twelve square Raw, Iced, Ln(O/E), Fill gap, Z-score and Gaussian panels, a square Diff above the IS curves, and twelve boundary panels with width:height 6:1. Raw CPM uses totals from all configured chromosomes, the two sample rows share each stage's colour scale, and Diff is filled B minus filled A. The normal viewport adds 300 kb context to each event, clips to the shorter sample chromosome, rounds inward and excludes an incomplete terminal bin.
+
+Display boundaries come from SOURCE's twelve per-resolution BEDs (raw/balanced × 4/8/20 kb × two samples), never the restored unified directory. Within each sample, a coarse interval containing any finer interval is removed; retained centers are deduplicated, preserving source IDs. Unified boundaries and their certificate still validate the original point classification. IS uses existing CWorld manifests and their 32 kb bedGraphs, aligned by bin start, with missing values breaking the three A/B/B−A curves. Missing BED, manifest or selected bedGraph is an error; an existing empty boundary BED is valid.
+
+Gap runs are classified on each sample's full chromosome before clipping. The plotting threshold is `max_fill_gap_bins: 3`; the main sliding analysis keeps its default 2. Finite observed Ln(O/E), including stored zero, supplies filling; sparse missing values, hard gaps and excluded diagonals do not. Runs longer than three bins remain missing through Fill, Z-score, Gaussian and Diff. Diagnostic causes overlap and must not be added together: Raw/Iced nonpositive and nonfinite pixels, ICE weight bins, sparse Ln(O/E) absence, diagonal exclusion and gap runs are reported separately.
 
 ## Prepare the scientific sources
 
@@ -75,6 +79,19 @@ For this repair, the accepted certificate is `H1398_vs_L134.postfix-legacy-repla
 
 ## Preview and render on compute
 
+For the 2026-10-29 redesign, generate and visually approve the single example before starting any real multi-locus render. The thin example entry uses the same assembly, track cache and renderer as production, passes the complete configured genome for Raw normalization, and preserves the unique original primary row. It neither runs the batch driver nor prunes production. `--output-outdir` must be a separate example output root (for example, `STAGE/example/results`), outside SOURCE and the configuration's production `outdir`.
+
+Run this command inside a Donau compute job with the existing scientific Python and all numerical thread counts set to one:
+
+```bash
+python scripts/render_locus_heatmap_example.py \
+  --config "$CONFIG" --source-outdir "$SOURCE" --output-outdir "$STAGE/example" \
+  --comparison H1398_vs_L134 --chrom HC04_A05 \
+  --start 71040000 --end 71340000 --region-id 343 --rank 2
+```
+
+The explicit viewport is accepted only for exactly one selected locus, must align to 4 kb complete bins, fit the shared chromosome and contain the original point. It never changes event coordinates or the production context setting. The example writes `original_primary.tsv`, `batches.tsv`, `effective_config.json`, PNG/PDF under `b0000/`, full chromosome `boundary_audit_a.tsv`/`boundary_audit_b.tsv`, and source notes. The shared `batch_b0000.manifest.diagnostics.json` records genome Raw totals, visible intersecting original gap/boundary intervals, missing-value causes and measured geometry. Inspect the actual PNG/PDF and these diagnostics; test success is not visual approval.
+
 Submit each driver from the intended checkout. Define SOURCE as the existing results root, OUTPUT as the new staged results root and CONFIG as the full configuration with the staged boundary/certificate paths. Ensure the existing exact prebuilt conda environment is available; the driver verifies its specification hash and completed marker before Snakemake can deploy it. It does not install or upgrade an environment.
 
 ```bash
@@ -93,13 +110,15 @@ dsub -q arm -aa -R 'cpu=2' \
 
 The driver uses the dedicated Snakefile, actual Donau workers, at most two plot jobs concurrently, and one CPU per worker. It refreshes effective configuration and batches, renders expected manifests, audits, then prunes. For a first-batch resource gate, target exactly one existing manifest with the same entry/executor/resource flags; the ordinary production driver intentionally targets every expected batch. Do not use a truncated annotation/certificate to limit that gate.
 
-Under `OUTPUT/multiscale/r4000/H1398_vs_L134/is_change/locus_heatmaps/`, review `effective_config.json`, `batches.tsv`, `batch_bNNNN.manifest.tsv`, `audit_report.json` and `prune_report.tsv`. Logs and benchmarks are in the comparison's `logs/locus_heatmap` and `benchmark/locus_heatmap` directories. A `.done` marker or file count alone does not establish completeness. Each expected locus, output path, status and provenance/config hash must pass audit. Any non-`ok` placeholder needs explicit scientific review. Full image acceptance additionally decodes every PNG and rasterizes every PDF independently.
+Under `OUTPUT/multiscale/r4000/H1398_vs_L134/is_change/locus_heatmaps/`, review `effective_config.json`, `batches.tsv`, `batch_bNNNN.manifest.tsv`, its `.diagnostics.json` sidecar, `audit_report.json` and `prune_report.tsv`. Logs and benchmarks are in the comparison's `logs/locus_heatmap` and `benchmark/locus_heatmap` directories. A `.done` marker or file count alone does not establish completeness. Each expected locus, output path, status, provenance/config hash, `track_inputs_sha256` and `layout_version` must pass audit. Track fingerprints bind mapping keys, canonical paths and file contents, including unchanged-mtime replacements. Old manifests without the new fields require repair. Any non-`ok` placeholder needs explicit scientific review. Full image acceptance additionally decodes every PNG and rasterizes every PDF independently.
 
 ## Repair and configuration changes
 
 Use the same command with final mode `repair` to recover an interrupted run or missing ordinary image. Audit identifies the affected batch, and only that batch is forced after an incomplete audit receipt. Fatal path/schema/provenance errors stop repair and pruning. A following invocation should perform no plot jobs. Mode `render` audits and fails incomplete image sets; `repair` is the recovery entry.
 
 Changes to effective rendering parameters such as dpi automatically update the snapshot, scan and requested manifests through Snakemake dependencies. No global force flag is needed. Test a dpi change and restoration in a separate bounded output root rather than redrawing the full accepted dataset twice. Such a partial root is not a completed production result and should not be pruned.
+
+The snapshot includes the gap threshold, IS window, layout version, `gap_run_scope=chromosome`, `fill_source_policy=finite_observed`, `boundary_selection=full_containment_finest_center`, and canonical track sources. Rules list predictable BED/manifests even on a cold DAG; selected bedGraphs are resolved after manifests exist and listed explicitly in warm plot dependencies. Runtime and audit validate every source. Boundary selection is cached lazily for visited chromosomes; large IS and O/E data are limited to the current chromosome.
 
 Pruning is confined to regular PNG/PDF entries below the selected output root after a fresh complete audit. Symlinks, blocked paths, unknown/failed status rows and missing expected loci stop destructive cleanup. A new orphan triggers a fresh prune even if `prune_report.tsv` already exists. To inspect a deletion plan independently, run `scripts/prune_locus_heatmaps.py --dry-run` on compute with the root, all current manifests, batches, effective configuration and a separate report path; compare its exact delete set with the subsequent execution. Never point repair acceptance or orphan tests at SOURCE.
 

@@ -99,11 +99,13 @@ def _fixture(tmp_path, chrom_sizes=None):
         sp.save_npz(str(oe), sp.csr_matrix(np.ones((n_bins, n_bins)) * 0.25))
         gaps = source / f"window_scales/r4000/w100/windows/{sample}/{sample}__chr1_gaps.tsv"
         gaps.parent.mkdir(parents=True)
-        gaps.write_text("chrom\tstart\tend\n")
+        gaps.write_text("chrom\tbin_start\tbin_end\n")
     events = source / f"tad_boundary_events/{COMPARISON}.boundary_events.tsv"
     events.parent.mkdir()
     events.write_text("event_id\tchrom\tevent_start\tevent_end\n")
     _fixture_provenance(root, config_path, loci)
+    from track_fixture import seed_tracks
+    seed_tracks(source)
     sentinel = root / "UPSTREAM_SENTINEL"
     # The normal external workflow would offer an 80-thread producer for missing inputs.
     (root / "Snakefile").write_text(

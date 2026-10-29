@@ -11,6 +11,8 @@ import scipy.sparse as sp
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import plot_locus_heatmap as plotter
+from track_fixture import seed_tracks
+from locus_heatmap_tracks import track_source_paths
 from locus_heatmap_config import parse_locus_heatmap_settings
 
 
@@ -426,6 +428,24 @@ def _synthetic_panels():
     return panels
 
 
+def _synthetic_tracks():
+    return {'boundaries_a': pd.DataFrame({'center_bp': [8000]}),
+            'boundaries_b': pd.DataFrame({'center_bp': [12000]}),
+            'is': pd.DataFrame({'a': [0., 1., 2., 0.], 'b': [1., 2., 3., 1.],
+                                'delta': [1., 1., 1., 1.]}, index=[0, 4000, 8000, 12000])}
+
+
+def _empty_gaps(root, chrom_sizes):
+    paths = {}
+    for side in ('a', 'b'):
+        paths[side] = {}
+        for chrom in chrom_sizes:
+            path = root / f'{side}__{chrom}_gaps.tsv'
+            path.write_text('chrom\tbin_start\tbin_end\n')
+            paths[side][chrom] = str(path)
+    return paths
+
+
 def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr(plotter, "_save", lambda figure, paths, dpi: captured.update(figure=figure))
@@ -433,7 +453,7 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
              "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high"}
     plotter.render_locus(
         _synthetic_panels(), SETTINGS, locus, "A", "B", [], [], 0, 16000,
-        {"png": str(tmp_path / "x.png")}, point_bp=6000,
+        {"png": str(tmp_path / "x.png")}, point_bp=6000, tracks=_synthetic_tracks(),
     )
     figure = captured["figure"]
     assert "gained_in_B / summit / high" in figure._suptitle.get_text()
@@ -443,7 +463,7 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
     ]
     # Six columns, two sample rows each, plus the delta column, which carries
     # the point crosshair but no boundary spans (it spans both rows).
-    assert len(marked) == 13
+    assert len(marked) == 14
     plt.close(figure)
 
 
@@ -469,12 +489,12 @@ def test_delta_panel_carries_no_sample_boundaries(monkeypatch, tmp_path):
     plotter.render_locus(
         _synthetic_panels(), SETTINGS, locus, "A", "B",
         [(1000, 2000)], [(3000, 4000)], 0, 16000,
-        {"png": str(tmp_path / "x.png")}, point_bp=6000,
+        {"png": str(tmp_path / "x.png")}, point_bp=6000, tracks=_synthetic_tracks(),
     )
     # Six two-row columns then Δ: raw_a, raw_b, iced_a, ..., gaussian_b, delta.
     assert len(calls) == 13
-    assert calls[0]["boundaries"] == [(1000, 2000)]
-    assert calls[1]["boundaries"] == [(3000, 4000)]
+    assert calls[0]["boundaries"] == []
+    assert calls[1]["boundaries"] == []
     assert calls[-1]["boundaries"] == []
     assert calls[-1]["point_bp"] == 6000
 
@@ -542,12 +562,17 @@ def _snapshot_main(monkeypatch, tmp_path):
     import yaml
     snapshot = yaml.safe_load(config.read_text())
     snapshot.update(comparison="opaque_label", sample_a="actual_A", sample_b="actual_B")
+    seed_tracks(root, ('actual_A', 'actual_B'), snapshot['chroms'])
+    snapshot['track_source_paths'] = track_source_paths(root, 'actual_A', 'actual_B', snapshot['chroms'], 32000)
     config.write_text(yaml.safe_dump(snapshot))
     monkeypatch.setattr(plotter, "validate_report", lambda *a, **kw: {
         side: pd.DataFrame(columns=["chrom", "start", "end"]) for side in ("a", "b")})
     argv = ["--batches", str(batches), "--batch-id", "b0000", "--manifest", str(root / "manifest.tsv"),
             "--config", str(config), "--comparison", "opaque_label", "--boundaries-a", str(root / "validated-a.tsv"),
             "--boundaries-b", str(root / "validated-b.tsv"), "--provenance-report", str(root / "validated.json")]
+    gaps = _empty_gaps(root, snapshot['chroms'])
+    for side in ('a', 'b'):
+        argv.extend(['--gaps-' + side, *gaps[side].values()])
     return root, batches, config, argv
 
 
@@ -671,6 +696,12 @@ def _batch_fixture(tmp_path):
     )
     for name in ("validated-a.tsv", "validated-b.tsv", "validated.json"):
         (root / name).write_text("validated by isolated test\n")
+    import yaml
+    seed_tracks(root, ('A', 'B'), chrom_sizes)
+    snapshot = yaml.safe_load(config.read_text())
+    snapshot['chroms'] = list(chrom_sizes)
+    snapshot['track_source_paths'] = track_source_paths(root, 'A', 'B', chrom_sizes, 32000)
+    config.write_text(yaml.safe_dump(snapshot))
     return root, batches, config, chrom_sizes, raw, iced, oe
 
 
@@ -717,6 +748,8 @@ def test_a_batch_opens_and_loads_each_input_once(monkeypatch, tmp_path):
         "--iced-b", *iced["B"].values(),
         "--oe-a", *oe["A"].values(),
         "--oe-b", *oe["B"].values(),
+        "--gaps-a", *_empty_gaps(root, chrom_sizes)['a'].values(),
+        "--gaps-b", *_empty_gaps(root, chrom_sizes)['b'].values(),
     ])
 
     assert {path: count for path, count in loads.items() if count != 1} == {}
@@ -746,7 +779,7 @@ def test_a_cached_locus_assembles_the_same_panels_as_an_uncached_one(monkeypatch
         "raw": {"a": raw["A"], "b": raw["B"]},
         "iced": {"a": iced["A"], "b": iced["B"]},
         "oe": {"a": oe["A"], "b": oe["B"]},
-        "gaps": {"a": {}, "b": {}},
+        "gaps": _empty_gaps(root, chrom_sizes), "sample_sizes": {"a": chrom_sizes, "b": chrom_sizes},
         "sizes": chrom_sizes,
     }
 
@@ -760,12 +793,17 @@ def test_a_cached_locus_assembles_the_same_panels_as_an_uncached_one(monkeypatch
 
     assert uncached["status"] == cached["status"] == "ok"
     assert uncached["start"] == cached["start"] and uncached["end"] == cached["end"]
+    explicit = plotter.assemble_panels(
+        locus, SETTINGS, 1.0, inputs, "A", "B", {"a": 1e6, "b": 1e6},
+        plotter.BatchCache(), viewport=(uncached['start'], uncached['end']),
+    )
     assert set(uncached["panels"]) == set(cached["panels"])
     for key, expected in uncached["panels"].items():
         actual = cached["panels"][key]
         assert expected.shape == actual.shape, key
         assert np.array_equal(np.isnan(expected), np.isnan(actual)), key
         assert np.allclose(expected, actual, equal_nan=True), key
+        assert np.allclose(expected, explicit['panels'][key], equal_nan=True), key
 
 
 def test_the_matrix_cache_holds_one_chromosome_at_a_time(tmp_path):
@@ -803,7 +841,7 @@ def test_render_locus_closes_its_figure_when_the_chip_raises():
     with pytest.raises(KeyError, match="point_state"):
         plotter.render_locus(
             _synthetic_panels(), SETTINGS, locus, "A", "B", [], [], 0, 16000,
-            {"png": "unused.png"}, point_bp=6000,
+            {"png": "unused.png"}, point_bp=6000, tracks=_synthetic_tracks(),
         )
     assert set(plt.get_fignums()) == before
 
@@ -929,11 +967,11 @@ def test_empty_clipped_window_skips_matrix_reads():
 @pytest.mark.parametrize("defect", ["resolution", "start", "end", "shape"])
 @pytest.mark.parametrize("family,side", [("raw", "a"), ("raw", "b"), ("iced", "a"), ("iced", "b")])
 def test_panel_grid_rejects_misaligned_cooler(monkeypatch, tmp_path, defect, family, side):
-    _, _, _, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
+    root, _, _, chrom_sizes, raw, iced, oe = _batch_fixture(tmp_path)
     paths = {"raw": {"a": raw["A"], "b": raw["B"]},
              "iced": {"a": iced["A"], "b": iced["B"]},
              "oe": {"a": oe["A"], "b": oe["B"]},
-             "gaps": {"a": {}, "b": {}}, "sizes": chrom_sizes}
+             "gaps": _empty_gaps(root, chrom_sizes), "sample_sizes": {"a": chrom_sizes, "b": chrom_sizes}, "sizes": chrom_sizes}
     broken = paths[family][side]["chr1"]
     def handle(path):
         result = _FakeCooler(path, {}, chrom_sizes)
@@ -972,7 +1010,7 @@ class _FakeBinsSelector:
         chrom, span = region.split(":")
         lo, hi = map(int, span.split("-"))
         starts = np.arange(lo, hi, 4000)
-        return pd.DataFrame({"chrom": chrom, "start": starts, "end": starts + 4000})
+        return pd.DataFrame({"chrom": chrom, "start": starts, "end": starts + 4000, "weight": 1.0})
 
 
 @pytest.mark.parametrize('reason', ['no_coverage', 'missing_weight'])
@@ -1039,12 +1077,12 @@ def test_rendered_asymmetric_signed_columns_share_zero_centred_norm(monkeypatch,
     locus = {"comparison": "A_vs_B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
              "point_state": "gained_in_B", "point_source": "summit", "evidence_tier": "high"}
     plotter.render_locus(panels, SETTINGS, locus, "A", "B", [], [], 0, 16000,
-                        {"png": str(tmp_path / "norm.png")}, point_bp=6000)
+                        {"png": str(tmp_path / "norm.png")}, point_bp=6000, tracks=_synthetic_tracks())
     images = [axis.images[0] for axis in captured["figure"].axes if axis.images]
     assert len(images) == 13
     for column in range(6):
-        norm = images[2*column].norm
-        assert norm is images[2*column+1].norm
+        norm = images[column].norm
+        assert norm is images[column+6].norm
         if column >= 2:
             assert (norm.vmin, norm.vmax) == pytest.approx((-5.0, 5.0))
         else:

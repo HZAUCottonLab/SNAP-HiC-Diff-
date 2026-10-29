@@ -49,7 +49,7 @@ def test_is_grid_and_alignment(tmp_path):
         with pytest.raises(ValueError): read_is(m, 'chr1', 32, 4)
 
 
-def test_paths_fingerprint_and_cache(tmp_path):
+def test_paths_fingerprint_and_cache(tmp_path, monkeypatch):
     for sample in ['a', 'b']:
         for signal in ['raw', 'balanced']:
             for res, label in [(4000, '4kb'), (8000, '8kb'), (20000, '20kb')]:
@@ -63,16 +63,37 @@ def test_paths_fingerprint_and_cache(tmp_path):
     assert len(paths) == 20
     digest = track_inputs_sha256(paths)
     assert digest == track_inputs_sha256(dict(reversed(list(paths.items()))))
+    changed = dict(paths)
+    key = next(iter(changed))
+    changed[key + '-renamed'] = changed.pop(key)
+    assert digest != track_inputs_sha256(changed)
+    changed = dict(paths)
+    original = Path(changed[key])
+    copy = tmp_path / 'identical-copy'
+    copy.write_bytes(original.read_bytes())
+    changed[key] = str(copy)
+    assert digest != track_inputs_sha256(changed)
     for kind in ['boundary', 'manifest', 'bedgraph']:
         path = Path(next(v for k, v in paths.items() if k.endswith('/' + kind)))
         old = path.read_text(); path.write_text(old + '\n')
         assert digest != track_inputs_sha256(paths)
         path.write_text(old)
+    import locus_heatmap_tracks as tracks_module
+    select = tracks_module.select_boundary_centers
+    calls = []
+    def recording_select(records):
+        calls.append((records['sample'].iloc[0], records['chrom'].iloc[0]))
+        return select(records)
+    monkeypatch.setattr(tracks_module, 'select_boundary_centers', recording_select)
     cache = TrackCache(paths, 'a', 'b', resolution=4000, window_bp=32000)
+    assert calls == []
     result = cache.for_locus('chr1', 0, 4000)
+    cache.for_locus('chr1', 0, 4000)
+    assert calls == [('a', 'chr1'), ('b', 'chr1')]
     assert result['boundaries_a'].empty  # center equals right edge
     assert len(result['audit_a']) == 6
     cache.for_locus('chr2', 0, 4000)
+    assert calls == [('a', 'chr1'), ('b', 'chr1'), ('a', 'chr2'), ('b', 'chr2')]
     assert all(key[1] == 'chr2' for key in cache._is_cache)
 
 

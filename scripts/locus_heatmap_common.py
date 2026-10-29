@@ -25,7 +25,7 @@ MANIFEST_COLUMNS = (
     "event_start", "event_end", "plot_start", "plot_end", "status",
     "gap_scale", "png", "pdf",
     "config_sha256", "boundaries_a_sha256", "boundaries_b_sha256",
-    "provenance_sha256", "status_detail",
+    "provenance_sha256", "track_inputs_sha256", "layout_version", "status_detail",
 )
 
 INPUT_COLUMNS = (

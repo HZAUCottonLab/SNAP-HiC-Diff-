@@ -13,6 +13,7 @@ from locus_heatmap_common import (BATCH_COLUMNS, MANIFEST_COLUMNS, STATUSES, out
     plain_output_path, reject_output_symlinks)
 from locus_heatmap_config import parse_locus_heatmap_settings
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
+from locus_heatmap_tracks import track_inputs_sha256, track_source_paths
 
 
 def _table(path, columns):
@@ -38,7 +39,13 @@ def audit(batches, manifests, effective_config, root):
         validate_report(config['provenance_report'], config['comparison'], config['sample_a'], config['sample_b'],
             config['boundaries_a'], config['boundaries_b'], effective_config,
             source_paths(config['source_outdir'], config['comparison'], config['resolution']))
+        current_tracks = track_source_paths(config['source_outdir'], config['sample_a'], config['sample_b'],
+                                           config['chroms'], settings.is_window_bp)
+        if current_tracks != config['track_source_paths']:
+            raise ValueError('track sources differ from effective configuration; refresh snapshot')
         hashes = {'config_sha256': sha256(effective_config),
+            'track_inputs_sha256': track_inputs_sha256(current_tracks),
+            'layout_version': settings.layout_version,
             'boundaries_a_sha256': sha256(config['boundaries_a']),
             'boundaries_b_sha256': sha256(config['boundaries_b']),
             'provenance_sha256': sha256(config['provenance_report'])}

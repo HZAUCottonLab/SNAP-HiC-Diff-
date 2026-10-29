@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 from locus_heatmap_workflow import effective_heatmap_config
 from locus_heatmap_common import write_json_if_changed
+from locus_heatmap_tracks import track_source_paths
 
 HEATMAP_MULTISCALE_ROOT = LOCUS_HEATMAP_CONTEXT["MULTISCALE_ROOT"]
 HEATMAP_SOURCE_OUTDIR = LOCUS_HEATMAP_CONTEXT["SOURCE_OUTDIR"]
@@ -27,7 +28,19 @@ HEATMAP_CHROMS = LOCUS_HEATMAP_CONTEXT["CHROMS"]
 LOCUS_HEATMAP_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
 HEATMAP_HELPERS = [SCRIPT_DIR + "/scripts/" + name for name in (
     "locus_heatmap_workflow.py", "locus_heatmap_config.py", "locus_heatmap_common.py",
-    "plot_is_change_loci.py")]
+    "plot_is_change_loci.py", "locus_heatmap_tracks.py", "convert_cworld_IS_to_meltron_IS.py")]
+
+
+def heatmap_track_inputs(comparison, selected=True):
+    samples = heatmap_pair_samples(comparison)
+    paths = track_source_paths(HEATMAP_SOURCE_OUTDIR, *samples, HEATMAP_CHROMS,
+                               LOCUS_HEATMAP.is_window_bp, resolve_bedgraphs=False)
+    # Cold full-workflow DAGs retain predictable generated inputs without
+    # trying to open manifests before their existing producer has run.
+    if selected and all(Path(path).is_file() for key, path in paths.items() if key.endswith('/manifest')):
+        paths = track_source_paths(HEATMAP_SOURCE_OUTDIR, *samples, HEATMAP_CHROMS,
+                                   LOCUS_HEATMAP.is_window_bp, validate_files=False)
+    return list(paths.values())
 
 
 def heatmap_pair_samples(comparison):
@@ -72,12 +85,14 @@ def locus_batch_manifests(wildcards):
 rule effective_locus_heatmap_config:
     input:
         helpers=HEATMAP_HELPERS,
+        tracks=lambda w: heatmap_track_inputs(w.comparison),
     output:
         snapshot=LOCUS_HEATMAP_ROOT + "/effective_config.json",
     params:
-        payload=lambda w: json.dumps(effective_heatmap_config(config, w.comparison), sort_keys=True, ensure_ascii=False),
+        payload=lambda w: json.dumps({'config': config, 'comparison': w.comparison}, sort_keys=True, ensure_ascii=False),
     run:
-        write_json_if_changed(Path(output.snapshot), json.loads(params.payload))
+        payload = json.loads(params.payload)
+        write_json_if_changed(Path(output.snapshot), effective_heatmap_config(payload['config'], payload['comparison']))
 
 
 checkpoint scan_locus_heatmap:
@@ -113,6 +128,7 @@ checkpoint scan_locus_heatmap:
 
 rule plot_locus_heatmap_batch:
     input:
+        tracks=lambda w: heatmap_track_inputs(w.comparison),
         batches=rules.scan_locus_heatmap.output.batches,
         config=rules.effective_locus_heatmap_config.output.snapshot,
         helpers=HEATMAP_HELPERS + [SCRIPT_DIR + "/scripts/sliding_window.py"],

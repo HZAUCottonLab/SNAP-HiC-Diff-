@@ -80,7 +80,8 @@ def align_is(a, b, starts):
     return frame
 
 
-def track_source_paths(source, sample_a, sample_b, chroms, window_bp):
+def track_source_paths(source, sample_a, sample_b, chroms, window_bp, *, resolve_bedgraphs=True,
+                       validate_files=True):
     """Return flat sample/signal/resolution/chrom/kind keys and canonical paths."""
     source = Path(source)
     paths = {}
@@ -91,9 +92,14 @@ def track_source_paths(source, sample_a, sample_b, chroms, window_bp):
                 paths[f'{sample}/{signal}/{resolution}/*/boundary'] = str(path.resolve())
         for chrom in chroms:
             manifest = source / 'cworld_insulation' / sample / f'{sample}__{chrom}.is_manifest.tsv'
-            bedgraph = manifest_bedgraph(manifest, window_bp)
             paths[f'{sample}/is/{window_bp}/{chrom}/manifest'] = str(manifest.resolve())
-            paths[f'{sample}/is/{window_bp}/{chrom}/bedgraph'] = str(bedgraph)
+            if resolve_bedgraphs:
+                bedgraph = manifest_bedgraph(manifest, window_bp)
+                paths[f'{sample}/is/{window_bp}/{chrom}/bedgraph'] = str(bedgraph.resolve())
+    if resolve_bedgraphs and validate_files:
+        for path in paths.values():
+            if not Path(path).is_file():
+                raise FileNotFoundError(path)
     return paths
 
 
@@ -116,17 +122,21 @@ class TrackCache:
     a bin-start-indexed is frame with a, b and delta columns.
     """
     def __init__(self, paths, sample_a, sample_b, *, resolution, window_bp):
+        for filename in paths.values():
+            if not Path(filename).is_file():
+                raise FileNotFoundError(filename)
         self.paths, self.samples = paths, (sample_a, sample_b)
         self.resolution, self.window_bp = resolution, window_bp
         self._is_cache = {}
         self._chrom = None
         self._boundaries = {}
+        self._records = {}
         for sample in self.samples:
             files = {(signal, res): paths[f'{sample}/{signal}/{res}/*/boundary']
                      for signal in ('raw', 'balanced') for res in (4000, 8000, 20000)}
             records = read_boundary_files(files, sample)
-            self._boundaries[sample] = {chrom: select_boundary_centers(group)
-                                        for chrom, group in records.groupby('chrom', sort=False)}
+            self._records[sample] = dict(tuple(records.groupby('chrom', sort=False)))
+            self._boundaries[sample] = {}
 
     def for_locus(self, chrom, start, end):
         if start < 0 or end <= start or start % self.resolution or end % self.resolution:
@@ -136,14 +146,18 @@ class TrackCache:
             self._chrom = chrom
         result = {}
         for side, sample in zip(('a', 'b'), self.samples):
-            centers, audit = self._boundaries[sample].get(chrom, (None, None))
-            if centers is None:
-                centers, audit = select_boundary_centers(pd.DataFrame(columns=BOUNDARY_COLUMNS))
+            if chrom not in self._boundaries[sample]:
+                records = self._records[sample].get(chrom, pd.DataFrame(columns=BOUNDARY_COLUMNS))
+                self._boundaries[sample][chrom] = select_boundary_centers(records)
+            centers, audit = self._boundaries[sample][chrom]
             result[f'boundaries_{side}'] = centers[(centers.center_bp >= start) & (centers.center_bp < end)].copy()
             result[f'audit_{side}'] = audit.copy()
             key = (sample, chrom, self.window_bp, self.resolution)
             if key not in self._is_cache:
                 manifest = self.paths[f'{sample}/is/{self.window_bp}/{chrom}/manifest']
+                selected = manifest_bedgraph(Path(manifest), self.window_bp).resolve()
+                if selected != Path(self.paths[f'{sample}/is/{self.window_bp}/{chrom}/bedgraph']).resolve():
+                    raise ValueError('IS manifest target differs from effective track sources')
                 self._is_cache[key] = read_is(manifest, chrom, self.window_bp, self.resolution)
         result['is'] = align_is(*(self._is_cache[(sample, chrom, self.window_bp, self.resolution)] for sample in self.samples),
                                 np.arange(start, end, self.resolution))

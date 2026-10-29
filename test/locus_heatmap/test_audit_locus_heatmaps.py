@@ -14,6 +14,7 @@ import locus_heatmap_common as common
 import locus_heatmap_workflow as workflow
 import scan_locus_heatmap as scanner
 from verify_locus_heatmap_provenance import sha256
+from locus_heatmap_tracks import track_inputs_sha256
 
 
 def audit_fixture(tmp_path, formats=('png', 'pdf')):
@@ -40,6 +41,8 @@ def audit_fixture(tmp_path, formats=('png', 'pdf')):
             path.write_bytes(b'\x89PNG\r\n\x1a\nfixture' if fmt == 'png' else b'%PDF-1.4\nfixture')
         item = {**row, 'status': 'ok', 'status_detail': '', 'plot_start': 0, 'plot_end': 20000,
                 'gap_scale': 'w100', 'config_sha256': sha256(snapshot),
+                'track_inputs_sha256': track_inputs_sha256(effective['track_source_paths']),
+                'layout_version': effective['locus_heatmap']['layout_version'],
                 'boundaries_a_sha256': sha256(effective['boundaries_a']),
                 'boundaries_b_sha256': sha256(effective['boundaries_b']),
                 'provenance_sha256': sha256(effective['provenance_report'])}

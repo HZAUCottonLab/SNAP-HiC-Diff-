@@ -66,7 +66,7 @@ def _prune_dry_run(tmp_path, batch_ids):
     config["locus_heatmap_pairs_file"] = str(pairs)
     locus_root = _seed_scan_checkpoint(workdir, batch_ids)
     (locus_root / "effective_config.json").write_text(
-        json.dumps(effective_heatmap_config(config, COMPARISON)) + "\n")
+        json.dumps(effective_heatmap_config(config, COMPARISON, resolve_tracks=False)) + "\n")
     target = (
         "results/multiscale/r4000/{}/is_change/locus_heatmaps/prune_report.tsv".format(
             COMPARISON

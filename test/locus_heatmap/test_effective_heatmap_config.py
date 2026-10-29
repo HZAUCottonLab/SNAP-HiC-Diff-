@@ -28,6 +28,8 @@ def test_effective_configuration_preserves_science_and_explicit_sample_mapping(t
     config["tad"].update(badregionfilter=True, bad_region_bed="mask.bed")
     (tmp_path / "config/mask.bed").write_text("chr1\t0\t4000\n")
     before = copy.deepcopy(config)
+    from track_fixture import seed_tracks
+    seed_tracks(tmp_path / 'source')
     result = workflow.effective_heatmap_config(config, "unrelated_label")
     assert config == before
     assert result["sample_a"] == "H1398" and result["sample_b"] == "L134"

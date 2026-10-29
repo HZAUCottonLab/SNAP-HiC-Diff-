@@ -266,6 +266,9 @@ locus_heatmap:
   formats: [png, pdf]
   gap_scale: w100             # window scale supplying the gap mask
   max_bins: 2000              # refuse absurdly wide windows
+  max_fill_gap_bins: 3
+  is_window_bp: 32000
+  layout_version: tracks_v2
 
 # ============================================================================
 # Dsub Parameters

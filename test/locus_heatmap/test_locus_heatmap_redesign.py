@@ -111,7 +111,7 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
     for key in ('raw', 'iced', 'ln_oe', 'filled', 'zscore', 'gaussian'):
         panels[key + '_a'] = values
         panels[key + '_b'] = values + 1
-    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    settings = SimpleNamespace(layout_version='tracks_v2', is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
     locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
     tracks = {'boundaries_a': pd.DataFrame({'center_bp': [4000]}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
               'is': pd.DataFrame({'a': [1., np.nan, 2., 3.], 'b': [2., 3., 4., 5.], 'delta': [1., np.nan, 2., 2.]}, index=[0, 4000, 8000, 12000])}
@@ -131,13 +131,15 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         assert axes[2].images[0].norm.vmin == -axes[2].images[0].norm.vmax
         assert len(axes[0].lines) == 1 and list(axes[0].lines[0].get_xdata()) == [6000, 6000]
         assert axes[12].get_title() == 'Diff: L134 − H1398'
-        assert axes[13].get_title() == 'IS (32 kb)'
+        assert axes[13].get_title() == 'IS (32 kb); span 16 kb'
         assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']
         for line, key, color, style in zip(axes[13].lines[:3], ('a', 'b', 'delta'), ('#0072B2', '#D55E00', '#444444'), ('-', '-', '--')):
             np.testing.assert_array_equal(line.get_xdata(), tracks['is'].index.to_numpy())
             np.testing.assert_equal(line.get_ydata(), tracks['is'][key].to_numpy())
             assert line.get_color() == color and line.get_linestyle() == style
         assert len(axes[14].lines) == 1 and len(axes[20].lines) == 0
+        assert axes[14].get_ylabel() == 'H1398\nboundaries'
+        assert axes[20].get_ylabel() == 'L134\nboundaries'
     finally:
         plot.plt.close(fig)
 
@@ -152,7 +154,7 @@ def test_v2_all_nan_panels_keep_genomic_axes_and_point(monkeypatch, tmp_path):
         panels[key + '_b'] = values.copy()
     panels['raw_a'][:] = np.nan
     panels['raw_b'][:] = np.nan
-    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    settings = SimpleNamespace(layout_version='tracks_v2', is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
     locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
     tracks = {'boundaries_a': pd.DataFrame({'center_bp': []}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
               'is': pd.DataFrame({'a': [1.], 'b': [2.], 'delta': [1.]}, index=[4000])}
@@ -181,7 +183,7 @@ def test_v2_save_empty_is_and_error_close(monkeypatch, tmp_path):
         panels[key + '_a'] = values.copy()
         panels[key + '_b'] = values.copy()
     panels['raw_a'][0, 1] = np.nan
-    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    settings = SimpleNamespace(layout_version='tracks_v2', is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
     locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
     tracks = {'boundaries_a': pd.DataFrame({'center_bp': []}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
               'is': pd.DataFrame({'a': [np.nan] * 4, 'b': [np.nan] * 4, 'delta': [np.nan] * 4}, index=[0, 4000, 8000, 12000])}

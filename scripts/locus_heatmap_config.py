@@ -75,6 +75,9 @@ class LocusHeatmapSettings:
     formats: tuple[str, ...]
     gap_scale: str
     max_bins: int
+    max_fill_gap_bins: int = 3
+    is_window_bp: int = 32000
+    layout_version: str = 'tracks_v2'
 
 
 def parse_locus_heatmap_settings(
@@ -121,6 +124,16 @@ def parse_locus_heatmap_settings(
     if not isinstance(gap_scale, str) or not gap_scale.strip():
         raise _invalid("gap_scale must be a non-empty string")
 
+    max_fill = raw.get('max_fill_gap_bins', 3)
+    if isinstance(max_fill, bool) or not isinstance(max_fill, int) or max_fill < 0:
+        raise _invalid('max_fill_gap_bins must be a nonnegative integer')
+    is_window = _positive_int(raw.get('is_window_bp', 32000), 'is_window_bp')
+    if is_window % configured_resolution:
+        raise _invalid('is_window_bp must align to resolution')
+    layout_version = raw.get('layout_version', 'tracks_v2')
+    if layout_version != 'tracks_v2':
+        raise _invalid('unsupported layout_version')
+
     return LocusHeatmapSettings(
         enabled=enabled,
         loci_per_batch=_positive_int(_required(raw, "loci_per_batch"), "loci_per_batch"),
@@ -137,4 +150,7 @@ def parse_locus_heatmap_settings(
         formats=tuple(formats),
         gap_scale=gap_scale,
         max_bins=_positive_int(_required(raw, "max_bins"), "max_bins"),
+        max_fill_gap_bins=max_fill,
+        is_window_bp=is_window,
+        layout_version=layout_version,
     )
