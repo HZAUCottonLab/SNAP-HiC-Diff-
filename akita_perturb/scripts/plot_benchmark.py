@@ -5,6 +5,8 @@ Usage: python plot_benchmark.py --scores /path/to/scored_csv_directory
 The KNN panel describes affected-window enrichment, not posterior FDR.
 """
 import argparse
+import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 
@@ -53,12 +55,20 @@ def mse_rows(frame, name):
     return selected
 
 
+def read_input(path, inputs):
+    # Parse and hash the same snapshot, including values used in cohort labels.
+    content = path.read_bytes()
+    frame = pd.read_csv(BytesIO(content))
+    inputs[path.name] = {"path": str(path), "rows": len(frame),
+                         "sha256": hashlib.sha256(content).hexdigest()}
+    return frame
+
+
 def read_cohort(scores, inputs):
     path = scores / "table1_class_scale.csv"
     if not path.exists():
         return []
-    frame = pd.read_csv(path)
-    inputs[path.name] = {"path": str(path), "rows": len(frame)}
+    frame = read_input(path, inputs)
     require_columns(frame, ("scale", "perturbation", "detector", "n_loci", "status"), path.name)
     validate_cells(frame, ["scale", "perturbation", "detector"], path.name)
     fields = ["scale", "perturbation", "n_loci", "status"]
@@ -199,8 +209,7 @@ def main():
     frames = []
     for name in ("table2_effect_auroc.csv", "table3_calibration.csv"):
         path = scores / name
-        frame = pd.read_csv(path)
-        inputs[name] = {"path": str(path), "rows": len(frame)}
+        frame = read_input(path, inputs)
         frames.append(frame)
     cohort = read_cohort(scores, inputs)
     out.mkdir(parents=True, exist_ok=True)
@@ -210,6 +219,10 @@ def main():
                 "truth_padding_bp_per_side": 50000,
                 "effect_auroc": plot_effect(frames[0], cohort, out),
                 "knn_enrichment": plot_enrichment(frames[1], cohort, out)}
+    for kind in ("effect_auroc", "knn_enrichment"):
+        item = manifest[kind]
+        item["figure_sha256"] = {path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                                  for path in item["figures"]}
     manifest_path = out / "plot_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(json.dumps({"manifest": str(manifest_path),

@@ -19,6 +19,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "akita_perturb/scripts"))
 sys.path.insert(0, str(REPO / "scripts"))
 from evaluate import DETECTORS, KNN_SCORE_COLUMNS, SCORED_CLASSES, truth_index
+from prepare_meltron_intervals import SCALE_COLUMNS, benjamini_hochberg
 from window_scale_config import build_window_scales
 
 ROOT = REPO / "akita_perturb/results/support_v2"
@@ -117,7 +118,78 @@ def preflight():
     return ctrl, windows, recovery_hash
 
 
+def exact_interval_rows(observed, expected, columns, name):
+    """Require one row per expected ID and its exact identity/coordinates."""
+    assert set(columns) <= set(observed), f"{name}: missing identity columns"
+    assert not observed[columns].isna().any().any(), f"{name}: missing identity values"
+    assert not observed.ID.duplicated().any(), f"{name}: duplicate IDs"
+    assert set(observed.ID) == set(expected.ID), f"{name}: incomplete/extra IDs"
+    if len(expected):
+        pd.testing.assert_frame_equal(
+            observed[columns].sort_values("ID").reset_index(drop=True),
+            expected[columns].sort_values("ID").reset_index(drop=True),
+            check_dtype=False, check_exact=True, obj=str(name))
+
+
+def meltron_coverage(knn, prefix, settings, min_significant):
+    """Mirror production eligibility and account for every supplied interval.
+
+    Existing FDR columns take precedence, just as in the production preparer.
+    No score threshold is applied: complete NA-score rows are valid evidence.
+    """
+    frame = knn.copy()
+    for column in SCALE_COLUMNS:
+        assert frame[column].eq(settings[column]).all(), (prefix, column)
+    assert not frame[["chrom", "window_id"]].duplicated().any(), prefix
+    pvalues = [c for c in frame if "_empirical_pvalue" in c]
+    for column in pvalues:
+        fdr = column.replace("_pvalue", "_FDR")
+        if fdr not in frame:
+            frame[fdr] = benjamini_hochberg(frame[column].values)
+    fdrs = [c.replace("_pvalue", "_FDR") for c in pvalues]
+    frame["n_significant"] = (frame[fdrs] < .05).sum(axis=1)
+    expected = frame[frame.n_significant.ge(min_significant)].copy()
+    expected["ID"] = ("r" + expected.resolution_bp.astype(str)
+                      + "_w" + expected.window_bins.astype(str)
+                      + "_" + expected.chrom.astype(str) + "_" + expected.window_id.astype(str))
+    assert not expected.ID.isna().any() and not expected.ID.duplicated().any(), prefix
+    # The preparer preserves canonical coordinates when they already exist.
+    canonical = {"start", "end"} <= set(expected)
+    expected["interval_start"] = expected["start" if canonical else "window_start"]
+    expected["interval_end"] = expected["end" if canonical else "window_end"]
+    source = [*SCALE_COLUMNS, "window_start", "window_end", "window_id"]
+    map_columns = ["ID", "chrom", "interval_start", "interval_end", *source, "n_significant"]
+    interval_map = pd.read_csv(f"{prefix}_interval_map.tsv", sep="\t")
+    exact_interval_rows(interval_map, expected, map_columns, f"{prefix}: interval_map")
+    inputs = expected[["chrom", "interval_start", "interval_end", "ID"]].rename(
+        columns={"interval_start": "start", "interval_end": "end"})
+    intervals = pd.read_csv(f"{prefix}_intervals.tsv", sep="\t")
+    assert list(intervals) == ["chrom", "start", "end", "ID"], prefix
+    exact_interval_rows(intervals, inputs, list(inputs), f"{prefix}: intervals")
+    # Meltron.R:91-92 floors start, and floors end then adds one resolution bin.
+    vendor = inputs.copy()
+    resolution = settings["resolution_bp"]
+    vendor["start"] = vendor.start // resolution * resolution
+    vendor["end"] = vendor.end // resolution * resolution + resolution
+    totals = dict(eligible=len(expected), interval_map=len(interval_map), intervals=len(intervals))
+    for direction in ("decondensation", "condensation"):
+        result = pd.read_csv(f"{prefix}_{direction}.tsv", sep="\t")
+        exact_interval_rows(result, vendor, list(vendor), f"{prefix}: {direction}")
+        totals[direction] = len(result)
+    merged_expected = vendor.merge(expected[["ID", *source, "n_significant"]],
+                                   on="ID", validate="one_to_one").rename(
+                                       columns={"n_significant": "n_significant_metrics"})
+    merged = pd.read_csv(f"{prefix}_meltron_merged.tsv", sep="\t")
+    exact_interval_rows(merged, merged_expected, list(merged_expected), f"{prefix}: merged")
+    totals["merged"] = len(merged)
+    return totals
+
+
 def downstream(ctrl, windows, recovery_hash):
+    config = yaml.safe_load((ROOT / "config/bench.yaml").read_text())
+    settings = build_window_scales(config)
+    coverage = {scale: dict.fromkeys(("eligible", "interval_map", "intervals",
+                "decondensation", "condensation", "merged"), 0) for scale in SCALES}
     totals = {scale: {metric: dict(n_windows=0, n_p_lt_005=0, minimum=1.0)
                       for metric in KNN_SCORE_COLUMNS} for scale in SCALES}
     eligible = ctrl[ctrl.perturbation.ne("random_insert")]
@@ -142,15 +214,20 @@ def downstream(ctrl, windows, recovery_hash):
                     stat["n_windows"] += len(p)
                     stat["n_p_lt_005"] += int((p < .05).sum())
                     stat["minimum"] = min(stat["minimum"], float(p.min()))
-            meltron = inside(directory / "meltron" / comparison / f"{comparison}_meltron_merged.tsv")
-            assert "chrom" in pd.read_csv(meltron, sep="\t"), meltron
+            prefix = inside(directory / "meltron" / comparison / comparison)
+            observed = meltron_coverage(frame, prefix, settings[scale], config["meltron"]["min_significant"])
+            for key, value in observed.items():
+                coverage[scale][key] += value
         union = inside(ROOT / "runs/multiscale/r4096" / comparison / "candidate_union.tsv")
         assert {"chrom", "region_start", "region_end"} <= set(pd.read_csv(union, sep="\t")), union
     for scale in SCALES:
         for stat in totals[scale].values():
             stat["rate_p_lt_005"] = stat["n_p_lt_005"] / stat["n_windows"]
-    save("downstream_audit.json", dict(source_recovery_sha256=recovery_hash,
+    save("downstream_audit.json", dict(source_recovery_sha256=recovery_hash, scope="full300",
          knn_files=4630, meltron_files=4630, candidate_unions=926,
+         meltron_interval_coverage={key: sum(row[key] for row in coverage.values())
+                                    for key in next(iter(coverage.values()))},
+         meltron_interval_coverage_by_scale=coverage,
          all_five_knn_metrics_finite_in_0_1_and_complete_coordinates=True,
          identity_knn_observations=totals))
 
@@ -222,6 +299,33 @@ def scores(windows, recovery_hash):
                 raw_pearson_gate_minimum=.85)
 
 
+def figure_acceptance():
+    """Bind the exact score snapshots to the four expected rendered artifacts."""
+    manifest = read(ROOT / "scores/figures/plot_manifest.json")
+    assert set(manifest["inputs"]) == set(TABLES[:3]), "unexpected plot inputs"
+    for name in TABLES[:3]:
+        item = manifest["inputs"][name]
+        path = inside(item["path"])
+        assert path.resolve() == (ROOT / "scores" / name).resolve(), f"wrong score input path: {name}"
+        assert item.get("sha256") == sha(path), f"score input digest mismatch: {name}"
+    hashes = {}
+    for kind, stem in (("effect_auroc", "effect_auroc_MSE"),
+                       ("knn_enrichment", "knn_MSE_enrichment")):
+        item = manifest[kind]
+        assert item["status"] == "rendered" and len(item["figures"]) == 2, kind
+        expected = {(ROOT / "scores/figures" / f"{stem}.{ext}").resolve()
+                    for ext in ("png", "pdf")}
+        assert {inside(p).resolve() for p in item["figures"]} == expected, f"wrong figure paths: {kind}"
+        assert set(item.get("figure_sha256", {})) == set(item["figures"]), f"missing figure digests: {kind}"
+        for name in item["figures"]:
+            path = inside(name)
+            assert path.is_file() and path.stat().st_size > 0, path
+            digest = sha(path)
+            assert item["figure_sha256"][name] == digest, f"figure digest mismatch: {name}"
+            hashes[str(path.resolve().relative_to(ROOT.resolve()))] = digest
+    return hashes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("preflight", "downstream", "scores", "final"))
@@ -236,22 +340,18 @@ def main():
         if args.stage == "final":
             downstream_receipt = read(REPORTS / "downstream_audit.json")
             assert downstream_receipt["status"] == "passed" and downstream_receipt["source_recovery_sha256"] == recovery_hash
-            manifest = read(ROOT / "scores/figures/plot_manifest.json")
-            for item in manifest["inputs"].values():
-                assert inside(item["path"]).is_file()
-            for kind in ("effect_auroc", "knn_enrichment"):
-                item = manifest[kind]
-                assert item["status"] == "rendered" and len(item["figures"]) == 2
-                assert {Path(path).suffix for path in item["figures"]} == {".png", ".pdf"}
-                for path in item["figures"]:
-                    assert inside(path).is_file() and inside(path).stat().st_size > 0
+            assert downstream_receipt["scope"] == "full300"
+            coverage = downstream_receipt["meltron_interval_coverage"]
+            assert set(coverage) == {"eligible", "interval_map", "intervals", "decondensation", "condensation", "merged"}
+            assert all(value == coverage["eligible"] for value in coverage.values())
+            figure_hashes = figure_acceptance()
             paths = [ROOT / "recovery_receipt.json", ROOT / "index.tsv", ROOT / "config/bench.yaml",
                      ROOT / "config/bench_pairs.yaml", ROOT / "manifest_bench.tsv"]
             paths += [REPORTS / name for name in ("counts_geometry_audit.json", "roundtrip_acceptance.json",
                       "truth_audit.json", "metrics_audit.json", "downstream_audit.json")]
             paths += [ROOT / "scores" / name for name in TABLES]
             paths += [ROOT / "scores/figures/plot_manifest.json"]
-            audit.update(input_output_sha256={str(p.relative_to(ROOT)): sha(p) for p in paths},
+            audit.update(input_output_sha256={**{str(p.relative_to(ROOT)): sha(p) for p in paths}, **figure_hashes},
                          both_curves_exported_png_pdf=True, visual_review="pending_parent_inspection")
         save("final_score_audit.json" if args.stage == "final" else "score_tables_audit.json", audit)
 
