@@ -689,6 +689,29 @@ downstream reuse remains to be checked. Full300 upstream/source acceptance,
 background, KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve
 types and final interpretation remain outstanding.
 
+### Eighth remaining batch completed — 2026-10-30 04:07 (+08)
+
+Main **40751850** finished b08 comparison at04:06:42, with1620/1620
+steps complete, and immediately started b09 extraction. Scheduler state at
+04:07:40 remained RUNNING. A fresh file-presence check found all batch0–8
+targets nonempty:415/420/415/400/400/410/405/405/405, totaling3675 metrics
+across180 loci. Independent numerical/source acceptance is still pilot20;
+this presence check does not replace full audit40751856.
+
+Batch8 elapsed54m43s (03:11:59–04:06:42): extraction1m35s, gapQC12m57s,
+windows20m47s, comparison19m24s. First actual comparison rule03:51:52
+followed4m34s planning; actual comparison execution then took14m50s.
+Some completed window jobs logged inability to collect CPU/memory benchmark
+statistics. These phase wall times are available from explicit log markers;
+complete per-rule CPU/memory measurements must not be claimed without
+checking their final availability.
+
+Accepted IS remains180 loci/1110 samples/2841600 rows. Full audit40751856
+and final40751874 remain WAITING, preserving the verified five-way success
+dependency. Remaining120 upstream loci, full300 audit, backgrounds,
+KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve types,
+actual image inspection and final interpretation remain outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
