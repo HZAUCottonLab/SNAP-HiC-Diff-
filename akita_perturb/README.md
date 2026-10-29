@@ -39,6 +39,12 @@ were terminated after this finding. The corrected version uses
   algorithms, scales, thresholds and input files are unchanged. The helper
   passed 16 focused tests and an exact 1226-pair coverage audit; an independent
   review approved its integration after the pilot finished.
+- Final acceptance checks now require every eligible Meltron interval in its
+  input, map, both directions and merged output, including legitimate NA-score
+  rows. Curve manifests bind the exact score CSVs and four PNG/PDF files by
+  content hashes. These safeguards passed 58 focused tests in **40753336**
+  and independent rereview at commit **00eccd6**; they have not yet accepted
+  the unfinished full300 outputs.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.

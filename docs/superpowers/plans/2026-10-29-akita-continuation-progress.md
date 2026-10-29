@@ -271,6 +271,69 @@ scientific acceptance step.
   are preserved; `git diff --quiet 8aa34de HEAD -- Snakefile rules/ scripts/`
   passes. No workflow lock was removed or bypassed.
 
+### Final code review and acceptance repairs — 2026-10-29 21:08 (+08)
+
+The completed broad review of HEAD **04b764e** requests two P2 acceptance
+repairs. It found no additional P1/P2 in the inspected scientific and production
+interfaces. Report: `/tmp/akita-final-code-review.md`; this is code review,
+not acceptance of the unfinished full scientific outputs.
+
+- Meltron acceptance must compare its interval map, both directional outputs
+  and merged output against every KNN window eligible under the unchanged
+  BH-FDR/min-significant rule. A readable header-only result is insufficient
+  for a nonempty eligible set. Complete NA-score rows and genuinely empty
+  eligibility remain valid; the vendor's end-coordinate expansion is retained.
+- Plot manifests must bind the exact table1/table2/table3 contents to their
+  rendered PNG/PDF bytes. Final acceptance must check these digests and exact
+  expected paths and include all four figure hashes in its receipt.
+
+One focused fix wave is implementing both checks with compute-node regression
+tests. No current support_v2 output loss or stale figure is alleged. Neither
+finding requires changing scientific thresholds or interrupting upstream.
+At21:07:49, job **40751850** was still advancing through batch1 windows
+(1158/1344 steps,86%). Its live launcher/configs and workflow locks remain
+untouched. Full300 metrics, downstream, six tables, curves and interpretation
+are still required before completing the original goal.
+
+Batch1 windows finished at21:12:06 after29m10s; the comparison phase started
+at the same timestamp. The actual Snakemake log selects
+`support_v2/config/batches/b01.yaml`; its pair file contains84 records and
+the target list contains420 final metric files. The full config, full pairs
+and live launcher SHA256 still match their pre-run values. This verifies the
+batch selection in the actual run, not a completed phase or an end-to-end
+speed improvement.
+
+The first actual comparison rule began at21:17:19, so batch1 comparison
+planning took5m13s from its21:12:06 phase start. The earlier pilot with full
+pairs took60m31s for planning. These are observed phase timings for adjacent
+20-locus batches (84 versus83 comparisons), not a whole-pipeline speedup or
+a controlled performance estimate. At21:19:13,180/1680 comparison steps were
+complete; the phase and full run remained unfinished.
+
+### Final acceptance repairs verified — 2026-10-29 21:26 (+08)
+
+Both findings are fixed in **00eccd66002789840eb66afc9fc5aeb393c1fa3c**,
+changing only the benchmark auditor, plotter and focused tests. The Meltron
+audit validates exact eligible IDs/metadata/coordinates in its interval map,
+actual intervals input, both directional results and merged result. It keeps
+legitimate empty eligibility and complete NA rows, records observed interval
+totals, and final acceptance rejects the previous weaker receipt format.
+Plotting hashes the same CSV bytes it parses and each exported figure; final
+acceptance requires exact expected paths/digests and includes four image hashes.
+
+Compute job **40753336 SUCCEEDED** on agent-ARM-35: **58 tests passed in
+156.67s**,1CPU/4GB, recorded peak266MB. This includes38 new acceptance cases
+and20 existing production-preparation/merge tests; real rendering and production
+fixtures use temporary test paths. Prior RED40753333 had five expected missing
+interface/schema failures; it was not an observed scientific output failure.
+Independent exact-commit rereview passes both spec and quality, with no remaining
+actionable findings. Reports, test logs/XML and review diff are preserved under
+`results/continuation_20261029/figure_provenance_probe/`.
+
+No live launcher, workflow, config, source data, thresholds or job chain was
+changed. Full300 output acceptance, actual curve inspection and interpretation
+remain outstanding; the existing queued final stage will run these checks.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
