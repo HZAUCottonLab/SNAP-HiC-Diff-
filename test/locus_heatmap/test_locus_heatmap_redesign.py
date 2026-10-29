@@ -88,13 +88,14 @@ def test_build_panels_uses_supplied_classification():
     assert all(np.isnan(panel[3, :]).all() for panel in (filled, zscore, smooth))
 
 def test_v2_layout_physical_geometry():
-    fig = plot.plt.figure(figsize=(14.75, 6.35))
+    fig = plot.plt.figure(figsize=(15.10, 6.35))
     try:
         axes = plot.layout_axes(fig)
         report = plot.geometry_report(fig, axes)
         assert len(report['heatmaps']) == 13
         assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
-        assert all(abs(item['ratio'] - 6) < 1e-3 for item in report['boundaries'])
+        assert all(abs(item['ratio'] - 8) < 1e-3 for item in report['boundaries'])
+        assert all(item['y1'] - item['y0'] == pytest.approx(.225 * fig.dpi) for item in report['boundaries'])
         assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
         for row in range(2):
             for col in range(6):
@@ -113,7 +114,7 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         panels[key + '_b'] = values + 1
     settings = SimpleNamespace(layout_version='tracks_v2', is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
     locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
-    tracks = {'boundaries_a': pd.DataFrame({'center_bp': [4000]}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
+    tracks = {'boundaries_a': pd.DataFrame({'center_bp': [4000]}), 'boundaries_b': pd.DataFrame({'center_bp': [12000]}),
               'is': pd.DataFrame({'a': [-0.6, np.nan, 0.2, 0.8], 'b': [-0.4, 0.1, 0.4, 0.7], 'delta': [0.2, np.nan, 0.2, -0.1]}, index=[0, 4000, 8000, 12000])}
     args = (panels, settings, locus, 'H1398', 'L134', [], [], 0, 16000, {'png': str(tmp_path / 'x.png')})
     with pytest.raises(ValueError, match='requires tracks'):
@@ -134,6 +135,7 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         assert axes[13].get_title() == 'IS (32 kb); span 16 kb'
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
+        np.testing.assert_allclose(fig.get_size_inches(), (15.10, 6.35))
         gaussian_box = axes[11].get_window_extent(renderer)
         is_box = axes[13].get_window_extent(renderer)
         canvas_box = fig.bbox
@@ -146,13 +148,64 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
             assert canvas_box.x0 <= box.x0 and box.x1 <= canvas_box.x1
             assert canvas_box.y0 <= box.y0 and box.y1 <= canvas_box.y1
         assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']
-        for line, key, color, style in zip(axes[13].lines[:3], ('a', 'b', 'delta'), ('#0072B2', '#D55E00', '#444444'), ('-', '-', '--')):
+        for line, key, color, style in zip(axes[13].lines[:3], ('a', 'b', 'delta'), ('#66D3C0', '#3C4252', '#fb8500'), ('--', '--', '-')):
             np.testing.assert_array_equal(line.get_xdata(), tracks['is'].index.to_numpy())
             np.testing.assert_equal(line.get_ydata(), tracks['is'][key].to_numpy())
             assert line.get_color() == color and line.get_linestyle() == style
-        assert len(axes[14].lines) == 1 and len(axes[20].lines) == 0
-        assert axes[14].get_ylabel() == 'H1398\nboundaries'
-        assert axes[20].get_ylabel() == 'L134\nboundaries'
+        for row, sample, color, center in ((0, 'H1398', '#66D3C0', 4000), (1, 'L134', '#3C4252', 12000)):
+            row_axes = axes[14 + row * 6:20 + row * 6]
+            assert row_axes[0].get_ylabel() == sample
+            label = row_axes[0].yaxis.label
+            box = label.get_window_extent(renderer)
+            axis_box = row_axes[0].get_window_extent(renderer)
+            assert label.get_ha() == 'right' and label.get_va() == 'center'
+            assert box.x1 < axis_box.x0
+            assert (box.y0 + box.y1) / 2 == pytest.approx((axis_box.y0 + axis_box.y1) / 2)
+            assert canvas_box.contains(box.x0, box.y0) and canvas_box.contains(box.x1, box.y1)
+            for axis in row_axes:
+                assert len(axis.lines) == 1 and axis.lines[0].get_color() == color
+                np.testing.assert_array_equal(axis.lines[0].get_xdata(), [center, center])
+                if row == 0:
+                    assert len(axis.get_xticks()) == 0
+                    assert not any(tick.tick1line.get_visible() or tick.tick2line.get_visible()
+                                   for tick in axis.xaxis.get_major_ticks())
+                    assert not any(label.get_visible() for label in axis.get_xticklabels())
+        for axis in [axes[13], *axes[20:26]]:
+            np.testing.assert_array_equal(axis.get_xticks(), [0, 8000, 16000])
+            assert [label.get_text() for label in axis.get_xticklabels()] == ['0', '8', '16']
+    finally:
+        plot.plt.close(fig)
+
+
+def test_v2_real_genomic_tick_labels_stay_within_each_track(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pandas as pd
+    values = np.ones((4, 4))
+    panels = {'delta': values}
+    for key in ('raw', 'iced', 'ln_oe', 'filled', 'zscore', 'gaussian'):
+        panels[key + '_a'] = values
+        panels[key + '_b'] = values
+    settings = SimpleNamespace(is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
+    tracks = {'boundaries_a': pd.DataFrame({'center_bp': []}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
+              'is': pd.DataFrame({'a': [1.], 'b': [2.], 'delta': [1.]}, index=[71190000])}
+    captured = {}
+    monkeypatch.setattr(plot, '_save', lambda figure, paths, dpi: captured.update(figure=figure))
+    plot.render_locus(panels, settings, locus, 'H1398', 'L134', [], [], 71040000, 71340000,
+                      {'png': str(tmp_path / 'x.png')}, point_bp=71190000, tracks=tracks)
+    fig = captured['figure']
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        for axis in [fig.axes[13], *fig.axes[20:26]]:
+            np.testing.assert_array_equal(axis.get_xticks(), [71040000, 71190000, 71340000])
+            labels = axis.get_xticklabels()
+            assert [label.get_text() for label in labels] == ['71040', '71190', '71340']
+            assert [label.get_ha() for label in labels] == ['left', 'center', 'right']
+            axis_box = axis.get_window_extent(renderer)
+            boxes = [label.get_window_extent(renderer) for label in labels]
+            assert all(box.x0 >= axis_box.x0 - 1e-6 and box.x1 <= axis_box.x1 + 1e-6 for box in boxes)
+            assert all(left.x1 < right.x0 for left, right in zip(boxes, boxes[1:]))
     finally:
         plot.plt.close(fig)
 

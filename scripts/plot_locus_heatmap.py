@@ -429,6 +429,13 @@ def _colourbar(figure, cax, image):
     cax.text(1.0, 1.3, "H", ha="right", va="bottom", transform=cax.transAxes, fontsize=8)
 
 
+def _set_genomic_ticks(axis, start, end):
+    axis.set_xticks([start, (start + end) / 2, end])
+    axis.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+    for label, alignment in zip(axis.get_xticklabels(), ('left', 'center', 'right')):
+        label.set_ha(alignment)
+
+
 def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
                  start, end, output_paths, point_bp=None, *, tracks=None):
     if tracks is None:
@@ -445,7 +452,7 @@ def layout_axes(figure):
                                 y / height, panel / width, h / height])
     return {'heatmaps': [[axis(c, y, panel) for c in range(6)] for y in (3.55, 1.45)],
             'delta': axis(6, 3.55, panel), 'is': axis(6, 1.45, panel),
-            'boundaries': [[axis(c, y, panel / 6) for c in range(6)] for y in (0.91, 0.43)],
+            'boundaries': [[axis(c, y, panel / 8) for c in range(6)] for y in (0.91, 0.43)],
             'colorbars': [axis(c, 5.52, 0.08) for c in range(7)]}
 
 
@@ -491,21 +498,26 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
             axes['delta'].text(.5, .5, 'no data', ha='center', transform=axes['delta'].transAxes)
         axes['delta'].set_box_aspect(1)
         axes['delta'].set_title(f'Diff: {sample_b} − {sample_a}', fontsize=9, pad=2)
+        sample_colours = ('#66D3C0', '#3C4252')
         for row, side in enumerate(('a', 'b')):
             axes['boundaries'][row][0].set_ylabel(
-                f'{(sample_a, sample_b)[row]}\nboundaries', fontsize=7,
+                (sample_a, sample_b)[row], fontsize=7,
                 rotation=0, ha='right', va='center', labelpad=6)
             for ax in axes['boundaries'][row]:
                 for center in tracks['boundaries_' + side]['center_bp']:
-                    ax.axvline(center, color='black', linewidth=.7)
+                    ax.axvline(center, color=sample_colours[row], linewidth=.7)
                 ax.set_xlim(start, end)
                 ax.set_ylim(0, 1)
                 ax.set_yticks([])
-                ax.tick_params(axis='x', labelsize=6)
-                ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+                if row == 0:
+                    ax.set_xticks([])
+                    ax.tick_params(axis='x', bottom=False, top=False, labelbottom=False, labeltop=False)
+                else:
+                    ax.tick_params(axis='x', labelsize=6)
+                    _set_genomic_ticks(ax, start, end)
         is_ax = axes['is']
         data = tracks['is']
-        for key, name, color, style in [('a', sample_a, '#0072B2', '-'), ('b', sample_b, '#D55E00', '-'), ('delta', f'{sample_b} − {sample_a}', '#444444', '--')]:
+        for key, name, color, style in [('a', sample_a, sample_colours[0], '--'), ('b', sample_b, sample_colours[1], '--'), ('delta', f'{sample_b} − {sample_a}', '#fb8500', '-')]:
             is_ax.plot(data.index, data[key], color=color, linestyle=style, label=name, linewidth=1)
         is_ax.axhline(0, color='0.8', linewidth=.7)
         if point_bp is not None:
@@ -519,11 +531,11 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         is_ax.tick_params(labelsize=6)
         is_ax.yaxis.tick_right()
         is_ax.tick_params(axis='y', pad=2)
-        is_ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+        _set_genomic_ticks(is_ax, start, end)
         figure.suptitle(f"{locus.get('comparison', '')}  {locus.get('chrom', '')}:{start}-{end}  ·  {state_chip(locus)}  ·  Diff: filled Ln(O/E)", fontsize=9)
         report = geometry_report(figure, axes)
         assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
-        assert all(abs(item['ratio'] - 6) < 1e-3 for item in report['boundaries'])
+        assert all(abs(item['ratio'] - 8) < 1e-3 for item in report['boundaries'])
         assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
         assert all(abs(axes['boundaries'][r][c].get_position().x0 - axes['heatmaps'][r][c].get_position().x0) < 1e-9 for r in range(2) for c in range(6))
         _save(figure, paths, settings.dpi)
