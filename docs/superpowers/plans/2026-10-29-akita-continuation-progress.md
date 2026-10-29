@@ -614,6 +614,26 @@ background, KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve
 types and final interpretation are outstanding. No new reuse probe is claimed
 for the later groups; actual full downstream reuse will be checked in its run.
 
+### Seventh remaining batch completed — 2026-10-30 03:13 (+08)
+
+Main job **40751850** logged `finish b07 compare` at03:11:59 and immediately
+started b08 extraction. At03:13:10 the scheduler still reported RUNNING.
+A fresh presence check found all batch0–7 targets nonempty:
+415/420/415/400/400/410/405/405, totaling3270 metric files across160 loci.
+This confirms upstream execution/file presence; independent numerical and
+source acceptance still covers pilot20 only, pending full audit40751856.
+
+Batch7 elapsed55m38s, from02:16:21 to03:11:59: extraction1m57s,
+gap QC14m07s, windows19m53s, comparison19m41s. Comparison planning took
+4m48s before the first actual rule at02:57:06, followed by14m53s execution.
+These are observed phase timings, not an end-to-end speedup claim.
+
+The three accepted IS groups remain160 loci/988 samples/2529280 rows.
+Full audit40751856 and final40751874 are WAITING; the latter still requires
+40751856 plus all three successful IS jobs. The remaining140 upstream loci,
+full source/metric audit, background and downstream detection, six score
+tables, both PNG/PDF curve types and final interpretation remain outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
