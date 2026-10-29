@@ -1015,6 +1015,56 @@ descriptor (dependency40751874 success), inspect its actual receipt and
 recheck current hashes before making a lasting provenance claim. Synthetic
 full300 fixtures under `OPS/pytest_tmp/` are tests, not scientific evidence.
 
+### Full IS evidence collector prepared — 2026-10-30 07:32 (+08)
+
+New ignored `results/continuation_20261029/is_full_acceptance/` contains a
+fixed collector, focused tests and two Donau descriptors. No existing
+production/scientific file, accepted receipt, live job, lock or user edit
+was changed. This preparation closes an acceptance-tool gap, not the
+unfinished full IS requirement.
+
+The collector requires the actual passed full300 final receipt, binds its
+current config/index/pairs, and checks exactly seven disjoint group scopes:
+500/366/122/122/126/248/368 samples,1852 total across926 pairs/300 loci.
+It binds each run to its selection/selector/DAG/output audit and current
+manifests,merged files,18520 globally distinct bedGraphs,balanced sources
+and recorded provenance. Expected accepted rows total4741120; recorded NA
+counts are validated and summed without assuming a fixed value. Older
+receipt schemas remain supported. The sealed group audit plus unchanged
+bytes establishes reuse of its numerical evidence; it does not establish
+which rules Snakemake actually skipped or recomputed.
+
+The already verified background ByteLedger is reused unchanged and pinned
+by digest. Parsed bytes are hashed and rechecked before exclusive success
+publication. **40761331 SUCCEEDED**,07:22:12–07:23:41 (+08),89s,
+agent-ARM-10,2CPU/8GB,peak294MB,exit0: **28 tests passed in47.78s**,
+without warnings. Synthetic full1852 fixtures existed only in compute-local
+temporary storage. Parent independently checked the terminal state, log
+and five current source seals. Independent SpecPASS/QualityAPPROVED,
+no actionable findings; review also checked old schemas, real numerical
+audit writers, manifest resolution and final writer compatibility. Report,
+diff,review,scheduler/log/XML and seals are retained in the OPS directory.
+
+- audit.py: `11b2ec71e355ae9c858a37114970ce3221a0479358e1ebace3c1b8cedd6aad40`
+- test_audit.py: `bdf7518042ccc52c36f0f91f76f3ed7bc5d8287bfed0ed9adec701cae82fdefa`
+- verify.dsub: `74a0e8d1300c2161c5de84e151bd02ab92ab6c762a8116be0e672048e602dee2`
+- run.dsub: `e02b57f651aa05ca658928933c312ccb9ccfe91981aded33dd14d7c15e7f8b38`
+- reused helper: `1bda340aed48af5d72fcfb668e9fa3491d678c1020c9f7e8c549a81e2e89cd3e`
+
+Parent resolved the review's cross-task scope: the final60 directory,
+real IS success and actual final receipt are absent; the real audit remains
+unsubmitted with prepared dependency40751874 success. After actual final
+outputs, freshly check scheduler terminal states,inputs/resources/seals,
+run the collector and inspect its receipt/current hashes. Inspect the final
+execution log separately for actual reuse. Upstream/background/detector/
+table/figure/manual acceptance remains separate and pending.
+
+Main40751850 was still RUNNING at07:27:29. Batch12 windows finished at
+07:26:20 and comparison began then. Accepted totals remain240 upstream
+loci by file presence,20 by independent upstream numerical/source audit,
+and240 IS loci/1484 samples. Final60 IS preparation still waits for all
+b12–b14 extraction writers to finish.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

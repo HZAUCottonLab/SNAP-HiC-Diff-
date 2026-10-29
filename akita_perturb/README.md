@@ -126,6 +126,15 @@ were terminated after this finding. The corrected version uses
   approved the exact sealed files and checked real production tail-window
   geometry. The real audit has not been submitted: it requires actual
   full300/final outputs, so these tests do not accept any current background.
+- A fixed IS evidence collector is also prepared under
+  `results/continuation_20261029/is_full_acceptance/`. Verification40761331
+  succeeded (28 tests,47.78s); independent review approved the sealed sources.
+  After the final run it must bind all seven group receipts to the exact1852
+  eligible samples/926 comparisons, current manifests,18520 distinct bedGraphs,
+  merged outputs and balanced sources. Existing numerical audits are carried
+  forward only when their accepted bytes remain unchanged. The real collector
+  is unsubmitted; final60 and final-stage receipts are still absent. Actual
+  workflow reuse must also be checked in the final execution log.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
