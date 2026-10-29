@@ -753,7 +753,7 @@ def _knn_windows(knn_dir, scale, comparison, labelled_windows):
     path = os.path.join(knn_dir, scale, "knn_empirical_pvalue", comparison,
                         f"{comparison}_knn_enriched.tsv")
     if not os.path.isfile(path):
-        return []
+        raise FileNotFoundError(f"missing requested KNN file: {path}")
     frame = pd.read_csv(path, sep="\t")
     keys = ["chrom", "window_start", "window_end"]
     p_columns = [f"{metric}_empirical_pvalue" for metric in KNN_SCORE_COLUMNS]
@@ -762,9 +762,9 @@ def _knn_windows(knn_dir, scale, comparison, labelled_windows):
         raise ValueError(f"{path} missing columns: {sorted(missing)}")
     labels = labelled_windows.rename(columns={"start": "window_start", "end": "window_end"})
     labels = labels[keys + ["truth_effect", "scale", "perturbation", "locus"]]
-    frame = frame.merge(labels, on=keys, how="left", validate="one_to_one", indicator=True)
+    frame = frame.merge(labels, on=keys, how="outer", validate="one_to_one", indicator=True)
     if not frame["_merge"].eq("both").all():
-        raise ValueError(f"{path}: KNN windows missing from comparison metrics")
+        raise ValueError(f"{path}: incomplete KNN coordinate coverage against comparison metrics")
     frame = frame.drop(columns="_merge")
     rows = []
     for metric in KNN_SCORE_COLUMNS:

@@ -45,6 +45,7 @@ import h5py
 import numpy as np
 
 try:
+    from akita_perturb.scripts.write_cool import read_log2_cool
     from akita_perturb.scripts.reconstruct_counts import (
         _hictk_balance_ice,
         diagonal_gain,
@@ -54,6 +55,7 @@ try:
     )
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from write_cool import read_log2_cool
     from reconstruct_counts import (
         _hictk_balance_ice,
         diagonal_gain,
@@ -214,7 +216,7 @@ def check(cool_path, min_pearson=0.85, keep=None, bin_size=4096,
     arms while the difference between them is destroyed.
     """
     cool = cooler.Cooler(str(cool_path))
-    original = cool.matrix(balance=False)[:]
+    original = read_log2_cool(cool_path)
     if chrom is None:
         chrom = str(cool.chromnames[0])
     if chrom_offset is None:
@@ -293,7 +295,7 @@ def _arm_through_pipeline(cool_path, balance="sinkhorn", bin_size=4096,
     introduces.
     """
     cool = cooler.Cooler(str(cool_path))
-    original = cool.matrix(balance=False)[:]
+    original = read_log2_cool(cool_path)
     if chrom is None:
         chrom = str(cool.chromnames[0])
     if chrom_offset is None:

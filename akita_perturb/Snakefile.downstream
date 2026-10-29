@@ -10,19 +10,19 @@ from pathlib import Path
 import sys
 import yaml
 
-configfile: "akita_perturb/config/bench.yaml"
+BENCH_CONFIG = config.get("downstream_config", "akita_perturb/config/bench.yaml")
+configfile: BENCH_CONFIG
 
 SCRIPT_DIR = str(Path(workflow.snakefile).resolve().parents[1])
 sys.path.insert(0, SCRIPT_DIR + "/scripts")
 from cworld_is_config import parse_cworld_is_settings
 from window_scale_config import build_window_scales
 
-BENCH_CONFIG = "akita_perturb/config/bench.yaml"
 # Production scripts read this file directly. Keep their settings identical
 # to the merged DAG settings rather than silently accepting a second config.
 with open(BENCH_CONFIG) as handle:
     FILE_CONFIG = yaml.safe_load(handle)
-SELECTOR_KEYS = {"downstream_loci", "downstream_index", "chroms"}
+SELECTOR_KEYS = {"downstream_config", "downstream_loci", "downstream_index", "chroms"}
 CONFIG_DIFFERENCES = sorted(
     key for key in set(config) | set(FILE_CONFIG)
     if key not in SELECTOR_KEYS and (
@@ -31,9 +31,9 @@ CONFIG_DIFFERENCES = sorted(
 )
 if CONFIG_DIFFERENCES:
     raise ValueError(
-        "Downstream settings must match akita_perturb/config/bench.yaml; "
+        "Downstream settings must match the selected benchmark config; "
         "unsupported overrides: " + ", ".join(CONFIG_DIFFERENCES)
-        + ". Only downstream_loci, downstream_index, and chroms=['chr1'] "
+        + ". Only downstream_config, downstream_loci, downstream_index, and chroms=['chr1'] "
         "may be supplied as config overrides. Regenerate the benchmark "
         "configuration to change scientific or path settings."
     )

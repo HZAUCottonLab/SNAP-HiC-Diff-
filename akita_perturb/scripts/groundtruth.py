@@ -226,8 +226,11 @@ def load_counts(path, balance="sinkhorn", sinkhorn_iters=30):
 
     try:  # imported as akita_perturb.scripts.groundtruth
         from akita_perturb.scripts.reconstruct_counts import reconstruct_counts
+        from akita_perturb.scripts.write_cool import read_log2_cool
     except ImportError:  # executed as a script with this directory on sys.path
         from reconstruct_counts import reconstruct_counts
+        from write_cool import read_log2_cool
+    mat = read_log2_cool(path)
     return reconstruct_counts(mat, balance=balance,
                               sinkhorn_iters=sinkhorn_iters).astype(np.float64)
 

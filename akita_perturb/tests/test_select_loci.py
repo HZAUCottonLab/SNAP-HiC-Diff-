@@ -219,14 +219,14 @@ def test_single_site_edit_reaches_every_bin(tmp_path, akita_inputs,
     assert len(meta["edits"]) == 1, meta["edits"]
     a = cooler.Cooler(out + ".ctrl.cool").matrix(balance=False)[:]
     b = cooler.Cooler(out + ".pert.cool").matrix(balance=False)[:]
-    assert not np.any(np.isnan(a)), "uncovered bins would hide a missing edit"
-    # The stitcher accumulates SQUARE blocks, so rows 0-31 x cols 224-255 are
-    # never touched by either window and stay 0 in both maps. Compare only
-    # the bins the control actually covers, i.e. where a is non-zero or on
-    # the diagonal (the diagonal is 0 for a square block too, but a deleted
-    # 131 kb tail would show up as an uncovered column).
-    covered = a != 0
-    assert covered.any(), "the control covers nothing; the fixture is wrong"
+    # Every bin has support, but the cross-corner PIXELS have no tile.
+    # Serialization must retain that distinction rather than hide it as zero.
+    covered = np.zeros(a.shape, dtype=bool)
+    covered[:224, :224] = True
+    covered[32:, 32:] = True
+    np.testing.assert_array_equal(np.isfinite(a), covered)
+    np.testing.assert_array_equal(np.isfinite(b), covered)
+    assert covered.any(axis=1).all(), "uncovered bins would hide a missing edit"
     differ = a != b
     assert differ[covered].all(), (
         f"{int((~differ & covered).sum())} covered bins carry no local "
@@ -235,8 +235,7 @@ def test_single_site_edit_reaches_every_bin(tmp_path, akita_inputs,
     # The point of the fix: the second window's exclusive tail (bins 224-255)
     # is covered by window 2 only, so it is exactly where editing one window
     # left the control untouched.
-    # Diagonal bins are 0 by construction (a square block has no diagonal
-    # entry), so they cannot differ; everything off-diagonal in the tail can.
+    # Every supported off-diagonal pixel in that tail must differ.
     tail = differ[224:, 224:][~np.eye(32, dtype=bool)]
     assert tail.all(), (
         f"the second window's exclusive tail differs on only "

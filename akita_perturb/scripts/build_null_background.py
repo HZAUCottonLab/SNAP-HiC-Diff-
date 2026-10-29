@@ -60,7 +60,7 @@ def main():
     motif = read_motif(motif_path)
 
     rows = []
-    n_done = 0
+    successful = []
     for k in range(args.n_loci):
         start = 2_000_000 + k * args.spacing
         prefix = os.path.join(args.out_dir, f"nul{k:02d}")
@@ -76,7 +76,7 @@ def main():
         except Exception as exc:  # noqa: BLE001 - report and continue
             print(f"[warn] locus {k} failed: {exc}", file=sys.stderr)
             continue
-        n_done += 1
+        successful.append(k)
         for arm in ("ctrl", "pert"):
             rows.append({
                 "sample_id": f"nul{k:02d}_{arm}",
@@ -85,9 +85,8 @@ def main():
                 "value_type": "log2_oe",
             })
 
-    if n_done == 0:
+    if not successful:
         raise SystemExit("no loci completed")
-    args.n_loci = n_done
 
     manifest = os.path.join(args.out_dir, "manifest_null.tsv")
     pd.DataFrame(rows).to_csv(manifest, sep="\t", index=False)
@@ -95,12 +94,12 @@ def main():
 
     pairs = os.path.join(args.out_dir, "pairs_null.yaml")
     lines = ["comparisons:"]
-    for k in range(args.n_loci):
+    for k in successful:
         lines += [f'  - name: "nul{k:02d}_ctrl_vs_pert"',
                   f'    sample_a: "nul{k:02d}_ctrl"',
                   f'    sample_b: "nul{k:02d}_pert"']
     open(pairs, "w").write("\n".join(lines) + "\n")
-    print(f"[ok] pairs -> {pairs} ({args.n_loci} comparisons)")
+    print(f"[ok] pairs -> {pairs} ({len(successful)} comparisons)")
     return 0
 
 

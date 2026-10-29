@@ -332,10 +332,8 @@ if __name__ == "__main__":
     ap.add_argument("--bin-size", type=int, default=4096)
     args = ap.parse_args()
 
-    import cooler
-
-    cool = cooler.Cooler(args.cool)
-    mat = cool.matrix(balance=False)[:]
+    from write_cool import read_log2_cool
+    mat = read_log2_cool(args.cool)
     counts = reconstruct_counts(mat)
     out = write_counts_cool(counts, args.out, bin_size=args.bin_size)
     print(f"wrote {out}: {counts.shape[0]} bins, "

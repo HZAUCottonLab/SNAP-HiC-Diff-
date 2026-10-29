@@ -275,7 +275,7 @@ def _pick_site(rng, length, pos=None):
 
 
 def insert_ctcf(seq, motif, pos=None, rng=None):
-    """Insert a CTCF motif at a chosen position -- creates a new boundary."""
+    """Insert a CTCF motif at a chosen position to test the model response."""
     rng = rng or np.random.default_rng(0)
     site = _pick_site(rng, len(seq), pos)
     m = motif if rng.random() < 0.5 else revcomp(motif)
@@ -303,7 +303,7 @@ def _dedupe_overlaps(hits, width, min_overlap=None):
 
 
 def delete_ctcf(seq, motif, pos=None, rng=None, search_bp=MOTIF_SEARCH_BP):
-    """Delete the strongest CTCF site within ``search_bp`` of ``pos``.
+    """Mask the strongest CTCF PWM match within ``search_bp`` of ``pos``.
 
     The previous implementation searched for the exact 19 bp consensus with
     ``str.find`` and returned ``(None, None)`` when it was absent. On hg38 that
@@ -313,9 +313,11 @@ def delete_ctcf(seq, motif, pos=None, rng=None, search_bp=MOTIF_SEARCH_BP):
 
     Hits come from :func:`scan_pwm_hits`: both strands, log-odds PWM, and a cut
     at ``MOTIF_REL_THRESHOLD`` of the best score in this window. A hit's bases
-    are replaced with ``N`` -- the same "no sequence here" symbol a real
-    deletion would leave the model -- rather than being removed, so the window
-    keeps Akita's fixed input length (see ``predict_window``).
+    are replaced with an equal-length run of ``N``. This is motif ablation,
+    preserving sequence length and coordinates; it is not physical excision.
+    PWM matches do not establish experimental CTCF occupancy or boundaries.
+    The historical machine key remains ``ctcf_delete``. ``delete_random``
+    instead excises 100 bp and the predictor pads to its fixed input length.
 
     Returns ``(None, None)`` when no site qualifies. That is a SKIP, not a
     silent no-op: the caller must drop this locus from this class rather than

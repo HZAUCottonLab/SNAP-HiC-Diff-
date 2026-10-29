@@ -17,7 +17,7 @@ import pandas as pd
 
 
 CLASSES = ("ctcf_insert", "ctcf_delete", "random_delete")
-CLASS_LABELS = ("CTCF insertion", "CTCF deletion", "Random deletion")
+CLASS_LABELS = ("CTCF insertion", "CTCF motif masking", "Random deletion")
 SCALES = ("w25", "w50", "w75", "w100", "w125")
 COLORS = ("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#D55E00")
 EFFECT_BINS = ("[0.02,0.10)", "[0.10,0.15)", "[0.15,0.20)",

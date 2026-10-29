@@ -7,9 +7,24 @@ maps, and ask whether the pipeline recovers the edit.
 
 ## Verified status (2026-10-29)
 
+**Scientific acceptance is pending corrected inputs.** Donau diagnostic
+**40748879** confirmed that the legacy log2 writer lost prediction support:
+2048 unsupported pixels per arm became zero log2(O/E) and positive counts.
+Restoring support changed 62720 supported count pixels in each tested L00000
+CTCF-insertion arm, including 47476 within 125 bins. The receipt is
+[`prediction_support_diagnostic.json`](results/continuation_20261029/prediction_support_diagnostic.json).
+Old raw maps, counts, truth, backgrounds, KNN, scores and plots are retained
+as historical artifacts. Their numerical results below do not establish
+acceptance of the corrected benchmark. Full/report jobs 40747417/40747418
+were terminated after this finding; corrected versioned outputs must be
+generated and independently accepted.
+
+The following evidence describes the historical run and its implementation
+checks before support correction.
+
 The full 300-locus upstream run completed in Donau job **40709273**. Its
 `results/bench300/index.tsv` contains 2452 samples and 1226 comparisons:
-300 CTCF insertions, 26 CTCF deletions, 300 random deletions, 300 identity
+300 CTCF insertions, 26 CTCF motif masking experiments, 300 random deletions, 300 identity
 controls and 300 random insertions reserved for background. A fresh audit
 verified all **6130 window metric files** (1226 comparisons × five scales),
 including coordinates and absence of duplicate windows. Finite identity MSE
@@ -56,9 +71,10 @@ akita_perturb/scripts/
   akita_compat.py         Keras 2.15 shims for the 2019 checkpoint
   predict.py              1 Mb sequence -> 448x448 log2(O/E)
   reconstruct.py          upper-triangle vector -> symmetric matrix
-  perturb.py              edit generators (CTCF insert/delete, random, shuffle)
+  perturb.py              edit generators (CTCF insertion/masking, random, shuffle)
   tile.py                 window layout and crossfade stitching
   write_cool.py           dense float log2(O/E) -> .cool
+  recover_predictions.py audited legacy support recovery into a new versioned root
   simulate.py             end-to-end: region + perturbation -> ctrl/pert .cool
   groundtruth.py          affected-region ground truth from a ctrl/pert pair
   build_bench_background.py KNN background from the benchmark's random_insert pool
@@ -85,8 +101,10 @@ reconstructs integer counts from each log2 map (`reconstruct_counts`, Sinkhorn
 pre-balanced so ICE is a near-no-op) and writes `.cool` files whose
 `value_type` is `counts`, which is what a real Hi-C matrix is. That is why the
 pipeline needs no Akita branch at all: it sees ordinary counts and does its own
-ICE and O/E. The `log2_oe` code path still exists for `simulate.py`'s direct
-output but is unreachable for any benchmark sample.
+ICE and O/E. The historical `log2_oe` passthrough still exists, but has not
+been validated for the new explicit-zero/NaN raw format. The currently
+validated benchmark contract reconstructs integer counts before pipeline
+input; raw `simulate.py` outputs must use that conversion.
 
 ## Model facts established on this machine
 
@@ -152,7 +170,11 @@ five scales and final candidate unions. `random_insert` is excluded from
 scored comparisons and always supplies the complete 300-locus background,
 even when `downstream_loci` selects a one-locus pilot.
 
-The earlier integration also supports direct log2(O/E) simulation outputs:
+The earlier integration contains a **historical direct log2(O/E) passthrough**.
+The following describes that implementation, not a validated input route for
+new support-preserving raw files. Its main hictk dump/load path has not been
+verified with explicit zeros and NaNs; current benchmark inputs must use
+integer-count reconstruction.
 
 `value_type` is an optional manifest column. Absent means `counts`, so every
 existing sample behaves exactly as before.
@@ -188,14 +210,66 @@ Run simulation, workflow, scoring and test workloads on **Donau compute
 nodes**. Submit the job scripts from the repository root; inspect their
 working directory and resource directives before reusing them on another
 checkout. The historical upstream launchers are `jobs/simulate300.sh` and
-`jobs/pipeline300_batched.sh`. The verified upstream data already exist, so
-the current continuation starts from those outputs.
+`jobs/pipeline300_batched.sh`. The corrected continuation needs regenerated
+counts, truth and downstream outputs from audited support-preserving inputs.
+
+### Prediction support and explicit legacy recovery
+
+New log2 maps store every upper-triangle pixel, including finite exact zero
+(O/E=1) and explicit NaN (no prediction). The `prediction_support` attribute
+identifies this representation. Count files keep their integer, positive-only
+sparse representation for hictk. Conversion, raw/detrended/delta fidelity and
+the direct-log2 truth reader require support-preserving raw files; they refuse
+unaudited legacy maps.
+
+For the historical cohort, the documented 1048576 bp / 4096 bp tiling predicts
+two squares, `[0:224,0:224]` and `[32:256,32:256]`. Recovery audits source
+sidecars, IDs, arms, edits, origin, target, local grids and stored pixels.
+Missing pixels inside those squares at distance >=2 bins are ambiguous: the
+legacy writer discarded both genuine zero and unexpected NaN. Recovery refuses
+them and records the sample IDs requiring fresh inference. Missing pixels in
+the ignored near-diagonal band cannot be recovered, but do not enter counts
+or fidelity. It never declares all sparse absence to be unsupported.
+
+Run on compute, using a **new nonexistent directory outside the original
+source tree**. An audit creates only a receipt; use a different new destination
+for actual recovery. Optional `--loci L00000` selects every indexed class and
+both arms at that locus for a small diagnostic.
+
+```bash
+python akita_perturb/scripts/recover_predictions.py \
+  --index akita_perturb/results/bench300/index.tsv \
+  --source-log2 akita_perturb/results/bench300/log2 \
+  --out-dir akita_perturb/results/support_v2_audit --audit-only
+python akita_perturb/scripts/recover_predictions.py \
+  --index akita_perturb/results/bench300/index.tsv \
+  --source-log2 akita_perturb/results/bench300/log2 \
+  --out-dir akita_perturb/results/support_v2
+python akita_perturb/scripts/make_bench_configs.py \
+  --index akita_perturb/results/support_v2/index.tsv \
+  --out-dir akita_perturb/results/support_v2
+```
+
+`recovery_receipt.json` records source/support/output hashes, source sidecar
+identity, ambiguity counts, limits and generated paths. A `recovered` status is
+published only after the new index and hashes are complete; an interrupted
+generation remains `generating` and must not be accepted. Old files are never
+overwritten. All original class/arm/sample IDs and n_frac values remain in the
+new index. Counts use the existing 30-iteration Sinkhorn bridge.
+
+The isolated downstream workflow selects a generated config explicitly:
+`--config downstream_config=akita_perturb/results/support_v2/config/bench.yaml
+downstream_index=akita_perturb/results/support_v2/index.tsv`. Scientific/path
+overrides still must equal that selected file. Regenerate upstream window
+metrics and versioned truth/background/scoring outputs before final acceptance;
+the selector alone does not regenerate them.
 
 The upstream runner `scripts/run_bench.py` stops at window metrics. It floors
 jobs at two, supplies `chroms=['chr1']`, dry-runs before execution, rejects
-cotton chromosomes in the plan, and uses `--rerun-incomplete`. It also deletes
-Snakemake locks automatically: treat it as a historical single-run launcher,
-and never invoke it while another workflow is active. Its throughput report
+cotton chromosomes in the plan, and uses `--rerun-incomplete`. It preserves
+Snakemake locks, allowing conflicting runs to refuse startup. Recover a stale
+lock only through an explicit operator action after verifying that every
+owning job/process has terminated. Its throughput report
 (`results/bench_throughput.tsv`) describes the upstream metric rules, not the
 completed downstream pipeline.
 
@@ -280,7 +354,7 @@ snakemake downstream_all --snakefile akita_perturb/Snakefile.downstream \
 Omit `downstream_loci` to select all comparisons. Put target names
 **before `--config`** so Snakemake does not parse them as configuration
 arguments. Other available targets are `downstream_knn`, `downstream_is` and
-`downstream_meltron`. Only `downstream_loci`, `downstream_index` and
+`downstream_meltron`. Only `downstream_config`, `downstream_loci`, `downstream_index` and
 `chroms=['chr1']` can be supplied as overrides; scientific and path settings
 must match the generated `config/bench.yaml`, which production scripts read
 directly.
@@ -393,7 +467,7 @@ counts candidate windows and recall counts truth regions.
 
 | Class | Eligible loci | Top-1 MSE precision | Top-1 MSE recall | TW@0.05 precision | TW@0.05 recall | TW selected / total windows |
 |---|---:|---:|---:|---:|---:|---:|
-| CTCF deletion | 26 | 1.000 | 0.895 | 0.352 | 1.000 | 1273 / 1274 |
+| CTCF motif masking | 26 | 1.000 | 0.895 | 0.352 | 1.000 | 1273 / 1274 |
 | CTCF insertion | 300 | 0.887 | 0.576 | 0.430 | 1.000 | 14622 / 14700 |
 | Random deletion | 300 | 0.663 | 0.328 | 0.548 | 0.992 | 13560 / 14700 |
 
@@ -403,7 +477,7 @@ it is a ranking baseline, not the final pipeline operating point. All five
 TW identity FPRs are zero in the [identity-control table](results/scores300_window_only/table4_null_fpr.csv),
 but identical inputs to deterministic Akita make identity a diagnostic rather
 than independent evidence of experimental specificity. The [effect-stratified
-table](results/scores300_window_only/table2_effect_auroc.csv) gives w25 CTCF-deletion
+table](results/scores300_window_only/table2_effect_auroc.csv) gives w25 CTCF-masking
 MSE AUROC of 0.9504 for effects >=0.30 versus 0.7256 for [0.02,0.10).
 These are synthetic reconstructed-O/E truth results with overlapping loci and
 windows, not independent experimental validation.
@@ -422,7 +496,7 @@ KNN scoring/curve job **40747401** succeeded in 290 seconds and writes to
 `results/scores300_knn_only/`. Its 390-row calibration table covers every
 scored window across all 75 class/scale/metric combinations; the enrichment
 curve has been visually inspected. At w25, MSE P<0.01 windows overlap padded
-truth in 32/32 cases for CTCF deletion, 595/655 for CTCF insertion, and 74/102
+truth in 32/32 cases for CTCF motif masking, 595/655 for CTCF insertion, and 74/102
 for random deletion. In the P>=0.5 bin, those observed hit fractions are
 0.238, 0.304 and 0.453, respectively. This supports enrichment of affected
 windows at low empirical P-values, especially for CTCF edits; it does not
@@ -486,7 +560,12 @@ ordinary integer-count path.
   is therefore conditional on this reconstruction; the measurement does not
   rule out reconstruction bias.
 * **`ctcf_delete` has 26 loci, not 300.** Only 26 of the 300 windows contain a
-  CTCF site that clears the PWM threshold within the +/-100 kb search radius.
+  CTCF PWM sequence match that clears the threshold within the +/-100 kb search radius.
+  This class masks the matched bases with equal-length Ns (motif ablation),
+  preserving sequence coordinates. Its historical machine key is retained;
+  it does not test literal motif excision. PWM matches are not experimentally
+  verified occupied sites or boundaries. `random_delete` actually excises
+  100 bp, after which the predictor pads to its fixed input length.
   Its confidence intervals are correspondingly wider and its cell must never be
   pooled with the classes that have 300.
 * **`random_insert` is not a scored class.** It exists only to build the

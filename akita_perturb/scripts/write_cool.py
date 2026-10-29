@@ -61,13 +61,22 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
     # cooler wants the upper triangle only
     iu = np.triu_indices(n, 0)
     vals = mat[iu].astype(count_dtype)
-    keep = np.isfinite(vals)
+    # Float predictions store the COMPLETE upper triangle, including exact
+    # zeros and NaNs. Sparse absence otherwise conflates O/E=1 with no model
+    # support. Count files retain the sparse, positive-only hictk contract.
+    prediction = value_type == "log2_oe"
+    if prediction and not np.issubdtype(np.dtype(count_dtype), np.floating):
+        raise ValueError("log2_oe requires floating-point storage")
+    if prediction:
+        vals = np.where(np.isfinite(vals), vals, np.nan)
+    keep = np.ones(vals.shape, dtype=bool) if prediction else np.isfinite(vals)
     pixels = pd.DataFrame({
         "bin1_id": iu[0][keep].astype(np.int64),
         "bin2_id": iu[1][keep].astype(np.int64),
         "count": vals[keep],
     })
-    pixels = pixels[pixels["bin1_id"] != pixels["bin2_id"]]
+    if not prediction:
+        pixels = pixels[pixels["bin1_id"] != pixels["bin2_id"]]
     # A zero is not a contact, and hictk refuses one as an INPUT: ``hictk load``
     # aborts the whole job with "pixel validation failed: found a pixel of
     # value 0" (measured on every reconstructed benchmark matrix, whose last
@@ -76,12 +85,8 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
     # semantically identical -- cooler reads an absent cell as 0 -- and it is
     # the only form .cool has for "no contact".
     #
-    # NOTE for the log2 path: the stored value is ``x``, not ``2**x``, so
-    # ``x == 0`` here means O/E == 1.0 -- a perfectly ordinary cell -- and it
-    # IS dropped by this filter. Numerically harmless (an absent cell reads
-    # back as exactly the same 0.0), but it changes the sparsity structure, so
-    # anything that reads ``.nnz`` off a log2 map is affected.
-    pixels = pixels[pixels["count"] != 0]
+    if not prediction:
+        pixels = pixels[pixels["count"] != 0]
 
     cooler.create_cooler(
         out_path,
@@ -101,7 +106,23 @@ def write_cool(mat, chrom, chrom_offset, out_path, bin_size=4096, *,
         h.attrs["value_type"] = value_type
         h.attrs["balanced"] = balanced
         h.attrs["genomic_offset"] = np.int64(chrom_offset)
+        if prediction:
+            h.attrs["prediction_support"] = "explicit_nan_complete_upper_v1"
     return out_path
+
+
+def read_log2_cool(path):
+    """Read a support-preserving prediction; refuse unaudited legacy maps."""
+    import h5py
+    with h5py.File(path, "r") as h:
+        if (h.attrs.get("value_type") != "log2_oe" or
+                h.attrs.get("prediction_support") != "explicit_nan_complete_upper_v1"):
+            raise ValueError(f"{path}: prediction support missing; use audited legacy recovery")
+    cool = cooler.Cooler(str(path))
+    n = cool.shape[0]
+    if cool.info["nnz"] != n * (n + 1) // 2:
+        raise ValueError(f"{path}: incomplete prediction support storage")
+    return cool.matrix(balance=False)[:]
 
 
 def cool_attrs(path):

@@ -78,16 +78,11 @@ def test_jobs_below_two_is_raised():
         return 0, ""
 
     original_run = run_bench._run_snakemake
-    original_locks = run_bench._clear_locks
     run_bench._run_snakemake = fake
-    # Without this the test rm -rf's the real <repo>/.snakemake/locks of the
-    # checkout it runs in -- the test would mutate live run state.
-    run_bench._clear_locks = lambda: None
     try:
         run_bench.run_bench("config.yaml", ["T"], jobs=1)
     finally:
         run_bench._run_snakemake = original_run
-        run_bench._clear_locks = original_locks
     assert seen["jobs"] == 2
 
 

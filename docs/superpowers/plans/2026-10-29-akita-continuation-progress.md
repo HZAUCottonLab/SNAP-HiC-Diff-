@@ -4,6 +4,80 @@ Continuation of `2026-10-22-akita-perturbation-benchmark.md` on
 `feature/akita-perturbation-benchmark`. This ledger records observed results;
 the original plan's checkboxes are not evidence of completion.
 
+## Current scientific acceptance status — 2026-10-29 16:24 (+08)
+
+**Earlier numerical results below are historical and cannot be accepted as the
+final benchmark.** Whole-feature review and compute diagnostic **40748879**
+confirmed that unsupported Akita pixels became zero log2(O/E) after sparse
+serialization and then ordinary baseline contacts during count reconstruction.
+For both real L00000 CTCF-insertion arms, all 2048 unsupported pixels had positive
+counts; restoring support changes 62720 supported count pixels, including 47476
+within the largest scoring-window distance band. The original serialization
+reference also loses this mask, so prior fidelity checks do not rule out this
+defect. Receipt: `results/continuation_20261029/prediction_support_diagnostic.json`.
+
+The parent deliberately stopped full job **40747417** and dependent report
+**40747418**, preserving all files. Scheduler confirms terminal FAILED states:
+full ended16:24:07 after2125s; report ended16:23:25. These were stopped for the
+confirmed input-contract defect, not an observation timeout. Counts, truth,
+backgrounds, window metrics and subsequent scores need new versioned outputs
+after the mask-preserving fix and fresh acceptance. Original raw predictions
+may be reused only where structural support and provenance can be recovered
+without guessing about lost within-support nonfinite values.
+
+Full review also requires safe workflow-lock handling, accurate CTCF motif
+masking labels, and correct successful IDs in the legacy null-background
+helper. Explicit-KNN completeness will be tightened. Repair is proceeding;
+the original task remains active, with no full benchmark completion claim.
+
+### Repair verification in progress — 2026-10-29 16:55 (+08)
+
+- Focused support/lock/KNN/pairing/config regressions passed in **40748919**
+  (12 tests), after expected RED failures in 40748899 and 40748907.
+- Real recovery in **40748938** audited all 10 L00000 samples: no ambiguous
+  off-band missing pixels, all 2048 structural unsupported pixels have zero
+  recovered counts, all ten count files pass hictk validation, source hashes
+  are unchanged and the identity pair is equal. Recovered-reference raw
+  Pearson is 0.905712, detrended 0.935053 and paired delta 0.965124.
+  These are one-locus evidence, not full-cohort acceptance.
+- The same job's test phase was **201 passed, 1 failed**: the old tiling test
+  asserted no NaNs anywhere, conflating complete bin coverage with complete
+  pixel coverage. The revised assertion checks the exact two-square support
+  and retains the edit-propagation checks. Full affected retest **40748948**
+  succeeded: 203 Akita tests passed; CWorld 7 passed / 4 explicitly opt-in
+  real-data cases skipped. A separately reproduced legacy-resume bypass is
+  fixed and covered in that retest.
+- Full 2452-sample cache ambiguity audit **40748946** succeeded in 103 seconds:
+  1226 comparisons, no ambiguous off-band missing values and no fresh-inference
+  IDs. It wrote a receipt only; this does not itself generate corrected counts.
+- New upstream runner `akita_perturb/jobs/support_v2_upstream.sh` is prepared,
+  not launched. It uses unchanged production rules from a private execution
+  directory, because production reads/writes the fixed
+  `data/manifest_mcool.tsv`. Private generated manifests prevent the old
+  IDs from resolving to old inputs and preserve the user's existing file.
+  Versioned config selects `results/support_v2`; no automatic unlock.
+- Superseding Wiki record 055fa31f77a9e38b95a3befc3c27cece0c00bde6f02aa7fc1eec1d8591c409c6
+  was pushed in 49797bbb7386257d15d49c95a797737ffbc54864; latest read-only status
+  still lists it as awaiting server application. Hindsight writeback remains
+  pending after its previously observed malformed local SQLite database.
+
+### Full corrected-input recovery — 2026-10-29 17:10 (+08)
+
+Independent rereview approved the support fix, audited recovery and versioned
+launcher for compute preflight, with no remaining actionable findings. Review
+also caught and resolved relative-versus-absolute manifest URI comparison in
+the launcher. The optional historical direct-log2 passthrough is explicitly
+unvalidated for the new raw format; the accepted path reconstructs counts.
+
+**40749020** started at17:09:08 (+08) and was observed RUNNING. It regenerates
+all 2452 counts and references into the new `results/support_v2`, validates
+hashes/support/geometry/hictk/300 identity pairs, and separately audits the
+original named 1,000,000 bp pilot's coverage before rechecking raw Pearson
+>=0.85 and absolute/delta fidelity. The historical pilot has a partial last
+bin; its existing one-count empty-row repair/ICE masking is recorded separately
+from the full cohort's 256-bin geometry. Full upstream/downstream reruns have
+not yet started; launcher compute preflight is next after recovery succeeds.
+
 ## Verified inputs and upstream computation
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

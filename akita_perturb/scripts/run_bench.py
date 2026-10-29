@@ -18,9 +18,10 @@ every call site:
    hictk's ``--threads`` to 1 and every extract job died (hictk's minimum is
    2). Targets are therefore passed explicitly and jobs is floored at 2.
 
-3. A killed run leaves ``.snakemake/locks`` and the next invocation refuses to
-   start. The wrapper removes that directory before every run, dry ones
-   included.
+3. A killed run can leave ``.snakemake/locks`` and prevent a later invocation
+   from starting. The wrapper preserves locks, including during dry runs.
+   Stale-lock recovery is an explicit operator action only after confirming
+   all owning jobs and processes have terminated.
 
 What it targets
 ---------------
@@ -173,13 +174,6 @@ def _snakemake_argv(targets, config, jobs, extra=()):
     ] + list(extra) + list(targets)
 
 
-def _clear_locks():
-    """Remove a dead run's lock directory; snakemake will not start past it."""
-    locks = os.path.join(REPO, ".snakemake", "locks")
-    if os.path.isdir(locks):
-        subprocess.run(["rm", "-rf", locks], check=True)
-
-
 def _run_snakemake(targets, config, jobs, extra=()):
     """Run (or dry-run) snakemake and hand back ``(returncode, output)``.
 
@@ -239,7 +233,6 @@ def run_bench(config: str, targets: list, jobs: int = DEFAULT_JOBS) -> int:
         raise ValueError("targets must be non-empty; an empty plan runs rule all")
     jobs = max(int(jobs), MIN_JOBS)
 
-    _clear_locks()
     # ONE target is enough to gate the cotton failure. That failure is a
     # property of the resolved chromosome list, not of any particular output:
     # with the override missing, a single target already plans 16 HC04_
@@ -254,7 +247,6 @@ def run_bench(config: str, targets: list, jobs: int = DEFAULT_JOBS) -> int:
         return code
     assert_clean_plan(plan, "dry-run plan")
 
-    _clear_locks()
     code, logs = _run_snakemake(targets, config, jobs)
     assert_clean_plan(logs, "run log")
     return code

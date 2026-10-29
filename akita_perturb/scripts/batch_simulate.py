@@ -160,9 +160,10 @@ def _convert_arm(log2_path, out_path, sinkhorn_iters, chrom="chr1"):
     recorded in the sidecar JSON and in the index.
     """
     from reconstruct_counts import reconstruct_counts, write_counts_cool
+    from write_cool import read_log2_cool
 
     cool = cooler.Cooler(log2_path)
-    mat = cool.matrix(balance=False)[:]
+    mat = read_log2_cool(log2_path)
     counts = reconstruct_counts(mat, balance="sinkhorn",
                                 sinkhorn_iters=sinkhorn_iters)
     return write_counts_cool(counts, out_path, bin_size=cool.binsize,
@@ -290,6 +291,12 @@ def _run_loci(loci, classes, out_dir, log2_dir, fa, model, motif, *,
                     os.path.join(out_dir, f"{stem}__ctrl.cool"),
                     os.path.join(out_dir, f"{stem}__pert.cool"),
                     os.path.join(log2_dir, stem + ".index.json"))):
+                # Existing count/index files alone cannot establish that the
+                # old conversion preserved model support. Never silently
+                # resume an unaudited legacy cohort after this correction.
+                from write_cool import read_log2_cool
+                for arm in ARMS:
+                    read_log2_cool(prefix + f".{arm}.cool")
                 if verbose:
                     print(f"[skip] {stem}: already complete", flush=True)
                 with open(os.path.join(log2_dir, stem + ".index.json")) as f:
