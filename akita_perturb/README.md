@@ -51,9 +51,16 @@ were terminated after this finding. The corrected version uses
   insulation for the completed first80 loci (500 samples) in a separate
   workdir. All ten-distance manifests, geometry, merged values/NA positions
   and source hashes passed its scoped output audit. Read-only **40755996**
-  confirmed these outputs are reusable from a fresh workdir. Final job40751874
-  retains both this successful job and full300 audit40751856 as dependencies;
-  the remaining full-cohort work and acceptance are still pending.
+  confirmed these outputs are reusable from a fresh workdir.
+- **40756364 started at02:01:32 (+08)** and was RUNNING at02:02 alongside
+  the unchanged upstream job. It computes insulation for the disjoint next60
+  loci, L00080–L00139 (366 samples), after their extraction writers finished.
+  Compute preflight40756319 and independent review passed: stable source
+  hashes/geometry, exact selector, private workdir and the733-step IS-only DAG.
+  This group's output audit is still pending. Final job40751874 now requires
+  all three successes: full300 audit40751856, accepted first80 job40755980,
+  and new job40756364. The scheduler dependency was verified before releasing
+  the new writer; the original queued wrapper's header is historical.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.

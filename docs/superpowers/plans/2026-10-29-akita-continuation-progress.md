@@ -479,6 +479,47 @@ rule started01:03:33, giving4m53s planning and15m14s rule execution.
 The accepted first80 IS outputs and their fresh-directory reuse proof remain
 available for the final workflow; all remaining full300 gates still apply.
 
+### Next60 insulation launched after scoped review — 2026-10-30 02:02 (+08)
+
+The next independent IS group is exactly L00080–L00139,183 scored/identity
+pairs and366 samples, disjoint from the accepted first80 group. Its balanced
+source writers finished in b04/b05/b06 extraction at23:27:37,00:22:46 and
+01:20:27. Later gap/window/compare phases read those matrices. This readiness
+does not extend the independent upstream numeric acceptance beyond pilot20.
+The new operational copy uses `tmp/support_v2_early_is_loci80_139` for private
+temporary files and Snakemake metadata; full config/index/pairs are unchanged.
+
+Initial preflight **40756316 FAILED** before any scientific rule: an added
+assertion required the completion marker's mtime to follow the balanced file.
+Production correctly touches its empty marker after validation, but installed
+Snakemake subsequently touches all outputs in declaration order, making the
+balanced mtime about1ms newer. The correction removes only this unsupported
+cross-file ordering assertion; per-file stability, hashes, marker existence
+and actual extraction-finish checks remain. Failed scripts/logs are preserved.
+
+Corrected preflight **40756319 SUCCEEDED**,01:51:54–01:53:04 (70s), on
+agent-ARM-35. It verified366 sources/geometries/markers, disjoint selection,
+and exactly366 IS +366 merge +1 aggregate steps, without environment creation.
+Independent task review passed both spec compliance and quality. Exact script
+hashes and evidence are in `early_is_loci80_139/preparation_report.md` and
+`review.md` under `results/continuation_20261029/`; preflight receipt SHA256 is
+`92ea2d5acbef55574d3fcf0cabe3b03f23e808f3b96d32ff24c70d9814f374fc`.
+
+New job **40756364** was submitted waiting on upstream40751850 success.
+The parent first added its success condition to final40751874, preserving
+40751856 and40755980, and verified all three dependencies while the new job
+was still WAITING. Only then was40756364 released to already successful pilot
+audit40751786. It started02:01:32 and was RUNNING at02:02, alongside40751850.
+Final40751874 remains WAITING on the full audit and both IS jobs. Actual
+scheduler evidence is `early_is_loci80_139/scheduler_handoff.txt`; original
+queued-script dependency headers are historical, not current scheduler state.
+
+At02:02 the main job was in b06 compare (263/1620 steps); its windows phase
+finished01:54:31. Full upstream completion remains120 loci/2460 nonempty
+metric targets, with180 loci remaining. New60-locus IS output acceptance,
+full300 sources/metrics, background, downstream detectors, six score tables,
+both PNG/PDF curve types and final interpretation are still pending.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
