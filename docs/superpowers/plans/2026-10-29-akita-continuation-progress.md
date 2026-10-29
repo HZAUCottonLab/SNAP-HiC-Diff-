@@ -463,6 +463,22 @@ Upstream metric/source acceptance still covers pilot20;
 the successful first80 IS audit does not replace the full300 metric audit,
 background/detector computation, six final score tables, figures or review.
 
+### Fifth remaining batch completed — 2026-10-30 01:18 (+08)
+
+Job **40751850** logged `finish b05 compare` at01:18:47 and
+`start b06 extract` at01:18:48, and was still RUNNING at01:19:37.
+The batch has82 comparisons and410 metric targets. Fresh checks find all
+415/420/415/400/400/410 targets nonempty across batches0–5:2460 files over
+the first120 loci. The remaining180 loci are still being processed; these
+file-presence checks do not extend the independent pilot20 numerical/source
+acceptance or replace the final full300 audit.
+
+Batch5 phase wall times were extraction1m46s, gap QC13m47s,
+windows22m07s and comparison20m07s, totaling57m47s. Its first actual comparison
+rule started01:03:33, giving4m53s planning and15m14s rule execution.
+The accepted first80 IS outputs and their fresh-directory reuse proof remain
+available for the final workflow; all remaining full300 gates still apply.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

@@ -45,8 +45,8 @@ were terminated after this finding. The corrected version uses
   content hashes. These safeguards passed 58 focused tests in **40753336**
   and independent rereview at commit **00eccd6**; they have not yet accepted
   the unfinished full300 outputs.
-- At 00:21 (+08), the pilot and upstream job **40751850** together completed
-  the first100 loci (2050 nonempty metric targets); only the first20 have independent numerical
+- At 01:18:47 (+08), the pilot and upstream job **40751850** together completed
+  the first120 loci (2460 nonempty metric targets); only the first20 have independent numerical
   acceptance so far. **40755980 succeeded**,00:44:55–01:02:21, calculating
   insulation for the completed first80 loci (500 samples) in a separate
   workdir. All ten-distance manifests, geometry, merged values/NA positions
