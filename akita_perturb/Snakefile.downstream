@@ -164,6 +164,7 @@ rule downstream_IS_chrom:
         config=BENCH_CONFIG,
         script=SCRIPT_DIR + "/akita_perturb/scripts/downstream_is.py",
         cworld=SCRIPT_DIR + "/env/cworld-dekker/scripts/perl/matrix2insulation.pl",
+        cworld_compat=SCRIPT_DIR + "/akita_perturb/scripts/cworld_insulation_compat.pl",
         converter=SCRIPT_DIR + "/scripts/convert_cool_to_cworld.py",
     output:
         manifest=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv"

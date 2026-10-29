@@ -58,10 +58,11 @@ test phase failed and must not be cited as an overall successful job.
 - Independent scoring and final integration reviews approved the implementation
   without Important or Critical findings. Final review independently read the
   successful test XML, pilot job log and actual output column schemas.
-- Full downstream job **40738806** is RUNNING on agent-ARM-42 (started
-  09:06:06 +08). The script will audit 4630 KNN files, 4630 Meltron files and
-  926 candidate unions before running all six score tables. Submission and
-  running state do not imply output validation or benchmark completion.
+- Full downstream job **40738806** ran on agent-ARM-42 from 09:06:06 to
+  15:21:10 (+08), then FAILED after 22504 seconds at 4631/13831 steps.
+  All 4630 KNN TSV files are present; CWorld's empty boundary summaries
+  caused insulation jobs to fail. The final audit of 4630 Meltron files,
+  926 candidate unions and six score tables has not run.
 
 ## Remaining work
 
@@ -103,9 +104,9 @@ No main workflow rule or script has been changed by this continuation.
 - Original-plan curve deliverables were absent from the CSV-only evaluator.
   `scripts/plot_benchmark.py` now exports effect-stratified MSE AUROC and KNN
   MSE hit-rate/enrichment curves. Full enrichment rendering awaits full KNN.
-- Dependent job **40739299** (`40738806=SUCCEEDED`) will strictly check six
-  final tables and complete KNN coverage, then export both curves. Its pending
-  state is not evidence of a completed report.
+- Dependent job **40739299** (`40738806=SUCCEEDED`) failed with its dependency
+  unsatisfied. It did not validate the final tables or render the final curves;
+  a replacement must depend on the repaired full workflow's success.
 - Containment is measured against pre-continuation `8aa34de`. Earlier plan-era
   commit `62b9bf9` fixed generic sample-name parsing in the main script; earlier
   passthrough support also remains. Do not claim the entire feature branch
@@ -130,3 +131,77 @@ At the verified 2026-10-29 10:05 (+08) check, full downstream job **40738806**
 was RUNNING and dependent report job **40739299** was WAITING. Final
 candidate-union scores, KNN enrichment and benchmark completion remain pending;
 these window measurements do not satisfy those final-stage requirements.
+
+## Empty-boundary failure and recovery in progress
+
+At 15:21 (+08), the full job was terminal, so no live workflow needs to be
+stopped or unlocked. CWorld `matrix2insulation.pl` had computed insulation
+but called `listStats` with an empty boundary-strength list before writing
+the bedGraph. This is distinct from the earlier `TMPDIR` environment error.
+Two confirmed examples are L00131 CTCF-insertion control at 278528 bp and
+L00010 identity perturbation at 307200 bp; both loci have `n_frac=0`.
+
+The benchmark-only compatibility fix is being tested with the unchanged
+vendor algorithm. Empty boundary-summary statistics are undefined and can
+be reported as NA while preserving the calculated insulation and delta;
+other invalid inputs must still fail. The repair does not change the cohort,
+ten configured distances, thresholds, or main workflow/vendor files.
+
+Independent KNN audit/scoring job **40747401** was submitted after all
+4630 KNN outputs were present. It writes to `results/scores300_knn_only/`;
+the final `results/scores300/` still requires candidate unions. An initial
+extra audit job, **40747391**, failed on an incorrect assumption that all
+five identity empirical P-values must equal 1 exactly. Actual identity SSIM
+and NCC metrics have floating-point deviations around 1, and their KNN
+P-values can be below 1. The revised audit checks valid finite P-values and
+records each metric's observed identity range and P<0.05 counts; it does not
+alter those values or assert a favorable benchmark result.
+
+### Full KNN measurements accepted
+
+Job **40747401 SUCCEEDED**, 15:31:37–15:36:27 (+08), elapsed 290 seconds.
+`knn_input_audit.json` confirms 4630 readable, complete KNN files and finite
+P-values for all five metrics. All 1500 identity files contain zero P<0.05
+windows for every metric. MSE/Spearman/TW identity P-values are exactly 1;
+the overall minimum SSIM/NCC P-values are 0.979010 and 0.962519, respectively.
+
+`results/scores300_knn_only/` has the four window tables; its 390-row table 3
+covers all 75 scored class/scale/metric cells without losing any window.
+`knn_score_audit.json` passed. Both PNG/PDF curves rendered, and the new KNN
+MSE enrichment PNG was visually inspected. At w25, P<0.01 hit fractions are
+32/32 (CTCF deletion), 595/655 (CTCF insertion), and 74/102 (random deletion),
+versus 0.238/0.304/0.453 in the respective P>=0.5 bins. Low empirical P-values
+are enriched for truth overlap; this is neither final-union precision nor
+posterior-FDR validation. Larger windows have higher baseline overlap.
+
+These completed window/KNN results leave insulation, Meltron, candidate-union
+scoring and final combined acceptance outstanding.
+
+### Compatibility repair verification
+
+- Focused compute RED job **40747390**: four expected empty-summary failures
+  and six passing controls. GREEN job **40747397**: all **11 tests passed**,
+  including invalid no-signal input rejection and unchanged error/exit paths.
+- Full-scale job **40747404** produced ten-distance manifests for both actual
+  failing samples and L00000, with 30 bedGraphs of 256 bins each. At all ten
+  distances, the successful pilot's insulation and delta data matched the
+  original vendor output exactly. Evidence:
+  `results/continuation_20261029/empty_boundary_fullscale_ys2c05qu/summary.json`.
+- Job 40747404 subsequently failed during test collection because the benchmark
+  venv does not include Snakemake. Follow-up job **40747410** used the installed
+  Snakemake environment: **140 tests passed, one failed**. The sole failure is
+  the unchanged `test/cworld_is/test_snakemake_conda_prefix.py` fixture lacking
+  `runtime_paths`, which the installed `Env` constructor requires. Its HEAD
+  and working-tree blob hashes are both
+  `48e394406edf2fa7913f7ce6fac7d6ca7b051540`. Neither overall job is described
+  as green; no main test/vendor code was changed for this benchmark repair.
+- Restore preflight **40747411 SUCCEEDED**: pending work is 1852 insulation
+  jobs, 1852 merges, 4630 Meltron jobs, 926 candidate unions and one aggregate
+  target (9261 steps). All 4630 KNN outputs are reused. No live workflow lock
+  was deleted. The full launcher now explicitly sets `TMPDIR=/tmp`, matching
+  the environment fix already verified in acceptance jobs.
+
+Independent repair review: spec compliant and quality approved, no Critical
+or Important findings. The existing Snakemake fixture/API incompatibility is
+recorded as a Minor limitation for later main-project test maintenance.
+Full cohort outputs and final acceptance remain pending after this scoped gate.

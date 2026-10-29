@@ -408,9 +408,37 @@ MSE AUROC of 0.9504 for effects >=0.30 versus 0.7256 for [0.02,0.10).
 These are synthetic reconstructed-O/E truth results with overlapping loci and
 windows, not independent experimental validation.
 
-Final candidate-union scores, KNN enrichment and benchmark completion remain
-pending. At the 2026-10-29 10:05 (+08) status check, full downstream job
-**40738806** was RUNNING and dependent report job **40739299** was WAITING.
+Final candidate-union scores and benchmark completion remain pending. Full
+downstream job **40738806** failed at 15:21 (+08) on 2026-10-29 after 22504
+seconds: CWorld attempted to summarize an empty boundary list before writing
+insulation output. Its dependent report job **40739299** did not run its
+acceptance checks. A benchmark-only compatibility repair passed its focused
+11-test suite, full ten-scale real-sample checks, and independent review;
+it preserves the insulation calculation, cohort and ten configured distances.
+All 4630 KNN outputs are present and have passed input validation. Independent
+KNN scoring/curve job **40747401** succeeded in 290 seconds and writes to
+`results/scores300_knn_only/`. Its 390-row calibration table covers every
+scored window across all 75 class/scale/metric combinations; the enrichment
+curve has been visually inspected. At w25, MSE P<0.01 windows overlap padded
+truth in 32/32 cases for CTCF deletion, 595/655 for CTCF insertion, and 74/102
+for random deletion. In the P>=0.5 bin, those observed hit fractions are
+0.238, 0.304 and 0.453, respectively. This supports enrichment of affected
+windows at low empirical P-values, especially for CTCF edits; it does not
+measure final candidate-union precision or prove posterior FDR calibration.
+Larger windows also have higher baseline overlap and must not be interpreted
+as better localization solely from their higher hit fractions.
+
+All 1500 identity KNN files (300 comparisons × five scales) have valid finite
+P-values; none of the five metrics has a P<0.05 identity window. MSE, Spearman
+and TW empirical P-values are all 1, while SSIM/NCC can be slightly below 1
+because their underlying identity metrics have floating-point deviations.
+The full input and score receipts are `results/continuation_20261029/knn_input_audit.json`
+and `knn_score_audit.json` in that directory.
+
+The expanded existing test suite had 140 passes and one pre-existing failure:
+`test/cworld_is/test_snakemake_conda_prefix.py` supplies a workflow fixture
+without the `runtime_paths` attribute required by the installed Snakemake API.
+That main-project test is unchanged; the complete expanded suite is not green.
 
 ## Curves and final acceptance
 
@@ -431,9 +459,10 @@ python akita_perturb/scripts/plot_benchmark.py \
 
 `jobs/finish_report.sh` checks all six tables, their class/scale denominators,
 all five KNN metrics' complete window coverage, identity statistics and the
-input/fidelity acceptance records, then renders both curves. Job **40739299**
-was submitted with the dependency `40738806=SUCCEEDED`; it must succeed and
-its figures be inspected before declaring full benchmark completion.
+input/fidelity acceptance records, then renders both curves. The failed
+dependency `40738806=SUCCEEDED` must be replaced by the repaired workflow's
+successful job. The report must then succeed and its figures be inspected
+before declaring full benchmark completion.
 
 The continuation from commit `8aa34de` does not change the main `Snakefile`,
 `rules/` or `scripts/`. Earlier branch work includes the legacy log2 passthrough

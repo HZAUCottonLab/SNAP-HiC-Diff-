@@ -46,6 +46,7 @@ def main():
             try:
                 subprocess.run([
                     "perl", "-I", str(cworld / "lib"),
+                    str(Path(__file__).with_name("cworld_insulation_compat.pl")),
                     str(cworld / "scripts/perl/matrix2insulation.pl"),
                     "--is", str(distance), "--ids", str(distance // settings.ids_divisor),
                     "-i", str(matrix), "-o", str(prefix),
