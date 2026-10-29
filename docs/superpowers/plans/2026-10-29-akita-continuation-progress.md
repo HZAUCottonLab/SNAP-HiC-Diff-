@@ -381,6 +381,23 @@ actual rule at23:12:09 gives4m37s planning and13m48s subsequent execution.
 The same live job is processing the remaining220 loci. Full downstream,
 six score tables, final curves, visual review and interpretation remain pending.
 
+### Fourth remaining batch completed — 2026-10-30 00:21 (+08)
+
+Job **40751850** logged `finish b04 compare` / `start b05 extract` at00:21:00
+and remains RUNNING. All415/420/415/400/400 expected metric targets for
+batches0–4 are present and nonempty:2050 files over the first100 loci.
+These are workflow and file-presence observations; only the first20 loci have
+the separate passed numerical/source receipt, and full300 acceptance remains
+gated on the complete upstream run.
+
+Batch4 phase wall times were extraction1m40s, gap QC13m17s,
+windows20m24s and comparison19m42s, totaling55m03s. The first comparison
+rule started00:06:03, after4m45s planning, leaving14m57s of rule execution.
+The config and live upstream launcher hashes remain unchanged. The remaining
+200 loci, full acceptance, downstream detection, final scores and curves are
+still pending. An isolated first80 insulation preflight is being prepared;
+no early insulation writer has been submitted or final-job dependency changed.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
