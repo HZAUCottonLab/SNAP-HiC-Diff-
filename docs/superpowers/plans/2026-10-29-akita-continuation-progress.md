@@ -634,6 +634,61 @@ Full audit40751856 and final40751874 are WAITING; the latter still requires
 full source/metric audit, background and downstream detection, six score
 tables, both PNG/PDF curve types and final interpretation remain outstanding.
 
+### Next ready20 IS launched with five final dependencies — 2026-10-30 03:36 (+08)
+
+The new explicit group L00160–L00179 has61 scored/identity comparisons and122
+samples, excluding random_insert. Their b08 extraction writers finished at
+03:13:34. Preflight **40756826 SUCCEEDED**,03:27:27–03:28:21 (54s),
+agent-ARM-35,2CPU/8GB. It verified all122 stable sources/geometry/markers,
+the exact245-step IS-only DAG, and receipt/selection hash bindings for all
+three accepted groups. Their988 samples are mutually disjoint and disjoint
+from the new group. Independent spec and quality review approved the four
+operational files without actionable findings. Evidence is under
+`results/continuation_20261029/early_is_loci160_179/`.
+Preflight-receipt SHA256:
+`79a0c5a1fd420dc7cdd2c86ed6f3cd28cae661a9a9fe730452e8929050d6a07a`.
+
+The parent submitted **40756871** initially WAITING on main40751850, added
+its success to final40751874 while preserving40751856/40755980/40756364/
+40756662, then verified the actual five-way AND dependency and the new job's
+WAITING state before releasing it to successful pilot40751786. The actual
+scheduler canonicalized the expression to
+`((((40751856=SUCCEEDED)&&(40755980=SUCCEEDED))&&(40756364=SUCCEEDED))&&(40756662=SUCCEEDED))&&(40756871=SUCCEEDED)`.
+The new job started03:35:54 with32CPU/64GB and was observed RUNNING;
+source revalidation and the exact245-step dry run passed. No scientific
+completion is claimed yet. Prior accepted IS scope remains160 loci/988
+samples/2529280 rows. Main40751850 continues b08 windows; full upstream
+completion remains160 loci/3270 files and independent metric/source
+acceptance remains pilot20 only. User dirty files, live upstream scripts,
+production code, accepted operational artifacts and workflow locks remain
+unchanged. Final full300 audit and all final result requirements still apply.
+
+### Next ready20 IS accepted; combined IS scope180 loci — 2026-10-30 03:42 (+08)
+
+**40756871 SUCCEEDED**,03:35:54–03:41:07 (5m13s), agent-ARM-24,
+with all245 steps complete. Actual output audit accepted122 ten-distance
+manifests,1220 per-sample bedGraphs and122 merged tables with2560 unique
+aligned rows each, totaling312320 rows. All101260 NA positions and numeric
+values agree with the source bedGraphs; source/config/code/selector hashes
+match the preflight snapshot. The parent checked actual receipt bindings,
+output-audit aggregates and authoritative terminal scheduler state.
+Run-receipt SHA256:
+`dd45083fa81e1a4134e3e60b2c56db0853abec2e309d7f68972d5d141a838576`;
+output-audit SHA256:
+`677018327d54425081256a188711a844330ce5ebda504767a0e8f9ccabc1e369`.
+Evidence: `early_is_loci160_179/{run.success.json,outputs.audit.json,scheduler_completion.txt}`.
+
+The four disjoint accepted groups total180 loci,555 comparisons,1110 samples
+and2841600 merged rows. At03:42:25 main40751850 was RUNNING in b08 windows;
+complete upstream metrics still cover160 loci/3270 files, with only pilot20
+independently accepted numerically. Final40751874 retains all five success
+conditions: full300 audit40751856 and the four IS jobs. All four IS conditions
+are now satisfied; full audit still waits for the complete main job.
+No additional reuse probe is claimed for the later groups; actual full
+downstream reuse remains to be checked. Full300 upstream/source acceptance,
+background, KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve
+types and final interpretation remain outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
