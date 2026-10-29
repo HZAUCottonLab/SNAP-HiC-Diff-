@@ -438,8 +438,8 @@ def test_calibration_is_marked_awaiting_when_no_knn_output_exists():
 
 def test_calibration_bins_predicted_pvalues_and_reports_observed_rates():
     # Ten windows: the five with tiny predicted p all hit; of the five with
-    # large p, one hits. A calibrated score would put the hit rate near the
-    # bin's own p value; this one separates, which is what the table reports.
+    # large p, one hits. The table measures truth enrichment within P bins,
+    # without interpreting a P-value as a posterior false-call probability.
     windows = []
     for i in range(5):
         windows.append(dict(scale="w25", perturbation="ctcf_insert",
@@ -491,10 +491,12 @@ def test_table4_never_reads_a_scored_class():
 
 
 # ---------------------------------------------------------------------------
-# End-to-end on the artifacts that exist: bench20 at w25
+# End-to-end on the current benchmark artifacts at w25
 # ---------------------------------------------------------------------------
 
-BENCH = os.path.join(os.path.dirname(HERE), "results", "bench20")
+BENCH = os.path.join(os.path.dirname(HERE), "results", "bench300")
+if not os.path.isfile(os.path.join(BENCH, "index.tsv")):
+    BENCH = os.path.join(os.path.dirname(HERE), "results", "bench20")
 RUNS = os.path.join(os.path.dirname(HERE), "runs")
 TRUTH = os.path.join(os.path.dirname(HERE), "results", "truth")
 INDEX = os.path.join(BENCH, "index.tsv")
@@ -502,7 +504,7 @@ INDEX = os.path.join(BENCH, "index.tsv")
 have_bench = pytest.mark.skipif(
     not (os.path.isfile(os.path.join(BENCH, "index.tsv"))
          and os.path.isdir(TRUTH)),
-    reason="bench20 index or truth not generated")
+    reason="benchmark index or truth not generated")
 
 
 @have_bench
@@ -579,17 +581,19 @@ def test_end_to_end_writes_four_tables_with_the_scored_classes_only():
         t4 = pd.read_csv(os.path.join(tmp, "table4_null_fpr.csv"))
         by_det = t4.set_index("detector")
         # The significance rule never fires on a pair whose two arms are the
-        # same sequence: 49 windows x 20 loci, MSE exactly 0, p exactly 1.
+        # same sequence: MSE exactly 0, p exactly 1.
         assert by_det.loc["tw@0.05", "fpr"] == 0.0
         # A top-k detector ALWAYS returns k windows per comparison, so on a
         # null it must flag exactly k of them. That is the floor any top-k
         # operating point pays and the reason table 1 reads it beside recall.
-        n_comparisons = 20           # identity loci in bench20
+        identity = [frame for name, frame in
+                    ev.comparison_metrics(scales["w25"]).items()
+                    if name.split("__")[1] == ev.CONTROL_CLASS]
         for k in (1, 3, 5, 10):
             row = by_det.loc[f"topk_MSE_k{k}"]
-            assert row["n_flagged"] == k * n_comparisons
-            assert row["fpr"] == pytest.approx(k * n_comparisons /
-                                               row["n_windows"])
+            expected_flags = sum(min(k, len(frame)) for frame in identity)
+            assert row["n_flagged"] == expected_flags
+            assert row["fpr"] == pytest.approx(expected_flags / row["n_windows"])
 
 
 @have_bench

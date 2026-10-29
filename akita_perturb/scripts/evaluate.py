@@ -58,13 +58,16 @@ Class roles
 must never enter tables 1-3: a class used as both background and test has its
 own metric vector among its k nearest neighbours and inflates its own p-values.
 
-What table 3 cannot say yet
----------------------------
-Calibration needs ``*_knn_enriched.tsv``, which the KNN stage writes only after
-Meltron has run at all five window scales. Only w25 has window metrics and
-neither stage has run, so table 3 is emitted with ``status=awaiting_knn_stage``
-and its measurement columns empty. It is never filled with numbers that were
-not produced; ``--knn-dir`` is the path for the day the stage exists.
+What table 3 measures
+---------------------
+``--knn-dir`` supplies the KNN stage's ``*_knn_enriched.tsv`` files. Table 3
+reports affected-window overlap rates within empirical P-value bins. These
+rates describe enrichment, not posterior false-discovery probabilities. With
+no KNN outputs it reports ``status=awaiting_knn_stage`` and empty measurements.
+
+Optional final candidate unions are scored in two separate CSVs using
+``--candidate-dir``. Index eligibility includes loci containing sequence Ns;
+this evaluator applies no sequence-N exclusion.
 """
 import argparse
 import glob
@@ -95,6 +98,9 @@ TABLES = ("table1_class_scale.csv", "table2_effect_auroc.csv",
 #: ``tw_statistic`` by the TW step. ``tw_score`` is the KNN stage's derived
 #: ``-log10(p)`` and does not exist in the merged metrics, so it is not listed.
 METRIC_COLUMNS = ("MSE", "SSIM", "Spearman", "NCC", "tw_statistic", "EC", "IB", "SP")
+
+# Production KNN output contains derived change scores, not the raw metrics.
+KNN_SCORE_COLUMNS = ("MSE", "d_SSIM", "d_Spearman", "tw_score", "d_NCC")
 
 #: Direction in which a metric means "more changed". A top-k detector on a
 #: metric listed as False takes the k SMALLEST values.
@@ -474,11 +480,11 @@ def table2_effect_auroc(windows, metrics=METRIC_COLUMNS):
 
 
 def table3_calibration(windows, bins=(0.0, 0.01, 0.05, 0.1, 0.2, 0.5, 1.0)):
-    """Predicted KNN p-value versus the observed hit rate.
+    """Truth overlap rate stratified by the KNN empirical P-value.
 
-    A calibrated score puts the observed hit rate near the bin's own p value: of
-    the windows called at p < 0.01, about 1% should be false. Anything far off
-    is worth knowing, which is the whole content of this table.
+    This measures enrichment of affected windows among small P-values. An
+    empirical P-value is not a posterior probability of a false call, so these
+    overlap rates do not establish false-discovery calibration.
 
     ``windows`` must already carry ``empirical_pvalue`` and ``truth_effect``;
     ``write_tables`` builds them from ``*_knn_enriched.tsv``. With no KNN output
@@ -502,7 +508,7 @@ def table3_calibration(windows, bins=(0.0, 0.01, 0.05, 0.1, 0.2, 0.5, 1.0)):
         p = pd.to_numeric(grp["empirical_pvalue"], errors="coerce")
         hit = pd.to_numeric(grp["truth_effect"], errors="coerce").notna()
         for lo, hi in zip(bins[:-1], bins[1:]):
-            in_bin = p.notna() & (p >= lo) & (p < hi)
+            in_bin = p.notna() & (p >= lo) & ((p <= hi) if hi == bins[-1] else (p < hi))
             n = int(in_bin.sum())
             if n == 0:
                 continue
@@ -740,8 +746,8 @@ def _window_rows(metrics, truth, scale, cls, locus, pad_bp):
     return frame
 
 
-def _knn_windows(knn_dir, scale, comparison):
-    """Calibration rows from a ``*_knn_enriched.tsv``, or ``[]`` when absent."""
+def _knn_windows(knn_dir, scale, comparison, labelled_windows):
+    """Join production KNN scores to this comparison's window truth labels."""
     if not knn_dir:
         return []
     path = os.path.join(knn_dir, scale, "knn_empirical_pvalue", comparison,
@@ -749,14 +755,21 @@ def _knn_windows(knn_dir, scale, comparison):
     if not os.path.isfile(path):
         return []
     frame = pd.read_csv(path, sep="\t")
+    keys = ["chrom", "window_start", "window_end"]
+    p_columns = [f"{metric}_empirical_pvalue" for metric in KNN_SCORE_COLUMNS]
+    missing = set(keys + p_columns).difference(frame.columns)
+    if missing:
+        raise ValueError(f"{path} missing columns: {sorted(missing)}")
+    labels = labelled_windows.rename(columns={"start": "window_start", "end": "window_end"})
+    labels = labels[keys + ["truth_effect", "scale", "perturbation", "locus"]]
+    frame = frame.merge(labels, on=keys, how="left", validate="one_to_one", indicator=True)
+    if not frame["_merge"].eq("both").all():
+        raise ValueError(f"{path}: KNN windows missing from comparison metrics")
+    frame = frame.drop(columns="_merge")
     rows = []
-    for metric in METRIC_COLUMNS:
+    for metric in KNN_SCORE_COLUMNS:
         column = f"{metric}_empirical_pvalue"
-        if column not in frame.columns:
-            continue
         for rec in frame.to_dict("records"):
-            if "window_start" not in rec:
-                continue
             rows.append(dict(rec, metric=metric,
                              empirical_pvalue=rec[column]))
     return rows
@@ -850,17 +863,96 @@ def collect(run_root, truth_dir, scales=None, detectors=DETECTORS,
                 rec["detector_kind"] = spec.get("kind",
                                                 DETECTOR_KIND.get(spec["detector"], ""))
                 records.append(rec)
-            windows.append(_window_rows(metrics, reg, scale, cls, locus,
-                                        pad_bp))
-            calibration.extend(_knn_windows(knn_dir, scale, name))
+            labelled = _window_rows(metrics, reg, scale, cls, locus, pad_bp)
+            windows.append(labelled)
+            calibration.extend(_knn_windows(knn_dir, scale, name, labelled))
 
     return {"records": records, "windows": windows,
             "calibration": calibration, "identity": identity}
 
 
+def candidate_union_tables(candidate_dir, truth_dir, index_path, pad_bp=DEFAULT_PAD_BP):
+    """Score complete final unions separately from sliding-window detectors.
+
+    The index specifies the eligible locus/class pairs, including identity
+    controls. Header-only union files mean zero calls; absent files are errors.
+    No sequence-N exclusion is applied: eligibility comes directly from index.
+    """
+    if not index_path or not os.path.isfile(index_path):
+        raise FileNotFoundError("candidate scoring requires an existing simulation index")
+    index = pd.read_csv(index_path, sep="\t")
+    required = {"locus_id", "perturbation", "arm"}
+    missing = required.difference(index.columns)
+    if missing:
+        raise ValueError(f"candidate index missing columns: {sorted(missing)}")
+    selected = index[index["perturbation"].isin((*SCORED_CLASSES, CONTROL_CLASS))]
+    expected = set()
+    for key, group in selected.groupby(["locus_id", "perturbation"]):
+        if sorted(group["arm"].tolist()) != ["ctrl", "pert"]:
+            raise ValueError(f"candidate index has missing or duplicate arms for {key}")
+        expected.add(tuple(map(str, key)))
+    if not expected:
+        raise ValueError("candidate index missing scored and identity comparisons")
+
+    found = {}
+    for path in sorted(glob.glob(os.path.join(candidate_dir, "*", "candidate_union.tsv"))):
+        parts = os.path.basename(os.path.dirname(path)).split("__")
+        if len(parts) < 2 or parts[1] not in (*SCORED_CLASSES, CONTROL_CLASS):
+            continue
+        key = tuple(parts[:2])
+        if key in found:
+            raise ValueError(f"duplicate candidate comparison for {key}")
+        if key not in expected:
+            raise ValueError(f"candidate comparison {key} missing from simulation index")
+        found[key] = path
+    absent = sorted(expected.difference(found))
+    if absent:
+        raise FileNotFoundError(f"missing candidate_union.tsv for {len(absent)} comparisons: {absent[:3]}")
+
+    truth = truth_index(truth_dir)
+    records = []
+    n_identity = n_identity_flagged = identity_candidates = 0
+    for (locus, cls), path in sorted(found.items()):
+        frame = pd.read_csv(path, sep="\t")
+        keys = ["chrom", "region_start", "region_end"]
+        missing = set(keys).difference(frame.columns)
+        if missing:
+            raise ValueError(f"{path} missing columns: {sorted(missing)}")
+        if frame.duplicated(keys).any() or ("region_id" in frame and frame["region_id"].duplicated().any()):
+            raise ValueError(f"{path} has duplicate candidate regions")
+        coordinates = frame[["region_start", "region_end"]].apply(pd.to_numeric, errors="coerce")
+        if (frame["chrom"].isna().any() or
+                not np.isfinite(coordinates.to_numpy(dtype=float)).all() or
+                (coordinates % 1).ne(0).any().any() or
+                coordinates["region_start"].lt(0).any() or
+                coordinates["region_end"].le(coordinates["region_start"]).any()):
+            raise ValueError(f"{path} has invalid candidate coordinates")
+        candidates = frame[keys].rename(columns={"region_start": "start", "region_end": "end"})
+        if cls == CONTROL_CLASS:
+            n_identity += 1
+            n_identity_flagged += int(not candidates.empty)
+            identity_candidates += len(candidates)
+            continue
+        if (locus, cls) not in truth:
+            raise FileNotFoundError(f"missing truth for candidate comparison {(locus, cls)}")
+        rec = score_detections(candidates, load_truth(truth[(locus, cls)]), pad_bp=pad_bp)
+        rec.update(scale="multiscale", perturbation=cls, locus=locus, detector="candidate_union")
+        records.append(rec)
+
+    counts = expected_loci(index_path).get("*", {})
+    scores = table1_class_scale(records, expected_loci={"multiscale": counts})
+    scores = scores.drop(columns=["scale", "detector", "detector_kind"])
+    null = pd.DataFrame([dict(perturbation=CONTROL_CLASS, n_loci=n_identity,
+                              n_loci_expected=n_identity, n_loci_flagged=n_identity_flagged,
+                              n_candidates=identity_candidates,
+                              fpr=n_identity_flagged / n_identity if n_identity else np.nan,
+                              fpr_unit="locus", status="complete")])
+    return scores, null
+
+
 def write_tables(run_root, truth_dir, out_dir, scales=None, detectors=DETECTORS,
-                 pad_bp=DEFAULT_PAD_BP, knn_dir=None, index=None):
-    """Build the four CSVs. Returns their paths, in table order."""
+                 pad_bp=DEFAULT_PAD_BP, knn_dir=None, index=None, candidate_dir=None):
+    """Write four window tables and, when requested, two separate union tables."""
     data = collect(run_root, truth_dir, scales=scales, detectors=detectors,
                    pad_bp=pad_bp, knn_dir=knn_dir)
     expected = expected_loci(index) if index else {}
@@ -876,9 +968,15 @@ def write_tables(run_root, truth_dir, out_dir, scales=None, detectors=DETECTORS,
     t3 = table3_calibration(data["calibration"])
     t4 = table4_null_fpr(data["identity"], detectors=detectors)
 
+    tables = list(zip(TABLES, (t1, t2, t3, t4)))
+    if candidate_dir is not None:
+        union, null = candidate_union_tables(candidate_dir, truth_dir, index, pad_bp=pad_bp)
+        tables.extend([("candidate_union_scores.csv", union),
+                       ("candidate_union_null_fpr.csv", null)])
+
     os.makedirs(out_dir, exist_ok=True)
     paths = []
-    for name, frame in zip(TABLES, (t1, t2, t3, t4)):
+    for name, frame in tables:
         path = os.path.join(out_dir, name)
         frame.to_csv(path, index=False)
         paths.append(path)
@@ -913,7 +1011,10 @@ def main(argv=None):
                     help="widening applied to each truth region")
     ap.add_argument("--knn-dir", default=None,
                     help="root of knn_empirical_pvalue outputs (table 3); "
-                         "absent today, so table 3 is marked awaiting_knn_stage")
+                         "without outputs table 3 is marked awaiting_knn_stage")
+    ap.add_argument("--candidate-dir", default=None,
+                    help="optional multiscale/r* root; require complete candidate_union.tsv "
+                         "files from --index and write two separate union score tables")
     args = ap.parse_args(argv)
 
     if args.detector == "all":
@@ -933,7 +1034,8 @@ def main(argv=None):
     paths = write_tables(run_root=args.run, truth_dir=args.truth,
                          out_dir=args.out, scales=args.scales,
                          detectors=detectors, pad_bp=args.pad_bp,
-                         knn_dir=args.knn_dir, index=args.index)
+                         knn_dir=args.knn_dir, index=args.index,
+                         candidate_dir=args.candidate_dir)
     for path in paths:
         frame = pd.read_csv(path)
         print(f"[ok] {os.path.basename(path)}: {len(frame)} rows -> {path}")

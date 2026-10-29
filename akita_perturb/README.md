@@ -1,11 +1,37 @@
 # Akita perturbation benchmark
 
-In-silico test of SNAP-HiC-Diff against known TAD rearrangements. Akita
+In-silico test of SNAP-HiC-Diff against defined sequence perturbations. Akita
 (Fudenberg et al., *Nat Methods* 2020) predicts a 448x448 log2(O/E) map from
 1 Mb of DNA. We edit the DNA in defined ways, predict control and perturbed
 maps, and ask whether the pipeline recovers the edit.
 
-## What is verified and how
+## Verified status (2026-10-29)
+
+The full 300-locus upstream run completed in Donau job **40709273**. Its
+`results/bench300/index.tsv` contains 2452 samples and 1226 comparisons:
+300 CTCF insertions, 26 CTCF deletions, 300 random deletions, 300 identity
+controls and 300 random insertions reserved for background. A fresh audit
+verified all **6130 window metric files** (1226 comparisons × five scales),
+including coordinates and absence of duplicate windows. Finite identity MSE
+values are exactly zero. Ground truth contains 626 files, 1551 regions and
+21 empty truth files; an empty truth file remains an eligible scored pair.
+
+The isolated downstream continuation has passed **185 tests** in compute-node
+job **40738657**, including rejection of conflicting configuration overrides.
+The L00000 pilot (job **40738750**) succeeded: 66 steps completed, including
+eight insulation tables, 20 KNN/Meltron scale-comparison pairs and four candidate
+unions. One CTCF-insertion window reached Meltron; no final region passed the
+candidate filters at this locus. Full downstream completion, cohort candidate
+union scores, sensitivity and false-positive rates have not yet been verified.
+The earlier audit job 40738598 validated the inputs but failed in its final
+test phase; it is not an overall successful verification job.
+
+The dated evidence and remaining work are recorded in
+[`2026-10-29-akita-continuation-progress.md`](../docs/superpowers/plans/2026-10-29-akita-continuation-progress.md).
+Audit JSON and the successful test report (`pytest_green.xml`) are under
+`akita_perturb/results/continuation_20261029/`.
+
+## Components
 
 ```
 akita_perturb/scripts/
@@ -21,6 +47,8 @@ akita_perturb/scripts/
   build_background.py     KNN background from control windows
   build_null_background.py KNN background from same-locus null edits
   make_manifest.py        pipeline manifest for a directory of simulations
+  downstream_is.py        production CWorld insulation chain from existing maps
+  evaluate.py             window and optional final candidate-union scoring
 ```
 
 Run one simulation:
@@ -94,6 +122,20 @@ output but is unreachable for any benchmark sample.
 
 ## Pipeline integration
 
+The continuation code is contained in `akita_perturb/`; it does not change a
+main workflow rule or script. `Snakefile.downstream` consumes existing
+balanced maps and window metrics, reuses the production KNN and Meltron rules,
+and runs the production CWorld chain at ten configured distances through
+`scripts/downstream_is.py`.
+It has no upstream producer or checkpoint, so missing upstream inputs fail
+instead of triggering expensive recomputation. The full run includes all
+926 scored/control comparisons (626 perturbations plus 300 identities), all
+five scales and final candidate unions. `random_insert` is excluded from
+scored comparisons and always supplies the complete 300-locus background,
+even when `downstream_loci` selects a one-locus pilot.
+
+The earlier integration also supports direct log2(O/E) simulation outputs:
+
 `value_type` is an optional manifest column. Absent means `counts`, so every
 existing sample behaves exactly as before.
 
@@ -122,91 +164,145 @@ existing sample behaves exactly as before.
 `batch_simulate` index by `make_bench_configs.py --index ...`, which the bench
 runner does for you.
 
-## Reproducing the benchmark
+## Reproducing and continuing the benchmark
+
+Run simulation, workflow, scoring and test workloads on **Donau compute
+nodes**. Submit the job scripts from the repository root; inspect their
+working directory and resource directives before reusing them on another
+checkout. The historical upstream launchers are `jobs/simulate300.sh` and
+`jobs/pipeline300_batched.sh`. The verified upstream data already exist, so
+the current continuation starts from those outputs.
+
+The upstream runner `scripts/run_bench.py` stops at window metrics. It floors
+jobs at two, supplies `chroms=['chr1']`, dry-runs before execution, rejects
+cotton chromosomes in the plan, and uses `--rerun-incomplete`. It also deletes
+Snakemake locks automatically: treat it as a historical single-run launcher,
+and never invoke it while another workflow is active. Its throughput report
+(`results/bench_throughput.tsv`) describes the upstream metric rules, not the
+completed downstream pipeline.
+
+The generated manifest, pairs and configuration must cover the **full index**
+before downstream continuation. These commands run inside a compute job:
 
 ```bash
-# 1. simulations -- one index row per (locus, class, arm)
-akita_perturb/.venv/bin/python akita_perturb/scripts/batch_simulate.py \
-  --n-loci 20 \
-  --classes identity,ctcf_insert,ctcf_delete,random_delete,random_insert \
-  --out-dir akita_perturb/results/bench20 \
-  --index-out akita_perturb/results/bench20/index.tsv
+akita_perturb/.venv/bin/python akita_perturb/scripts/make_bench_configs.py \
+  --index akita_perturb/results/bench300/index.tsv --out-dir akita_perturb
 
-# 2. regenerate the three artifacts and drive the pipeline
-akita_perturb/.venv/bin/python akita_perturb/scripts/run_bench.py \
-  --index akita_perturb/results/bench20/index.tsv --scales w25 --jobs 2
-
-# 3. the same run against artifacts that already exist
-akita_perturb/.venv/bin/python akita_perturb/scripts/run_bench.py \
-  --scales w25 --jobs 2 --no-simulate --expect 84 \
-  --throughput akita_perturb/results/bench_throughput.tsv
-
-# 4. ground truth: one TSV per scored (locus, class); identity and the
-#    unscored random_insert pool are skipped
 akita_perturb/.venv/bin/python akita_perturb/scripts/groundtruth.py \
-  --index akita_perturb/results/bench20/index.tsv \
+  --index akita_perturb/results/bench300/index.tsv \
   --out akita_perturb/results/truth
 
-# 5. zero-effect KNN background from the random_insert pool, per scale
 akita_perturb/.venv/bin/python akita_perturb/scripts/build_bench_background.py \
-  --index akita_perturb/results/bench20/index.tsv --scales w25
+  --index akita_perturb/results/bench300/index.tsv \
+  --pairs akita_perturb/config/bench_pairs.yaml \
+  --config akita_perturb/config/bench.yaml \
+  --scales w25 w50 w75 w100 w125
 ```
 
-Step 5 asserts `rows >= knn_k` (read from `config/bench.yaml`, 2000) and prints
-both. The floor is 2000, not the base config's 10000, because this benchmark's
-pool is ONE null class over 300 loci, so the rows available per scale are
-300 x (windows inside a 1 Mb locus): w25 15600, w50 7800, w75 5400, w100 3900,
-w125 3300. At 10000 four of the five scales could never validate, and
-`build_is_change_candidates` needs `knn_enriched` at every scale, so
-`candidate_union.bed` would have been unreachable. The cost of 2000 is the
-empirical p-value floor, `1/(k+1)` ~ 5e-4 instead of ~1e-4.
-A 20-locus pilot yields 980 rows at w25 -- one window set per null comparison at
-49 windows -- which is BELOW even that floor, so the pilot needs `--allow-short`,
-which turns the assertion into a loud warning and must never be used for a
-scoring run.
+The full background has the following **validated row counts**; these replace
+earlier theoretical window counts:
 
-`run_bench(config, targets, jobs=2) -> int` is the whole interface. It clears
-`.snakemake/locks`, always passes `--config chroms="['chr1']"`, dry-runs first
-and refuses to start if any `HC04_` chromosome appears in the plan, then runs
-the targets with `--rerun-incomplete` (never `--force`) and returns snakemake's
-exit code. Targets stop at `*_window_pair_metrics.tsv`: steps 4-5 above build
-the KNN background pool from exactly that level, and Meltron/is_change add cost
-with no bearing on window-level throughput.
+| Scale | Rows | `knn_k` |
+|---|---:|---:|
+| w25 | 14700 | 2000 |
+| w50 | 7200 | 2000 |
+| w75 | 4500 | 2000 |
+| w100 | 3300 | 2000 |
+| w125 | 2400 | 2000 |
 
-Throughput lands in `results/bench_throughput.tsv` (`rule, n_jobs, wall_s,
-s_per_job`), harvested from the `benchmark/` files every rule already writes.
+All five pass the production background validator. `--allow-short` is only a
+diagnostic escape hatch for an undersized historical pilot and must not be
+used for scoring. A downstream pilot uses this full pool, so it needs no such
+exception. With `k=2000`, the empirical p-value floor is `1/(k+1)` ≈ 5e-4.
+
+Submit the existing L00000 pilot with:
+
+```bash
+chmod +x akita_perturb/jobs/finish_pilot.sh
+dsub -s akita_perturb/jobs/finish_pilot.sh
+```
+
+The launcher activates `snaphic` through Conda and uses `--use-conda` with a
+shared offline prefix selected by `AKITA_CONDA_CACHE`. The three required
+rule environments are `env/SNAP-HiC-Diff.yaml`, `env/meltron.yaml` and
+`env/cworld.yaml`; their prepared prefixes are recorded in
+`$AKITA_CONDA_CACHE/offline.ready.tsv`. The default cache is the main
+checkout's `.snakemake/conda` directory. The launcher checks Meltron's R
+packages and CWorld's Perl module before running the pilot.
+
+After verifying pilot completion, the full launcher requests 64 CPUs and
+128 GB, runs all comparisons and scales, audits 4630 KNN files, 4630 Meltron
+files and 926 candidate unions, then writes the six score tables:
+
+```bash
+chmod +x akita_perturb/jobs/finish_all.sh
+dsub -s akita_perturb/jobs/finish_all.sh
+```
+
+This launcher is prepared; the full downstream run is not yet verified.
+For targeted diagnosis inside a compute job using the same environment and
+cache setup, the driver can be dry-run directly:
+
+```bash
+snakemake downstream_all --snakefile akita_perturb/Snakefile.downstream \
+  --cores 8 --rerun-incomplete --dry-run \
+  --use-conda --conda-prefix "$AKITA_CONDA_CACHE" --conda-frontend conda \
+  --config downstream_loci="['L00000']"
+```
+
+Omit `downstream_loci` to select all comparisons. Put target names
+**before `--config`** so Snakemake does not parse them as configuration
+arguments. Other available targets are `downstream_knn`, `downstream_is` and
+`downstream_meltron`. Only `downstream_loci`, `downstream_index` and
+`chroms=['chr1']` can be supplied as overrides; scientific and path settings
+must match the generated `config/bench.yaml`, which production scripts read
+directly.
 
 ## Operational notes
 
-* `hictk --threads` has a minimum of 2. Running `snakemake -j 1` clamps it to
-  1 and every extract job fails with `Value not in range [2 - 128]`. The runner
-  floors `--jobs` at 2.
-* Kill a run and the directory lock survives; remove `.snakemake/locks`. The
-  runner deletes it before every invocation, dry runs included.
-* Loading the network once per process matters: a subprocess per locus was
-  reaped with SIGKILL after ~5 loci. On the shared login node the limit is the
-  node's overcommitted memory, not this process: `batch_simulate` gets SIGKILLed
-  (exit 137) partway through a long batch even when detached. Run it in chunks
-  of <= 5 loci and keep each chunk's returned index (`to_csv`) so a kill costs
-  one chunk, not the whole set.
-* Every `convert.resolutions` entry must be an integer multiple of `resolution`:
-  `cooler zoomify` coarsens the base map and raises `Resolution 20000 cannot be
-  derived from the base resolutions: {4096}`. The benchmark uses
-  4096/8192/20480/102400.
-* `convert_cool_to_mcool.py` does not delete an existing `.mcool`, and
-  `cooler zoomify` refuses to overwrite one. After an interrupted run, delete
-  the orphaned `runs/mcool/<sample>.mcool` before retrying, or every retry of
-  that sample fails.
-* Conda environments were **not** used here (`Conda environments: ignored`); the
-  rules run under the ambient `python` on `PATH`, which must be the `snaphic`
-  environment (cooler + cooltools + hictk). The base miniconda env cannot
-  import cooltools (built against numpy 1.x; base is numpy 2.x).
+* Activate the launcher environment with `conda activate`; do not manually
+  prepend the snaphic `bin` directory to `PATH`. That prepend previously kept
+  the launcher R executable ahead of the per-rule Meltron environment and
+  caused package loading to fail. The corrected activation passed the R and
+  Perl preflights in pilot job 40738736.
+* Keep the offline environment cache and use `--use-conda` for downstream
+  rules. The earlier upstream run used ambient snaphic Python; that is not a
+  sufficient environment for the downstream R and Perl chain.
+* Do not delete `.snakemake/locks` while a workflow may be active. After an
+  interrupted run, confirm its process/job has ended before using Snakemake's
+  `--unlock` with the same Snakefile and configuration.
+* `hictk --threads` has a minimum of two. A single-core upstream run clamps it
+  to one and fails; allocate at least two cores for that stage.
+* Reuse a loaded Akita model across loci. Historical long login-node runs
+  were killed; use the compute-node simulation launcher and its resume index.
+* Every `convert.resolutions` entry must be an integer multiple of 4096. The
+  benchmark uses 4096/8192/20480/102400.
+* `convert_cool_to_mcool.py` does not overwrite an existing `.mcool`. If an
+  interrupted upstream run leaves an orphan, verify it is incomplete and no
+  job owns it before removing that specific artifact and retrying.
 
-## The four tables
+## Evaluation tables
 
-`evaluate.py --run akita_perturb/runs --truth akita_perturb/results/truth \
---out akita_perturb/results/scores` writes four CSVs. They answer four different
-questions and are not interchangeable.
+After all downstream outputs are complete, run this inside a compute job:
+
+```bash
+akita_perturb/.venv/bin/python akita_perturb/scripts/evaluate.py \
+  --index akita_perturb/results/bench300/index.tsv \
+  --run akita_perturb/runs \
+  --truth akita_perturb/results/truth \
+  --knn-dir akita_perturb/runs/window_scales/r4096 \
+  --scales w25 w50 w75 w100 w125 --detector all \
+  --candidate-dir akita_perturb/runs/multiscale/r4096 \
+  --out akita_perturb/results/scores300
+```
+
+Always pass the full index explicitly: the evaluator's historical default
+points to bench20. The four window CSVs answer different questions. Supplying
+`--candidate-dir` additionally writes two final-union CSVs and strictly
+requires one `candidate_union.tsv` for each of the **926** scored/control
+comparisons from this index. Missing files are errors; header-only files mean
+zero calls. Omitting that option produces only the four window tables and
+does not establish final-union completeness.
 
 **`table1_class_scale.csv` -- can the pipeline find the rearrangement?**
 One row per (perturbation, scale, detector). `recall` is over TRUTH REGIONS and
@@ -221,26 +317,45 @@ the others have 300. `status` is `complete` or `partial`, and a `partial` cell's
 recall is over the loci that ran, not over the intended number.
 `detector_kind` separates a **ranking** rule (`topk_MSE_k*`, which orders
 windows by a metric and takes the top k) from an **operating point**
-(`tw@0.05`, a fixed significance threshold). A `tw@0.05` recall of 1.0 is not
-skill: the rule fires on every window, so it cannot miss. Read the top-k rows
-for discrimination and the `tw` row for what a fixed p-value cut would flag.
+(`tw@0.05`, a fixed significance threshold). Earlier pilot measurements found
+that `tw@0.05` fired on every perturbed window; perfect recall in that setting alone does not show discrimination.
+Read the top-k rows for ranking and the `tw` row for the measured behavior of
+the fixed p-value threshold. Full-data operating-point results remain to be
+scored.
 
 **`table2_effect_auroc.csv` -- does the metric rank effect size correctly?**
 AUROC of each metric against `row_effect_max`, binned by effect magnitude, with
 `direction` saying whether higher or lower is better. `n_unbinned` counts any
-window that fell outside every bin; it is 0 on the current data and exists so a
-future change cannot silently drop positives.
+window that fell outside every bin, so omitted positives are visible. Inspect
+this column in the full-data output rather than assuming it is zero.
 
-**`table3_calibration.csv` -- are the empirical p-values honest?**
-Observed hit rate against the KNN empirical p-value. Currently one row marked
-`status=awaiting_knn_stage`: the KNN stage has to run before this table can say
-anything, and it is left empty rather than filled with a placeholder.
+**`table3_calibration.csv` -- are small KNN p-values enriched for effect?**
+Despite the historical filename, this table measures affected-window overlap
+within empirical p-value bins for all five actual KNN metrics: MSE, d_SSIM,
+d_Spearman, tw_score and d_NCC. Windows are joined to truth by coordinates;
+p=1 is included in the final bin. A p-value is not a posterior probability of
+a false call, and observed hit rates do not prove false-discovery calibration.
+Without KNN output, the table contains an `awaiting_knn_stage` marker with
+measurement fields empty. No full-data enrichment result is claimed yet.
 
 **`table4_null_fpr.csv` -- how often does it fire when nothing changed?**
 The `identity` class, whose two arms are the same sequence (Akita is
-deterministic, so the matrices are bit-identical). FPR must be 0 for a
-significance rule and this is what checks it; for a top-k rule the floor is
-`k/n_windows` by construction, which is the informative part of that row.
+deterministic, so the matrices are bit-identical). Zero false positives is an
+expected diagnostic for a significance rule, not a measured guarantee for
+every detector. Report the actual `n_flagged / n_windows`; zero identity MSE
+does not by itself establish zero FPR. A top-k rule selects up to k windows per
+comparison by construction, so its nonzero null rate must be read accordingly.
+This table's FPR unit is **window**.
+
+**`candidate_union_scores.csv` -- can the final union recover truth regions?**
+The same region-recall and candidate-precision definitions as table 1, applied
+to final multiscale unions, with class-specific expected locus denominators.
+
+**`candidate_union_null_fpr.csv` -- how many identity loci receive a union?**
+Reports the fraction of identity loci with at least one candidate, along with
+candidate counts. Its FPR unit is **locus**, so it is distinct from table 4's
+window FPR. These two tables are optional outputs of `--candidate-dir` and
+have not yet been measured for the full downstream run.
 
 ## Known limits
 
@@ -252,8 +367,9 @@ significance rule and this is what checks it; for a top-k rule the floor is
 * **`E(d) = 1/d` is an approximation.** The count bridge reconstructs
   `count = C * (1/d) * 2^log2(O/E)` with `C = 1e6`. Measured fidelity of the
   reconstructed O/E against the model's own is ~0.91 absolute and ~0.96 on the
-  control-vs-perturbed DELTA that the benchmark actually scores, so the
-  approximation is not what limits sensitivity -- but it is an approximation.
+  control-vs-perturbed DELTA in the earlier fidelity measurement. Sensitivity
+  is therefore conditional on this reconstruction; the measurement does not
+  rule out reconstruction bias.
 * **`ctcf_delete` has 26 loci, not 300.** Only 26 of the 300 windows contain a
   CTCF site that clears the PWM threshold within the +/-100 kb search radius.
   Its confidence intervals are correspondingly wider and its cell must never be
@@ -262,5 +378,13 @@ significance rule and this is what checks it; for a top-k rule the floor is
   same-locus null background. It must not appear in tables 1-3, and the code
   asserts that rather than trusting the convention.
 * **The p-value floor is ~5e-4.** With `knn_k = 2000`, the smallest resolvable
-  empirical p-value is `1/(k+1)`. A calibrated p-value below that cannot be
-  reported from this design.
+  empirical p-value is `1/(k+1)`. This design cannot resolve smaller empirical
+  p-values, and its p-value bins alone cannot establish calibration.
+* **Sequence N content is retained.** Thirty-three loci contain some Ns,
+  with a maximum N fraction of 1.0. No exclusion threshold has been imposed;
+  the index defines eligibility. This limits interpretation of both model
+  response and apparent no-effect cases.
+* **Synthetic truth is conditional.** Affected regions are derived from
+  differences in the same reconstructed O/E maps the benchmark evaluates.
+  This tests recovery within that construction; it is not experimental
+  validation of TAD rearrangements or accuracy on measured Hi-C data.
