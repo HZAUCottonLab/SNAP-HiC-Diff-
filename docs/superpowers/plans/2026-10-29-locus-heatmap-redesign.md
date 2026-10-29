@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python、NumPy、Pandas、SciPy、Cooler、Matplotlib、Snakemake、Donau；使用现有环境，禁止安装或升级共享环境。
 
-**Status:** 仅制定计划，所有下列执行步骤尚未完成；新样例和新批量图片均未生成。用户已明确整体交付范围；用户的实际看图批准只在 Task 5 成图后获取。
+**Status:** 执行中。Tasks 1–4 已实现、验证并通过独立审查；Task 5 最终真实样例已生成、解码、通过控制代理目视检查并展示给用户。正在等待用户实际看图认可，批量尚未启动。
 
 ## Global Constraints
 
@@ -108,7 +108,7 @@ dsub -q arm -aa -R 'cpu=1' -n heatmap_v2_tests \
 - `fill_gaps_classified(ln_oe, short_bins, hard_bins) -> ndarray`，仅新绘图路径使用；旧 `fill_gaps_vectorized` 默认参考兼容路径不变。
 - `build_panels(ln_oe, gap_mask, sigma, *, gap_classes=None)`，有分类时调用新填补；返回原有 filled/zscore/gaussian 三元组。
 
-- [ ] **Step 1: 写失败测试并在计算节点确认失败。** 核心测试内容：
+- [x] **Step 1: 写失败测试并在计算节点确认失败。** 核心测试内容：
 
 ```python
 import sys
@@ -148,7 +148,7 @@ def test_real_zero_source_is_valid_but_missing_is_not_zero():
 
 追加 parametrized 用例：1/2/3/4 bins；短长交叉；左右截断；不同样本相邻短 gap 不被 union 成长 gap；±inf/负值/真实零；唯一来源在对角带；乱序重复 TSV；非法/off-grid 坐标；较短共同视窗之外仍延续的该样本 gap。
 
-- [ ] **Step 2: 提取一维分类，旧二维 helper 复用默认 2。** 核心实现：
+- [x] **Step 2: 提取一维分类，旧二维 helper 复用默认 2。** 核心实现：
 
 ```python
 def classify_gap_bins(gap_bin_mask, *, max_fill_bins=2):
@@ -172,7 +172,7 @@ def _build_2d_gap_masks(gap_bin_mask, n):
 
 `BatchCache.gap_classes` 读取该样本整条染色体的 gap TSV：验证 chrom/bin_start/bin_end、去重、按 resolution 建一维 bool mask；长度为该样本 chrom_size 的 ceil bins，不能用两样本共同最短长度。缺文件报错，合法空表返回全 False。缓存跟随 `_release_chromosomes_other_than` 释放；不创建整染色体二维矩阵。
 
-- [ ] **Step 3: 实现显式来源掩码的绘图填补，保持原距离函数。** 核心实现：
+- [x] **Step 3: 实现显式来源掩码的绘图填补，保持原距离函数。** 核心实现：
 
 ```python
 def fill_gaps_classified(ln_oe, short_bins, hard_bins):
@@ -203,8 +203,8 @@ def fill_gaps_classified(ln_oe, short_bins, hard_bins):
 
 `build_panels` 的 Z/Gaussian 代码保持既有公式，只替换 filled 的来源分支。删除未使用的 HARD_GAP_BINS。新装配用同一份 clipped classification 做 Fill 及缺失诊断；Delta 直接对双方 finite filled 值相减，不能再局部重判 gap。
 
-- [ ] **Step 4: 绿测。** 用统一 Donau 测试脚本运行 `test/locus_heatmap/test_locus_heatmap_redesign.py test/locus_heatmap/test_plot_locus_heatmap.py`；当前共享 helper 的既有回归也在后者。原默认路径和非平局加权距离回归须通过。记录实际结果，不能把计划测试数量当作通过数量。
-- [ ] **Step 5: 提交。** `git add scripts/sliding_window.py scripts/plot_locus_heatmap.py test/locus_heatmap/test_locus_heatmap_redesign.py test/locus_heatmap/test_plot_locus_heatmap.py`；`git commit -m 'fix: classify plotting gaps before viewport clipping'`。
+- [x] **Step 4: 绿测。** 用统一 Donau 测试脚本运行 `test/locus_heatmap/test_locus_heatmap_redesign.py test/locus_heatmap/test_plot_locus_heatmap.py`；当前共享 helper 的既有回归也在后者。原默认路径和非平局加权距离回归须通过。记录实际结果，不能把计划测试数量当作通过数量。
+- [x] **Step 5: 提交。** `git add scripts/sliding_window.py scripts/plot_locus_heatmap.py test/locus_heatmap/test_locus_heatmap_redesign.py test/locus_heatmap/test_plot_locus_heatmap.py`；`git commit -m 'fix: classify plotting gaps before viewport clipping'`。
 
 ### Task 2: 全分辨率边界轨道、IS 对齐和输入指纹
 
@@ -219,7 +219,7 @@ def fill_gaps_classified(ln_oe, short_bins, hard_bins):
 - `track_inputs_sha256(paths) -> str`，对排序后的 `(key, canonical path, content sha256)` 做 canonical JSON sha256；plotter 与 auditor 共用。
 - `TrackCache.for_locus(chrom, start, end) -> dict`，返回 `boundaries_a/b`（centers 表）、`is`（align 后表）、边界 audit。每批实例化一次；边界只读一次并按 chrom 索引，IS 只缓存当前染色体。
 
-- [ ] **Step 1: 写失败测试，在计算节点确认失败。**
+- [x] **Step 1: 写失败测试，在计算节点确认失败。**
 
 ```python
 def test_boundary_containment_keeps_all_fine_centers():
@@ -254,11 +254,11 @@ def test_is_alignment_keeps_holes_and_difference_direction():
 
 补充同分辨率近邻不同中心、同中心不同 signal、三级包含、端点刚好接触、同位置来自另一染色体/样本不得互相抑制、右端中心恰等于 end 不显示、合法空边界/缺文件/非法行区分。
 
-- [ ] **Step 2: 按原始区间实现边界选择。** 每条 coarse 仅与 resolution 更小的原始 records 比较；使用按 start 排序的 numpy 数组及 searchsorted 取 `[coarse.start, coarse.end)` 候选，然后筛 `fine.end <= coarse.end`。有候选则记录 `reason='contains_finer'` 和所有细 row_key；没有则保留。选择完成后对 center 分组去重，代表 resolution 取最细、source_keys 排序聚合，audit 仍保留所有原始行。不要先按显示窗口裁边界端点，不做 overlap connected-component 合并。所有选择都在样本与染色体内完成。
+- [x] **Step 2: 按原始区间实现边界选择。** 每条 coarse 仅与 resolution 更小的原始 records 比较；使用按 start 排序的 numpy 数组及 searchsorted 取 `[coarse.start, coarse.end)` 候选，然后筛 `fine.end <= coarse.end`。有候选则记录 `reason='contains_finer'` 和所有细 row_key；没有则保留。选择完成后对 center 分组去重，代表 resolution 取最细、source_keys 排序聚合，audit 仍保留所有原始行。不要先按显示窗口裁边界端点，不做 overlap connected-component 合并。所有选择都在样本与染色体内完成。
 
 边界解析逐行使用六列 BED 合同：三坐标列、boundary_id、resolution、n_source_boundaries。验证整数、start>=0、end>start、resolution 与所声明文件一致，sample/signal 通过显式路径映射绑定；row_key 使用 signal/resolution/真实文件行号，避免不同文件中重复 boundary_id 冲突。
 
-- [ ] **Step 3: 复用 converter、严格对齐 IS、构建轻量缓存。**
+- [x] **Step 3: 复用 converter、严格对齐 IS、构建轻量缓存。**
 
 ```python
 from pathlib import Path
@@ -285,8 +285,8 @@ def align_is(a, b, starts):
 
 `TrackCache` 按 `(sample, chrom, window, resolution)` 缓存；切换 chrom 释放旧 IS，保留轻量边界索引。不要重新计算 IS，不加载其他九个窗口。`track_source_paths` 用既有 manifest 解析真实文件名，不根据 `is32001` 文件名猜测窗口。
 
-- [ ] **Step 4: 实现共同指纹并绿测。** 文件内容哈希流式读取；缺文件失败；同内容不同命名映射不混淆。测试改变一个 boundary、manifest 或 bedGraph 的内容均改变 fingerprint，相同内容顺序变化不改变。完成全部 tracks tests。
-- [ ] **Step 5: 提交。** `git add scripts/locus_heatmap_tracks.py test/locus_heatmap/test_locus_heatmap_tracks.py`；`git commit -m 'feat: add multiresolution boundary and insulation tracks'`。
+- [x] **Step 4: 实现共同指纹并绿测。** 文件内容哈希流式读取；缺文件失败；同内容不同命名映射不混淆。测试改变一个 boundary、manifest 或 bedGraph 的内容均改变 fingerprint，相同内容顺序变化不改变。完成全部 tracks tests。
+- [x] **Step 5: 提交。** `git add scripts/locus_heatmap_tracks.py test/locus_heatmap/test_locus_heatmap_tracks.py`；`git commit -m 'feat: add multiresolution boundary and insulation tracks'`。
 
 ### Task 3: 一套渲染器实现用户草图
 
@@ -298,7 +298,7 @@ def align_is(a, b, starts):
 - `geometry_report(figure, axes) -> dict`，实际 canvas.draw 后输出 axes 的物理宽高比和上下/左右范围，用于内置断言及样例报告。
 - `_draw` 使用 equal aspect、正方形 box，只画 point 的竖线；不在热图内画 TAD 区间端点。
 
-- [ ] **Step 1: 写布局失败测试。** 更新旧“point spans both axes”要求为只有真实 point 的竖线；替换旧 Diff 跨行断言。用 `_save` 截获真实 figure，并执行下列实际几何检查，不能只检查 aspect 属性：
+- [x] **Step 1: 写布局失败测试。** 更新旧“point spans both axes”要求为只有真实 point 的竖线；替换旧 Diff 跨行断言。用 `_save` 截获真实 figure，并执行下列实际几何检查，不能只检查 aspect 属性：
 
 ```python
 def assert_geometry(figure, axes):
@@ -320,7 +320,7 @@ def assert_geometry(figure, axes):
                 axes['heatmaps'][row][column].get_position().x0)
 ```
 
-- [ ] **Step 2: 使用固定物理尺寸分配各轴。** 避免 constrained_layout 或 colorbar 自动挤压轴；版面以英寸定义，转换为 figure fraction。可用以下完整布局内核，render_locus 使用返回的轴：
+- [x] **Step 2: 使用固定物理尺寸分配各轴。** 避免 constrained_layout 或 colorbar 自动挤压轴；版面以英寸定义，转换为 figure fraction。可用以下完整布局内核，render_locus 使用返回的轴：
 
 ```python
 def layout_axes(figure):
@@ -338,9 +338,9 @@ def layout_axes(figure):
     }
 ```
 
-固定 figure 大小 `(14.75, 6.35)` 英寸；标题位于色条上方、总标题在顶部；正文、图例和样本名不覆盖数据面板。若目视发现间距问题可调整上述布局常数，但保留全部比值和对齐断言。
+figure 大小采用 `(15.10, 6.35)` 英寸（初版为 14.75 英寸宽，真实样例复核后增加右侧留白）；各面板物理位置、尺寸及上述比值不变。IS 纵轴刻度置于右侧，标签完全在数据面板之外且位于画布之内；标题位于色条上方、总标题在顶部；正文、图例和样本名不覆盖数据面板。若目视发现间距问题可调整布局常数，但保留全部比值和对齐断言。
 
-- [ ] **Step 3: 接入列循环、边界轨道和三条 IS 曲线。** 继续复用 shared_norm，使每列 H1398/L134 使用同一 norm；Diff 使用原 delta_percentiles。`_draw` 只需如下点线/几何逻辑替换，矩阵 extent 和 cmap 保留：
+- [x] **Step 3: 接入列循环、边界轨道和三条 IS 曲线。** 继续复用 shared_norm，使每列 H1398/L134 使用同一 norm；Diff 使用原 delta_percentiles。`_draw` 只需如下点线/几何逻辑替换，矩阵 extent 和 cmap 保留：
 
 ```python
 axis.set_aspect('equal', adjustable='box')
@@ -353,8 +353,8 @@ if point_bp is not None:
 
 保存前执行 geometry_report 和断言；`_save` 原子写入与异常关闭图对象的保证保留。把旧无边界交叉线测试调整为点线+轨道分别检查；验证所有图对象在成功/失败后关闭。
 
-- [ ] **Step 4: 绿测。** 同时验证共享 norm、signed 零中心、实际样本名、IS 方向、只有点竖线、全部坐标一致和缺失数据标签。使用合成输入完成 PNG/PDF，不生成额外真实 locus 图。
-- [ ] **Step 5: 提交。** 只提交上述 renderer 和测试，message `feat: render square heatmaps with boundary and IS tracks`。
+- [x] **Step 4: 绿测。** 同时验证共享 norm、signed 零中心、实际样本名、IS 方向、只有点竖线、全部坐标一致和缺失数据标签。使用合成输入完成 PNG/PDF，不生成额外真实 locus 图。
+- [x] **Step 5: 提交。** 只提交上述 renderer 和测试，message `feat: render square heatmaps with boundary and IS tracks`。
 
 ### Task 4: 样例和生产接入同一装配与审计合同
 
@@ -368,9 +368,9 @@ if point_bp is not None:
 - plotter CLI 增加 `--viewport START END`，仅在所选 batch 恰好一行时接受，校验数值、bin 对齐、共同染色体范围及 point 在内；生产 rule 不传此参数。
 - 样例 CLI：`--config --source-outdir --output-outdir --comparison --chrom --start --end --region-id --rank`，只允许唯一真实 primary 行，输出路径限定在 example 根。
 
-- [ ] **Step 1: 写失败集成测试。** 使用原真实 Cooler 合成 fixture，增加三染色体轨道数据，其中至少一个 locus 在 chr2；检查显式 viewport 与默认批次复用后的同区间逐数组一致、cached/uncached 相同、全 genome Raw 分母不因 locus 选择变化。用缺 BED/manifest/IS 失败、合法无边界成功、旧 manifest 拒收作为不同用例。
+- [x] **Step 1: 写失败集成测试。** 使用原真实 Cooler 合成 fixture，增加三染色体轨道数据，其中至少一个 locus 在 chr2；检查显式 viewport 与默认批次复用后的同区间逐数组一致、cached/uncached 相同、全 genome Raw 分母不因 locus 选择变化。用缺 BED/manifest/IS 失败、合法无边界成功、旧 manifest 拒收作为不同用例。
 
-- [ ] **Step 2: 接入 viewport 和完整分类。** 在 assemble_panels 的原 interval 行替换为：
+- [x] **Step 2: 接入 viewport 和完整分类。** 在 assemble_panels 的原 interval 行替换为：
 
 ```python
 if viewport is None:
@@ -387,14 +387,14 @@ else:
 
 为避免丢失缺失来源，给 `_raw_block`、`_iced_block`、`_densify_ln_oe` 增加 keyword-only `diagnostics=None` 可选字典，在屏蔽前记录 nonpositive/nonfinite/稀疏未存储数量；iced 同时记录该视窗非有限 weight bins。维持原 ndarray 返回类型，不重复读取整块矩阵。assembled 返回的 diagnostics 用普通 Python int/list，避免 JSON 写入 numpy 类型失败。
 
-- [ ] **Step 3: 新增依赖、缓存和 manifest 指纹。** `effective_heatmap_config` 根据 SOURCE/sample/chrom/window 构造固定来源映射；不可从只含 unified 的恢复目录拿 per-resolution BED。`normalize_heatmap_cli` 添加两个整数键，layout 字符串保持原样。
+- [x] **Step 3: 新增依赖、缓存和 manifest 指纹。** `effective_heatmap_config` 根据 SOURCE/sample/chrom/window 构造固定来源映射；不可从只含 unified 的恢复目录拿 per-resolution BED。`normalize_heatmap_cli` 添加两个整数键，layout 字符串保持原样。
 
 `plot_locus_heatmap_batch` 的 input 添加全部 `track_source_paths.values()` 及 tracks/converter helper。保留 unified/provenance 用于既有点分类来源校验；新 per-resolution tracks 的显示选择不改变原 point_state。main 每批只计算一次新轨道指纹并创建 TrackCache，每 locus 取视窗轨道交给同一 render_locus。auditor 每次运行只计算一次预期轨道指纹，逐行比较；content 被替换但 mtime 没变也不能通过。
 
-- [ ] **Step 4: 实现薄样例入口。** 先用现有 load_primary 读取真实表，按 comparison/chrom/region_id/rank 唯一选择；调用 build_batches 给该行生成 example 根下的路径。保留所有科学列，不能改 event_start/end 来得到目标视窗。使用全 chroms 构建 raw/iced/oe/gaps 参数，复用 plotter.main，唯一差异为一行 batches.tsv 和 `--viewport 71040000 71340000`。样例 script 不调用批量 driver，也不运行生产 prune。使用该次 render 返回诊断保存 example evidence。
+- [x] **Step 4: 实现薄样例入口。** 先用现有 load_primary 读取真实表，按 comparison/chrom/region_id/rank 唯一选择；调用 build_batches 给该行生成 example 根下的路径。保留所有科学列，不能改 event_start/end 来得到目标视窗。使用全 chroms 构建 raw/iced/oe/gaps 参数，复用 plotter.main，唯一差异为一行 batches.tsv 和 `--viewport 71040000 71340000`。样例 script 不调用批量 driver，也不运行生产 prune。使用该次 render 返回诊断保存 example evidence。
 
-- [ ] **Step 5: 计算节点做隔离 DAG/恢复绿测。** 验证新增 BED/IS、阈值或布局版本变化会使 owning batches 重绘；旧 manifest 被拒收；相同配置 no-op；删除单图仅修复所属 batch；无任何上游 gap/TAD/IS 规则或 80-thread 子任务被展开。合成三染色体 fixture 运行实际 Snakemake；真实数据只允许 read-only preflight/DAG，此时还不启动任何真实多位点绘图。
-- [ ] **Step 6: 提交。** 对照任务文件表逐个 git add，只提交本任务改动；message `feat: share redesigned rendering across example and batch workflows`。
+- [x] **Step 5: 计算节点做隔离 DAG/恢复绿测。** 验证新增 BED/IS、阈值或布局版本变化会使 owning batches 重绘；旧 manifest 被拒收；相同配置 no-op；删除单图仅修复所属 batch；无任何上游 gap/TAD/IS 规则或 80-thread 子任务被展开。合成三染色体 fixture 运行实际 Snakemake；真实数据只允许 read-only preflight/DAG，此时还不启动任何真实多位点绘图。
+- [x] **Step 6: 提交。** 对照任务文件表逐个 git add，只提交本任务改动；message `feat: share redesigned rendering across example and batch workflows`。
 
 ### Task 5: 真实单样例、诊断、展示与用户验收
 
@@ -402,7 +402,7 @@ else:
 
 **Interfaces:** 消费原 task6-postfix-real-config.yaml、只读 SOURCE 与原兼容性报告；产出一对 PNG/PDF、真实诊断、源映射与内容指纹、几何报告、作业日志。不会启动生产批次。
 
-- [ ] **Step 1: 计算节点预检并生成本轮配置。** 从 `tmp/locus-heatmap-repair-20261028/evidence/task6-postfix-real-config.yaml` 深拷贝；保留 SOURCE、26 chroms、原 unified 恢复表及 provenance report；只更新本轮 output root 和绘图参数。输出 `STAGE/evidence/config.yaml`。preflight 校验全部新来源，并把选中 32 kb bedGraph 用现有 converter 转换后，与合并 IS TSV 的 32 kb 子集按 `(chrom, viewpoint)` 完整排序比较，NA 相等；总表采用 chunksize 分块，只用于这次来源比对。若不一致，报告具体坐标，先解决来源，不能静默选一个继续。
+- [x] **Step 1: 计算节点预检并生成本轮配置。** 从 `tmp/locus-heatmap-repair-20261028/evidence/task6-postfix-real-config.yaml` 深拷贝；保留 SOURCE、26 chroms、原 unified 恢复表及 provenance report；只更新本轮 output root 和绘图参数。输出 `STAGE/evidence/config.yaml`。preflight 校验全部新来源，并把选中 32 kb bedGraph 用现有 converter 转换后，与合并 IS TSV 的 32 kb 子集按 `(chrom, viewpoint)` 完整排序比较，NA 相等；总表采用 chunksize 分块，只用于这次来源比对。若不一致，报告具体坐标，先解决来源，不能静默选一个继续。
 
 配置修改的完整内核如下（只能在提交的计算作业内执行）：
 
@@ -417,7 +417,7 @@ config['locus_heatmap'].update(max_fill_gap_bins=3, is_window_bp=32000, layout_v
 (stage / 'evidence/config.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
 ```
 
-- [ ] **Step 2: 跑相关回归再提交唯一真实样例作业。** Tasks 1–4 变更冻结后跑 `test/locus_heatmap` 及受影响 shared gap 测试；此前 387 passed 属于旧版本，不作为本轮验证。样例脚本使用统一 science 环境与线程设置，其真正执行的命令：
+- [x] **Step 2: 跑相关回归再提交唯一真实样例作业。** Tasks 1–4 变更冻结后跑 `test/locus_heatmap` 及受影响 shared gap 测试；此前 387 passed 属于旧版本，不作为本轮验证。样例脚本使用统一 science 环境与线程设置，其真正执行的命令：
 
 ```bash
 python scripts/render_locus_heatmap_example.py \
@@ -430,9 +430,9 @@ python scripts/render_locus_heatmap_example.py \
 
 记录真实 dsub ID、node、exit、MEM_MAX 和耗时；不将提交成功写成出图成功。
 
-- [ ] **Step 3: 解码及科学验收。** 在计算节点用现有 Pillow `.load()` 及 PyMuPDF 打开并栅格化 PDF。检查 75×75、13 个相同 extents 的方形热图、12 个 6:1 轨道、点线71136000、全部新来源指纹、真实样本名及三条 IS。输出 H1398/L134 的完整原始 gap runs 和填补前后缺失分类，回答本区间到底有多少长 gap；比较 max_fill=2 与3的数组差异只作数值诊断，不额外渲染真实图。
+- [x] **Step 3: 解码及科学验收。** 在计算节点用现有 Pillow `.load()` 及 PyMuPDF 打开并栅格化 PDF。检查 75×75、13 个相同 extents 的方形热图、12 个 6:1 轨道、点线71136000、全部新来源指纹、真实样本名及三条 IS。输出 H1398/L134 的完整原始 gap runs 和填补前后缺失分类，回答本区间到底有多少长 gap；比较 max_fill=2 与3的数组差异只作数值诊断，不额外渲染真实图。
 
-- [ ] **Step 4: 展示实际 PNG，附 PDF 与简短诊断。** 控制代理打开 PNG 和 PDF 栅格检查文字/图例/对齐；必要时修布局并重新测试、重出同一区间。给用户的验收对象必须是实际图片，不是计划、mockup 或测试截图。
+- [x] **Step 4: 展示实际 PNG，附 PDF 与简短诊断。** 控制代理打开 PNG 和 PDF 栅格检查文字/图例/对齐；必要时修布局并重新测试、重出同一区间。给用户的验收对象必须是实际图片，不是计划、mockup 或测试截图。
 
 - [ ] **Step 5: 用户看图认可后记录批准。** 在 `STAGE/evidence/visual-approval.md` 记录真实用户消息/时间、认可的 PNG/PDF 哈希、渲染代码版本、科学绘图参数和轨道指纹。没有用户实际回复则停在此处；后续改变视觉或科学输出需更新样例再验收。用户只修改文档表述不要求重画。
 
@@ -499,3 +499,19 @@ hostname
 - [x] Task 5 后的用户实际看图批准是 Task 6 的必要条件。
 
 推荐沿用前轮的子代理执行：每次一个实现任务，分别做规范符合性与代码质量审查；依赖未完成前不并行修改同一文件。若用户选择当前会话串行执行，则按 executing-plans 执行相同任务和验收门槛。无论执行方式如何，不绕过 Task 5 的看图批准。
+
+## 2026-10-29 执行证据（持续更新）
+
+- Task 1：`3e5c71d`，122 项测试通过（Donau 40739169）；独立规范/质量审查通过。
+- Task 2：`784f740`，6 个包含多项边缘情况的测试通过（40739298）；独立规范/质量审查通过。
+- Task 3：`88f566f`、`c45a351`，修复审查发现的全缺失面板坐标/点线问题后，126 项相关测试通过（40739391），独立复审通过。
+- SOURCE 数值核查：40739146，两样本各 574282 个 32 kb IS bin 与合并表逐坐标、含 NA 精确相等；12 份边界 BED 均覆盖全部 26 染色体。
+- 目标区间矩阵核查：40739266，H1398 有两个单 bin QC gap，L134 无；Fill/Z/Gaussian/Diff 在对角排除带外无剩余缺失。尚未以此声称新版图片正确。
+- 原有输入/结果观察基线：40739410，记录 6832 个选定文件/目录项；图像和大文件按元数据观察，小文本按内容哈希观察。
+- 按需轨道缓存实测：40739442，真实区间准备从约 116 秒降至约 8 秒；中心、完整选择明细、IS、来源指纹与优化前相等。该优化已随 Task 4 集成并通过审查。
+- 全部 52 份 gap 输入的完整染色体坐标/末端校验通过（40739438）。
+- Task 4：`99ebc5c` 完整相关测试 301 项通过（40739712，586 MB）；审查发现的相对路径依赖匹配问题由 `fe63239` 修复，38 项覆盖测试通过（40739908，550 MB）。最终代码复审通过。完整测试属于修复前集成版本，最终路径修复由上述定向验证覆盖，未声称重复运行了完整套件。
+- Task 5 初版：40739990 绘图成功（agent-ARM-39，退出 0，43 秒，1120 MB）；40740004 解码成功，40740003 受保护数据比较通过。控制代理实际查看 PNG/PDF 栅格后发现 IS 刻度标签压到相邻 Gaussian 热图，未交用户验收。
+- Task 5 第二版：`95c7413` 标签右移通过 19 项测试（40740051）及独立复审；40740080 实际重绘成功（44 秒，1120 MB），40740084 解码、40740083 受保护数据比较通过。实际图片复核发现刻度与 IS 右边框相交，继续增加画布右侧留白，不改变面板位置或科学数据。旧版图片及验收记录分别归档于 `evidence/v1`、`evidence/v2`。
+- Task 5 最终样例：`1931706` 增加右侧留白，19 项测试（40740112）及独立复审通过。40740122 实际绘图成功（agent-ARM-39，38 秒，1127 MB，退出 0）；40740127 PNG/PDF 解码成功，40740126 6832 项受保护数据比较通过。实际输出为 4530×1905 PNG 和单页 PDF；控制代理查看两种输出后，已展示给用户并发出看图验收问题。
+- 最终样例位于 `tmp/locus-heatmap-layout-v2-20261029/example/results/b0000/H1398_vs_L134_region_343_locus_2.png`（PDF 同名）。PNG SHA256 `9b305c855cde352d6278eb3760ab179ae66e795d9a0627ab52d9fd3765247ada`；PDF SHA256 `4ac65b266f77e7ed8687089d0010756957429e15705f7306e0bc1ac43a2e6cea`。科学数据及来源指纹与前两版一致。用户认可仍待收到；本记录不代表 Task 5 全部完成或 Task 6 获准。
