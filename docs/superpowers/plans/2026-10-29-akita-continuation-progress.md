@@ -433,6 +433,36 @@ receipt exists. All full300 gates remain mandatory. Evidence and reviewed
 operational scripts are in `results/continuation_20261029/early_is_first80/`.
 No running upstream script, scientific parameter, cohort or user file changed.
 
+### First80 insulation accepted and reuse verified — 2026-10-30 01:03 (+08)
+
+**40755980 SUCCEEDED**,00:44:55–01:02:21 (17m26s), on agent-ARM-09.
+All1001 workflow steps completed. Its final source/config/code/selector hashes
+still match the accepted preflight. The output audit covers all500 selected
+samples,500 ten-distance manifests,5000 distinct bedGraphs and500 merged IS
+tables. Every scale has256 aligned chr1 bins, every merged table has2560 unique
+keys, and all merged values and NA positions match their source bedGraphs.
+There are1280000 merged rows and415000 preserved NA values; no missing values
+were replaced with zero. The output receipt SHA256 is
+`6d45a614a813bc313ff6a78e58d803dad91ae0f44b0dab5f8a8770f8599421c4`;
+`run.success.json` binds this receipt, selection, selector and DAG hashes.
+
+Read-only reuse job **40755996 SUCCEEDED**,01:02:23–01:03:10 (47s).
+After validating the successful run/output receipt binding, it used a fresh
+`tmp/support_v2_early_is_reuse_probe` directory, the same immutable config and
+selector, and final-style `--rerun-incomplete` settings. The IS-only dryrun
+reported that every requested output is present and up to date, with no work
+scheduled. Its warning about1000 jobs lacking provenance metadata is expected
+in that fresh directory; the separately sealed source/output hashes remain
+the acceptance evidence. This proves first80 IS reuse, not completion or a
+full300 downstream dryrun. Evidence: `early_is_first80/reuse_probe.passed`
+and `reuse_probe.dryrun.log` under the continuation results directory.
+
+The full upstream40751850 remains RUNNING. Full audit40751856 still waits for
+its success; final40751874 waits for that audit and the successful early IS job.
+Upstream metric/source acceptance still covers pilot20;
+the successful first80 IS audit does not replace the full300 metric audit,
+background/detector computation, six final score tables, figures or review.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

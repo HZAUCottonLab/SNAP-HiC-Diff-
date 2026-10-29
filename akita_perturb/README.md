@@ -47,11 +47,13 @@ were terminated after this finding. The corrected version uses
   the unfinished full300 outputs.
 - At 00:21 (+08), the pilot and upstream job **40751850** together completed
   the first100 loci (2050 nonempty metric targets); only the first20 have independent numerical
-  acceptance so far. **40755980** started at00:44:55 to calculate insulation
-  for the completed first80 loci (500 samples) in a separate workdir. Its
-  exact input/DAG preflight, selector-drift check and independent rereview
-  passed. Final job40751874 now waits for both this job and full300 audit
-  40751856 to succeed; early insulation output acceptance is still pending.
+  acceptance so far. **40755980 succeeded**,00:44:55–01:02:21, calculating
+  insulation for the completed first80 loci (500 samples) in a separate
+  workdir. All ten-distance manifests, geometry, merged values/NA positions
+  and source hashes passed its scoped output audit. Read-only **40755996**
+  confirmed these outputs are reusable from a fresh workdir. Final job40751874
+  retains both this successful job and full300 audit40751856 as dependencies;
+  the remaining full-cohort work and acceptance are still pending.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
