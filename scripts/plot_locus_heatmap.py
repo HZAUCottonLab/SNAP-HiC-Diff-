@@ -517,6 +517,8 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         is_ax.set_title(f'IS ({settings.is_window_bp / 1000:g} kb); span {(end-start) / 1000:g} kb', fontsize=8)
         is_ax.legend(fontsize=6, loc='best')
         is_ax.tick_params(labelsize=6)
+        is_ax.yaxis.tick_right()
+        is_ax.tick_params(axis='y', pad=-6)
         is_ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
         figure.suptitle(f"{locus.get('comparison', '')}  {locus.get('chrom', '')}:{start}-{end}  ·  {state_chip(locus)}  ·  Diff: filled Ln(O/E)", fontsize=9)
         report = geometry_report(figure, axes)

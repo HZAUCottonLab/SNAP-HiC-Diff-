@@ -114,7 +114,7 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
     settings = SimpleNamespace(layout_version='tracks_v2', is_window_bp=32000, colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
     locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
     tracks = {'boundaries_a': pd.DataFrame({'center_bp': [4000]}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
-              'is': pd.DataFrame({'a': [1., np.nan, 2., 3.], 'b': [2., 3., 4., 5.], 'delta': [1., np.nan, 2., 2.]}, index=[0, 4000, 8000, 12000])}
+              'is': pd.DataFrame({'a': [-0.6, np.nan, 0.2, 0.8], 'b': [-0.4, 0.1, 0.4, 0.7], 'delta': [0.2, np.nan, 0.2, -0.1]}, index=[0, 4000, 8000, 12000])}
     args = (panels, settings, locus, 'H1398', 'L134', [], [], 0, 16000, {'png': str(tmp_path / 'x.png')})
     with pytest.raises(ValueError, match='requires tracks'):
         plot.render_locus(*args)
@@ -132,6 +132,17 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         assert len(axes[0].lines) == 1 and list(axes[0].lines[0].get_xdata()) == [6000, 6000]
         assert axes[12].get_title() == 'Diff: L134 − H1398'
         assert axes[13].get_title() == 'IS (32 kb); span 16 kb'
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        gaussian_box = axes[11].get_window_extent(renderer)
+        canvas_box = fig.bbox
+        labels = [label for label in axes[13].get_yticklabels() if label.get_visible() and label.get_text()]
+        assert labels
+        for label in labels:
+            box = label.get_window_extent(renderer)
+            assert not box.overlaps(gaussian_box)
+            assert canvas_box.x0 <= box.x0 and box.x1 <= canvas_box.x1
+            assert canvas_box.y0 <= box.y0 and box.y1 <= canvas_box.y1
         assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']
         for line, key, color, style in zip(axes[13].lines[:3], ('a', 'b', 'delta'), ('#0072B2', '#D55E00', '#444444'), ('-', '-', '--')):
             np.testing.assert_array_equal(line.get_xdata(), tracks['is'].index.to_numpy())
