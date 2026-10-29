@@ -334,6 +334,22 @@ No live launcher, workflow, config, source data, thresholds or job chain was
 changed. Full300 output acceptance, actual curve inspection and interpretation
 remain outstanding; the existing queued final stage will run these checks.
 
+### First remaining batch completed — 2026-10-29 21:37 (+08)
+
+Job **40751850** completed all1680 batch1 comparison steps, logged
+`finish b01 compare` at21:35:12, and immediately started batch2 extraction.
+All420 batch1 metric targets are present and nonempty. This is workflow/file
+completion evidence; their numerical/source acceptance remains part of the
+queued full300 audit, not a newly claimed partial-cohort acceptance.
+
+Actual batch1 phase wall times were extraction1m48s, gap QC15m54s,
+windows29m10s and comparison23m06s (69m58s total, excluding shared preflight
+and conversion/manifest checks). Comparison planning took5m13s and subsequent
+rule execution17m53s. These observed times must not be promoted to a controlled
+whole-pipeline speedup. The original config/pairs/launcher hashes still match.
+Batch2 extraction completed and gap QC started at21:37:11; all remaining
+batches and final full300/downstream/scoring/visual acceptance are outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
