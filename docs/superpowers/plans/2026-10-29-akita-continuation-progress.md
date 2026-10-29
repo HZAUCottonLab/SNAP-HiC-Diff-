@@ -794,6 +794,33 @@ six score tables, both PNG/PDF curve types, actual figure inspection and
 final interpretation/requirement audit remain outstanding. Implementation
 completion is distinct from completion of the benchmark execution plan.
 
+### Final acceptance evidence inventory prepared — 2026-10-30 05:39 (+08)
+
+A read-only requirement inventory maps the original tasks/steps, global
+constraints and review focus to scoped evidence and final checks. It is
+saved as `results/continuation_20261029/final_requirements_inventory.md`
+with `final_requirements_inventory_report.md`; this is preparation, not
+acceptance of the unfinished run. Existing green tests do not prove old
+test-first history, and historical numerical outputs do not accept support_v2.
+
+Parent source inspection confirmed that the queued downstream workflow
+already validates each background before KNN through the production
+`validate_knn_background` rule. Its five actual receipts will be at
+`support_v2/runs/window_scales/r4096/{scale}/audits/knn_background.json`.
+Final acceptance must collect those receipts, check expected row totals
+14700/7200/4500/3300/2400 and compare written fixed columns with the300
+random_insert source tables. Existing receipts record geometry/counts/paths,
+not background-to-source content hashes; any claimed persistent hash binding
+must be recorded separately. No background implementation is missing.
+
+Final closure also requires the full1852-sample IS selection/output union
+and current reuse evidence, actual inspection of both corrected PNGs,
+campaign/phase timing with profiling gaps disclosed, fixed model/config
+provenance, accurate whole-feature source attribution, and final README
+results/limitations. The queued final score/figure auditor does not itself
+prove all of these. No scientific code, running job or accepted artifact
+was changed while preparing this inventory.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
