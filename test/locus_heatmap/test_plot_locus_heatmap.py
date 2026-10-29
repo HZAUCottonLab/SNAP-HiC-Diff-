@@ -373,16 +373,15 @@ def test_point_marker_is_drawn_at_point_bp():
     plt.close(fig)
 
 
-def test_point_marker_spans_both_axes():
+def test_point_marker_only_spans_vertical_axis():
     fig, ax = plt.subplots(2, 1)
     plotter._draw(ax[0], np.zeros((4, 4)), 0, 16000, None, "YlOrRd", [], point_bp=8000)
     vertical = [line for line in ax[0].get_lines()
                 if line.get_xdata()[0] == 8000 and len(set(line.get_xdata())) == 1]
     horizontal = [line for line in ax[0].get_lines()
                   if line.get_ydata()[0] == 8000 and len(set(line.get_ydata())) == 1]
-    assert len(vertical) == 1 and len(horizontal) == 1
+    assert len(vertical) == 1 and len(horizontal) == 0
     assert vertical[0].get_linestyle() == "--"
-    assert horizontal[0].get_linestyle() == "--"
     plt.close(fig)
 
 

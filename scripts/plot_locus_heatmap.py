@@ -366,22 +366,14 @@ def _draw(axis, matrix, start, end, norm, cmap, boundaries, point_bp=None):
         np.ma.masked_invalid(matrix),
         extent=(start, end, end, start),
         origin="upper",
-        aspect="auto",
+        aspect="equal",
         cmap=cmap_object,
         norm=norm,
         interpolation="nearest",
     )
-    for begin, finish in boundaries:
-        axis.axvline(begin, color=BOUNDARY_COLOUR, lw=0.8)
-        axis.axvline(finish, color=BOUNDARY_COLOUR, lw=0.8)
-        axis.axhline(begin, color=BOUNDARY_COLOUR, lw=0.8)
-        axis.axhline(finish, color=BOUNDARY_COLOUR, lw=0.8)
     if point_bp is not None:
-        # The locus is a point; mark it on both axes of the square panel the
-        # way the boundary spans are marked, in a colour the white spans keep
-        # distinguishable.
-        axis.axvline(point_bp, linestyle="--", linewidth=1.0, color=POINT_COLOUR)
-        axis.axhline(point_bp, linestyle="--", linewidth=1.0, color=POINT_COLOUR)
+        axis.axvline(point_bp, linestyle="--", linewidth=0.8, color=POINT_COLOUR)
+    axis.set_box_aspect(1)
     axis.set_xlim(start, end)
     axis.set_ylim(end, start)
     axis.set_xticks([])
@@ -431,7 +423,12 @@ def _colourbar(figure, cax, image):
 
 
 def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
-                 start, end, output_paths, point_bp=None):
+                 start, end, output_paths, point_bp=None, *, tracks=None):
+    if tracks is not None:
+        return _render_tracks(panels, settings, locus, sample_a, sample_b,
+                              start, end, output_paths, point_bp, tracks)
+    if getattr(settings, 'layout_version', None) == 'tracks_v2':
+        raise ValueError('tracks_v2 requires tracks')
     column_specs = [
         ("Raw", panels["raw_a"], panels["raw_b"], False, SEQUENTIAL_CMAP),
         ("Iced", panels["iced_a"], panels["iced_b"], False, SEQUENTIAL_CMAP),
@@ -486,6 +483,97 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
             fontsize=9,
         )
         _save(figure, output_paths, settings.dpi)
+    except BaseException:
+        plt.close(figure)
+        raise
+
+
+def layout_axes(figure):
+    width, height = figure.get_size_inches()
+    panel, gutter = 1.8, 0.18
+    def axis(column, y, h):
+        return figure.add_axes([(0.85 + column * (panel + gutter)) / width,
+                                y / height, panel / width, h / height])
+    return {'heatmaps': [[axis(c, y, panel) for c in range(6)] for y in (3.55, 1.45)],
+            'delta': axis(6, 3.55, panel), 'is': axis(6, 1.45, panel),
+            'boundaries': [[axis(c, y, panel / 6) for c in range(6)] for y in (0.91, 0.43)],
+            'colorbars': [axis(c, 5.52, 0.08) for c in range(7)]}
+
+
+def geometry_report(figure, axes):
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    def measure(axis):
+        box = axis.get_window_extent(renderer)
+        return {'ratio': box.width / box.height, 'x0': box.x0, 'x1': box.x1,
+                'y0': box.y0, 'y1': box.y1}
+    return {'heatmaps': [measure(ax) for row in axes['heatmaps'] for ax in row] + [measure(axes['delta'])],
+            'boundaries': [measure(ax) for row in axes['boundaries'] for ax in row],
+            'is': measure(axes['is'])}
+
+
+def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, paths, point_bp, tracks):
+    figure = plt.figure(figsize=(14.75, 6.35))
+    try:
+        axes = layout_axes(figure)
+        specs = [('Raw', 'raw', False, SEQUENTIAL_CMAP), ('Iced', 'iced', False, SEQUENTIAL_CMAP),
+                 ('Ln(O/E)', 'ln_oe', True, DIVERGING_CMAP), ('Fill gap', 'filled', True, DIVERGING_CMAP),
+                 ('Z-score', 'zscore', True, DIVERGING_CMAP), ('Gaussian', 'gaussian', True, DIVERGING_CMAP)]
+        for col, (title, key, signed, cmap) in enumerate(specs):
+            a, b = panels[key + '_a'], panels[key + '_b']
+            norm = shared_norm(a, b, settings.colour_percentiles, signed)
+            for row, values in enumerate((a, b)):
+                ax = axes['heatmaps'][row][col]
+                if norm is None:
+                    ax.text(.5, .5, 'no data', ha='center', transform=ax.transAxes)
+                else:
+                    image = _draw(ax, values, start, end, norm, cmap, [], point_bp)
+                    if row == 0:
+                        _colourbar(figure, axes['colorbars'][col], image)
+                ax.set_box_aspect(1)
+            axes['heatmaps'][0][col].set_title(title, fontsize=9, pad=2)
+        for row, name in enumerate((sample_a, sample_b)):
+            axes['heatmaps'][row][0].set_ylabel(name)
+        delta = panels['delta']
+        norm = shared_norm(delta, delta, settings.delta_percentiles, True)
+        if norm is not None:
+            image = _draw(axes['delta'], delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
+            _colourbar(figure, axes['colorbars'][6], image)
+        else:
+            axes['delta'].text(.5, .5, 'no data', ha='center', transform=axes['delta'].transAxes)
+        axes['delta'].set_box_aspect(1)
+        axes['delta'].set_title(f'Diff: {sample_b} − {sample_a}', fontsize=9, pad=2)
+        for row, side in enumerate(('a', 'b')):
+            for ax in axes['boundaries'][row]:
+                for center in tracks['boundaries_' + side]['center_bp']:
+                    ax.axvline(center, color='black', linewidth=.7)
+                ax.set_xlim(start, end)
+                ax.set_ylim(0, 1)
+                ax.set_yticks([])
+                ax.tick_params(axis='x', labelsize=6)
+                ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+        is_ax = axes['is']
+        data = tracks['is']
+        for key, name, color, style in [('a', sample_a, '#0072B2', '-'), ('b', sample_b, '#D55E00', '-'), ('delta', f'{sample_b} − {sample_a}', '#444444', '--')]:
+            is_ax.plot(data.index, data[key], color=color, linestyle=style, label=name, linewidth=1)
+        is_ax.axhline(0, color='0.8', linewidth=.7)
+        if point_bp is not None:
+            is_ax.axvline(point_bp, color=POINT_COLOUR, linestyle='--', linewidth=.8)
+        figure.locus_diagnostics = {'no_finite_is': not np.isfinite(data[['a', 'b', 'delta']].to_numpy(dtype=float)).any()}
+        if figure.locus_diagnostics['no_finite_is']:
+            is_ax.text(.5, .5, 'no finite IS', ha='center', transform=is_ax.transAxes)
+        is_ax.set_xlim(start, end)
+        is_ax.set_title('IS (32 kb)', fontsize=9)
+        is_ax.legend(fontsize=6, loc='best')
+        is_ax.tick_params(labelsize=6)
+        is_ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+        figure.suptitle(f"{locus.get('comparison', '')}  {locus.get('chrom', '')}:{start}-{end}  ·  {state_chip(locus)}  ·  Diff: filled Ln(O/E)", fontsize=9)
+        report = geometry_report(figure, axes)
+        assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
+        assert all(abs(item['ratio'] - 6) < 1e-3 for item in report['boundaries'])
+        assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
+        assert all(abs(axes['boundaries'][r][c].get_position().x0 - axes['heatmaps'][r][c].get_position().x0) < 1e-9 for r in range(2) for c in range(6))
+        _save(figure, paths, settings.dpi)
     except BaseException:
         plt.close(figure)
         raise

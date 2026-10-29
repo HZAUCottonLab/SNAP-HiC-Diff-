@@ -86,3 +86,85 @@ def test_build_panels_uses_supplied_classification():
     hard[3:5] = True
     filled, zscore, smooth = plot.build_panels(values, hard, 1, gap_classes=(short, hard))
     assert all(np.isnan(panel[3, :]).all() for panel in (filled, zscore, smooth))
+
+def test_v2_layout_physical_geometry():
+    fig = plot.plt.figure(figsize=(14.75, 6.35))
+    try:
+        axes = plot.layout_axes(fig)
+        report = plot.geometry_report(fig, axes)
+        assert len(report['heatmaps']) == 13
+        assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
+        assert all(abs(item['ratio'] - 6) < 1e-3 for item in report['boundaries'])
+        assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
+        for row in range(2):
+            for col in range(6):
+                assert axes['boundaries'][row][col].get_position().x0 == pytest.approx(axes['heatmaps'][row][col].get_position().x0)
+    finally:
+        plot.plt.close(fig)
+
+
+def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pandas as pd
+    values = np.arange(16, dtype=float).reshape(4, 4) - 8
+    panels = {'delta': values}
+    for key in ('raw', 'iced', 'ln_oe', 'filled', 'zscore', 'gaussian'):
+        panels[key + '_a'] = values
+        panels[key + '_b'] = values + 1
+    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
+    tracks = {'boundaries_a': pd.DataFrame({'center_bp': [4000]}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
+              'is': pd.DataFrame({'a': [1., np.nan, 2., 3.], 'b': [2., 3., 4., 5.], 'delta': [1., np.nan, 2., 2.]}, index=[0, 4000, 8000, 12000])}
+    args = (panels, settings, locus, 'H1398', 'L134', [], [], 0, 16000, {'png': str(tmp_path / 'x.png')})
+    with pytest.raises(ValueError, match='requires tracks'):
+        plot.render_locus(*args)
+    captured = {}
+    monkeypatch.setattr(plot, '_save', lambda figure, paths, dpi: captured.update(figure=figure))
+    plot.render_locus(*args, point_bp=6000, tracks=tracks)
+    fig = captured['figure']
+    try:
+        assert 'chr1:0-16000' in fig._suptitle.get_text()
+        assert 'filled Ln(O/E)' in fig._suptitle.get_text()
+        axes = fig.axes
+        assert axes[0].get_ylabel() == 'H1398' and axes[6].get_ylabel() == 'L134'
+        assert axes[0].images[0].norm is axes[6].images[0].norm
+        assert axes[2].images[0].norm.vmin == -axes[2].images[0].norm.vmax
+        assert len(axes[0].lines) == 1 and list(axes[0].lines[0].get_xdata()) == [6000, 6000]
+        assert axes[12].get_title() == 'Diff: L134 − H1398'
+        assert axes[13].get_title() == 'IS (32 kb)'
+        assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']
+        assert len(axes[14].lines) == 1 and len(axes[20].lines) == 0
+    finally:
+        plot.plt.close(fig)
+
+
+def test_v2_save_empty_is_and_error_close(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pandas as pd
+    values = np.eye(4)
+    panels = {'delta': values}
+    for key in ('raw', 'iced', 'ln_oe', 'filled', 'zscore', 'gaussian'):
+        panels[key + '_a'] = values.copy()
+        panels[key + '_b'] = values.copy()
+    panels['raw_a'][0, 1] = np.nan
+    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
+    tracks = {'boundaries_a': pd.DataFrame({'center_bp': []}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
+              'is': pd.DataFrame({'a': [np.nan] * 4, 'b': [np.nan] * 4, 'delta': [np.nan] * 4}, index=[0, 4000, 8000, 12000])}
+    paths = {'png': str(tmp_path / 'x.png'), 'pdf': str(tmp_path / 'x.pdf')}
+    args = (panels, settings, locus, 'H1398', 'L134', [], [], 0, 16000, paths)
+    before = set(plot.plt.get_fignums())
+    plot.render_locus(*args, point_bp=6000, tracks=tracks)
+    assert all(Path(path).stat().st_size > 0 for path in paths.values())
+    assert set(plot.plt.get_fignums()) == before
+    captured = {}
+    def fail(fig, paths, dpi):
+        captured['fig'] = fig
+        raise OSError('disk full')
+    monkeypatch.setattr(plot, '_save', fail)
+    with pytest.raises(OSError, match='disk full'):
+        plot.render_locus(*args, point_bp=6000, tracks=tracks)
+    assert captured['fig'].locus_diagnostics['no_finite_is']
+    assert any(t.get_text() == 'no finite IS' for t in captured['fig'].axes[13].texts)
+    assert captured['fig'].axes[0].images[0].cmap.get_bad()[:3] == pytest.approx((.85, .85, .85))
+    assert set(plot.plt.get_fignums()) == before
