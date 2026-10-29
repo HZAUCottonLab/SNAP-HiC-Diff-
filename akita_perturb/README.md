@@ -103,6 +103,11 @@ were terminated after this finding. The corrected version uses
   writers finish. Each group still requires actual readiness, source/selector
   checks, compute preflight, review and a verified final-job success dependency.
   This changes scheduling only; scientific scope and thresholds are unchanged.
+- **40761095 started at06:22:26 (+08)** for L00200–L00239 (124 comparisons,
+  248 samples), after b10/b11 extraction finished and compute preflight40761009
+  and independent review passed. Final40751874 was verified WAITING on the
+  full audit and all six IS jobs before this group's initial hold was released.
+  Its actual output audit is pending; accepted IS coverage remains200 loci.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
@@ -682,6 +687,14 @@ snapshot; these results do not establish behavior on a later master snapshot.
 
 * **One cell line.** Akita has five output tracks; the benchmark runs the
   `HFF` track only. Nothing here says how another cell type would behave.
+* **Historical model provenance is limited.** All1226 simulation sidecars
+  match the accepted recovery receipt and record HFF/4096bp geometry. The
+  batch CLI uses the fixed `weights/model_best_v1.h5` default and HFF track0;
+  source inspection confirms2×2 averaging. The current model SHA256 is
+  `673966e1f27c3fcd4cb27746dc07c05e135f07938e3672d6ab2dc4a29ac78b75`.
+  Original inference did not record a weight digest, so this current hash
+  cannot prove the historical checkpoint's byte identity. Evidence:
+  `results/continuation_20261029/model_configuration_provenance_20261030.json`.
 * **One chromosome.** All 300 loci are on chr1, spaced 822,434 bp apart so the
   1 Mb windows overlap by 226,142 bp and leave no gap. Other chromosomes are
   untested, and overlapping windows mean neighbouring loci are not independent.

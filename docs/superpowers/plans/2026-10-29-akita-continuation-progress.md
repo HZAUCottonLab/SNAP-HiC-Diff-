@@ -869,6 +869,53 @@ PNG/PDF curve types, actual image inspection and final interpretation remain
 outstanding. The prepared requirement inventory and source-attribution audit
 will support final closure; neither is a full benchmark completion receipt.
 
+### Ready L00200–L00239 IS launched — 2026-10-30 06:23 (+08)
+
+b10/b11 extraction finished05:04:40/06:01:16. The exact new group has40loci,
+124 comparisons and248 samples (40identity,40CTCF insertion,40random deletion,
+4motif-masking pairs), disjoint from all five accepted groups/1236samples.
+Preflight **40761009 SUCCEEDED**,06:07:09–06:08:07 (58s timestamp interval;
+scheduler execution57s),agent-ARM-35,2CPU/8GB. It verified248 source hashes,
+stable metadata, completion markers and geometry, both readiness lines,
+37 provenance entries and the497-step IS-only DAG. Independent preparation
+review reports SpecPASS/QualityAPPROVED, no actionable findings.
+Preflight-receipt SHA256:
+`bbf306cf081345ae66a8e615289d22eef0b5fabf979f5a8df175aa379229bee4`.
+
+Parent rechecked the four sealed files and35 prior artifacts unchanged,
+all4510 existing metric targets nonempty, clean production paths and preserved
+user edits. Fresh ARM resources supported32CPU/64GB. New **40761095** was
+submitted WAITING on main40751850; the final job's existing six success
+conditions were preserved and the new condition added. Parent verified the
+actual seven-way AND and NEWstillWAITING before releasing to successful
+pilot40751786. The final expression is:
+`(40761095=SUCCEEDED)&&((((((40751856=SUCCEEDED)&&(40755980=SUCCEEDED))&&(40756364=SUCCEEDED))&&(40756662=SUCCEEDED))&&(40756871=SUCCEEDED))&&(40757138=SUCCEEDED))`.
+**40761095 started06:22:26**, observedRUNNING at06:23:00. Actual science and
+248-manifest/2480-bedGraph/634880-row output acceptance remain pending.
+All launch, resource, review and dependency evidence is in
+`results/continuation_20261029/early_is_loci200_239/`.
+Main40751850 remainedRUNNING in b11 windows,564/1280steps. Accepted IS remains
+200loci/1236samples/3164160rows; upstream numerical acceptance remainspilot20.
+
+### Model configuration and metadata inspection — 2026-10-30 06:24 (+08)
+
+Administrative inspection verified all1226 original simulation sidecars
+(2452 recovered arms) against their exact hashes in the accepted recovery
+receipt. Every sidecar records HFF,chr1,4096bp,1048576bp,pseudo-coordinates
+starting0 and the correct perturbation. Source inspection confirms the batch
+CLI offers no weight/target override, defaults to model_best_v1.h5/HFF,
+HFF selects track0, and both arms use2×2 block means.
+
+The current model file is6694752bytes with SHA256
+`673966e1f27c3fcd4cb27746dc07c05e135f07938e3672d6ab2dc4a29ac78b75`.
+Original sidecars record no weight path/digest. Current filename,mtime,
+defaults and hash do not establish the historical checkpoint's byte identity
+or download provenance. No fresh inference was run or claimed.
+Evidence: `results/continuation_20261029/model_configuration_provenance_20261030.json`,
+SHA256 `f1e0a010aff35b2bdd39b11fd373800e6813d71fcc5bc569b1ad2a0fdc0943dd`.
+This closes the source/metadata inspection with an explicit provenance
+limitation; it does not independently remeasure model loading or full300.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
