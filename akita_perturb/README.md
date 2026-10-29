@@ -415,6 +415,8 @@ insulation output. Its dependent report job **40739299** did not run its
 acceptance checks. A benchmark-only compatibility repair passed its focused
 11-test suite, full ten-scale real-sample checks, and independent review;
 it preserves the insulation calculation, cohort and ten configured distances.
+The repaired full job **40747417** started at 15:48:43 (+08); at the 15:49
+check it was RUNNING, with final-report job **40747418** WAITING on its success.
 All 4630 KNN outputs are present and have passed input validation. Independent
 KNN scoring/curve job **40747401** succeeded in 290 seconds and writes to
 `results/scores300_knn_only/`. Its 390-row calibration table covers every

@@ -205,3 +205,13 @@ Independent repair review: spec compliant and quality approved, no Critical
 or Important findings. The existing Snakemake fixture/API incompatibility is
 recorded as a Minor limitation for later main-project test maintenance.
 Full cohort outputs and final acceptance remain pending after this scoped gate.
+
+Repair and measured KNN documentation committed as **78f462d**. At the
+2026-10-29 15:49 (+08) check, new full job **40747417** was **RUNNING**
+(started 15:48:43); new final-report job **40747418** was **WAITING** on
+`40747417=SUCCEEDED`. Their logs are `40747417.full.log` and
+`40747418.report.log` under `results/continuation_20261029/`. These live states
+are not completion evidence. Continue monitoring these exact handles, inspect
+the six final tables/acceptance receipt and both exported curves after success,
+then record final cohort results and elapsed time. The active benchmark remains
+unfinished until those outputs are accepted.
