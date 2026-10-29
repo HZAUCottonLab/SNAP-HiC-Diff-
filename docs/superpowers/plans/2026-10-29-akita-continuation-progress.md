@@ -350,6 +350,22 @@ whole-pipeline speedup. The original config/pairs/launcher hashes still match.
 Batch2 extraction completed and gap QC started at21:37:11; all remaining
 batches and final full300/downstream/scoring/visual acceptance are outstanding.
 
+### Second remaining batch completed — 2026-10-29 22:33 (+08)
+
+The same job **40751850** completed all1660 batch2 comparison steps and
+logged `finish b02 compare` / `start b03 extract` at22:33:37. Scheduler still
+reports RUNNING. Its actual comparison config was `config/batches/b02.yaml`,
+with83 comparisons and415 metric targets. Presence checks now find all
+415/420/415 target files nonempty for batches0/1/2 respectively:1250 metrics
+over the first60 loci. Only the original20-locus pilot has passed the separate
+numerical/source audit; these checks do not replace full300 acceptance.
+
+Batch2 phase wall times: extraction1m59s, gap QC15m07s, windows21m52s,
+comparison19m27s; total58m25s. First actual comparison rule was22:19:05,
+after4m55s planning, leaving14m32s for rule execution. These are actual batch
+timings, not a guarantee for later batches. The remaining240 loci, full audit,
+downstream, final tables/curves and interpretation are still outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
