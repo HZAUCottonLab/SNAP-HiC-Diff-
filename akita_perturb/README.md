@@ -45,8 +45,8 @@ were terminated after this finding. The corrected version uses
   content hashes. These safeguards passed 58 focused tests in **40753336**
   and independent rereview at commit **00eccd6**; they have not yet accepted
   the unfinished full300 outputs.
-- At 05:59:36 (+08), the pilot and upstream job **40751850** together completed
-  the first220 loci (4510 nonempty metric targets); only the first20 have independent numerical
+- At 06:53:29 (+08), the pilot and upstream job **40751850** together completed
+  the first240 loci (4910 nonempty metric targets); only the first20 have independent numerical
   acceptance so far. **40755980 succeeded**,00:44:55–01:02:21, calculating
   insulation for the completed first80 loci (500 samples) in a separate
   workdir. All ten-distance manifests, geometry, merged values/NA positions
@@ -112,6 +112,20 @@ were terminated after this finding. The corrected version uses
   source and provenance hashes. Six disjoint IS groups now cover240 loci,
   1484 samples and3799040 rows; only the final60-locus IS group remains.
   Full upstream numerical/source acceptance is still pending.
+- Main40751850 finished batch11 comparison at06:53:29 and started batch12
+  extraction. All4910 targets across batches0–11 are nonempty, covering240
+  loci;60 remain. Batch11 took53m53s: extraction1m40s, gap QC12m42s,
+  windows20m56s and comparison18m35s (4m32s planning,14m03s execution).
+  Full300 audit40751856 and final40751874 remainedWAITING at06:55:09;
+  file presence does not substitute for their pending numerical acceptance.
+- A separate read-only background/source audit is prepared under
+  `results/continuation_20261029/background_source_acceptance/`. It checks
+  all300 null comparisons at each scale, exact20-column source equality,
+  production receipt geometry/counts and parsed-byte provenance. Revised
+  compute verification40761218 passed28 focused tests; independent review
+  approved the exact sealed files and checked real production tail-window
+  geometry. The real audit has not been submitted: it requires actual
+  full300/final outputs, so these tests do not accept any current background.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.

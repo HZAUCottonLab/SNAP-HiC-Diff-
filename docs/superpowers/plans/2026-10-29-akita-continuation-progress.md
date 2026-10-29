@@ -944,6 +944,77 @@ the verified seven-way AND. Completed upstream remains220loci/4510files,
 independent upstream source/numerical acceptance stillpilot20 only.
 No full300/background/detector/table/figure completion is claimed.
 
+### Upstream reaches240 loci — 2026-10-30 06:55 (+08)
+
+Main **40751850** finished b11 comparison at06:53:29,1600/1600steps,
+and immediately started b12 extraction. Parent checked every b00–b11 target:
+all4910 files are nonempty (previous4510 plus400 in b11), covering240loci.
+Remaining upstream scope is60loci/1220metric files across b12–b14. Independent
+source/numerical acceptance remains pilot20 until the full300 audit succeeds.
+
+Batch11 ran05:59:36–06:53:29,3233s(53m53s):
+extraction100s(1m40),gapQC762s(12m42),windows1256s(20m56),
+comparison1115s(18m35). First actual comparison rule began06:39:26,
+so comparison planning was272s(4m32) and execution843s(14m03).
+Boundaries are recorded in the unchanged main log. CPU/memory sampling
+limitations previously recorded remain; these are phase wall times.
+
+At06:55:09 main40751850 wasRUNNING, fullaudit40751856 and final40751874
+WAITING, with all seven final success dependencies preserved. Accepted IS is
+also240loci/1484samples/3799040rows; this is separate from upstream acceptance.
+Prepare final L00240–L00299 IS only after b12–b14 extraction writers finish.
+Full background/detector/table/curve output acceptance and actual image
+inspection remain outstanding; the goal is active.
+
+### Supplemental background/source audit prepared — 2026-10-30 07:02 (+08)
+
+The final requirement inventory calls for current background/source equality
+and byte provenance in addition to the existing builder and production
+validator. New ignored operational files live only in
+`results/continuation_20261029/background_source_acceptance/`:
+`audit.py`,`test_audit.py`,`verify.dsub`,`run.dsub`. No production
+implementation, science, existing job or accepted artifact was changed.
+This is preparation, not acceptance of the unfinished backgrounds.
+
+The read-only checker requires the actual full300 metrics receipt, derives
+all300 null comparisons from the complete2452-sample/1226-pair cohort,
+and checks five production receipts plus all1500 source metric tables.
+It requires49/24/15/11/8 windows per comparison and total background rows
+14700/7200/4500/3300/2400, exact20-column identity/coordinate coverage,
+numerical equality at rtol=atol=1e-12, identical NA positions and k2000
+finite-row floor. It hashes the parsed bytes, rechecks inputs before sealing,
+enforces support_v2 path containment and refuses to overwrite a success
+receipt. IS/detectors/tables/figures/manual review remain separate checks.
+
+Initial focused verification40761207 SUCCEEDED,06:48:08–06:50:21:
+27tests passed with3 fixture slice warnings. After that job was terminal,
+self-review added explicit resolved-path containment and a symlink-retarget
+test; copying the normalized frame resolved those warnings. Parent authorized
+one focused replacement verification after a fresh resource check.
+**40761218 SUCCEEDED**,06:52:15–06:54:48 (153s timestamp interval,
+scheduler execution152s),agent-ARM-10,2CPU/8GB,exit0:
+**28tests passed in145.31s without warnings**. First-run evidence is retained.
+
+Independent review: SpecPASS/QualityAPPROVED, no actionable findings.
+It compared the grid rule to production `sliding_window.py` and actual
+L00000 random_insert terminal rows at all five scales, confirming legitimate
+tails and rejection of fractional coordinates/IDs before casting. Parent
+checked the actual terminal job and all four current source seals. Review,
+report,diff,resource/job evidence and test receipts are saved in the OPS
+directory. Source hashes:
+
+- audit.py: `1bda340aed48af5d72fcfb668e9fa3491d678c1020c9f7e8c549a81e2e89cd3e`
+- test_audit.py: `b9a8da69851c924f0e020a65341dd28f32d1e07d44abd8a0db8e207e0aefbbc0`
+- verify.dsub: `4745423152f2666cbb39a41e8bf70610e921c762fb1c4261dfae31aeaf1e41b2`
+- run.dsub: `76cf7e265c34628e3130607d4d4f684e453e1270ab4f9a9e81103a3a04abf829`
+
+The real audit remains **unsubmitted**, with no
+`background_source.success.json`. After actual full300/final outputs exist,
+the parent must freshly check inputs/resources/seals, submit the prepared
+descriptor (dependency40751874 success), inspect its actual receipt and
+recheck current hashes before making a lasting provenance claim. Synthetic
+full300 fixtures under `OPS/pytest_tmp/` are tests, not scientific evidence.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
