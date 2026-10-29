@@ -172,6 +172,45 @@ not yet started; launcher compute preflight is next after recovery succeeds.
 - The user's preexisting dirty pipeline/throughput/manifest files are preserved;
   the original manifest hash still matches. Old output roots remain historical.
 
+### Comparison planning measurement and pending integration — 2026-10-29 19:26 (+08)
+
+- Pilot **40749036** remains RUNNING. Its gap-QC phase finished18:24:30,
+  windows18:44:33, and comparison DAG preparation began18:44:33. Repeated
+  scheduler observations showed increasing CPU time; no timeout-based stop
+  or restart was performed.
+- Production `get_pair_samples()` reparses the full1226-pair YAML on each
+  lookup. Compute probe **40752433 SUCCEEDED**,19:06:45–19:14:23. For249
+  identical lookups of the selected83 pairs, full YAML took67.091321s and
+  batch YAML4.504107s; returned sample identities matched exactly. This
+  14.8956-fold component improvement is not an end-to-end speed claim.
+  A separate real dry-run took374s and selected exactly1660 comparison
+  jobs (415 each covariate/Gaussian/TW/merge), with no upstream or other
+  batch jobs. Full source hashes were unchanged.
+- New benchmark-only `scripts/prepare_batch_comparisons.py` and focused
+  tests derive immutable batch configs differing only in `pairs_file`.
+  **40752450 SUCCEEDED**,19:22:57–19:23:21:16 tests passed; actual-data
+  generation preserved all1226 pair records exactly once over15 batches,
+  b00=83, source hashes and identical-rerun mtimes. Evidence is under
+  `results/continuation_20261029/batch_comparison_probe/`.
+- Integration patch `/tmp/akita-batch-compare-upstream.patch` remains
+  unapplied while the original pilot launcher is live. A shared copy is
+  `results/continuation_20261029/batch_comparison_probe/upstream-integration.patch`.
+  Independent task review passed spec compliance and code quality, with no
+  actionable findings (`/tmp/akita-batch-comparisons-review.md`). Only
+  comparison phases will select batch configs. At19:30 the live pilot log
+  advanced to `Updating checkpoint dependencies`; this is still planning,
+  not completed metrics.
+- **Operational hold to release:** Donau does not allow `stop` for WAITING
+  jobs. Instead, at19:26:22, `dmod -S '2026/10/30 19:30:00' 40751850`
+  was accepted. Scheduler confirms WAITING, no startTime, and reason
+  `Defined job schedule time has not arrived`. The existing dependency
+  on40751786 is retained. This future time is a temporary scheduling gate,
+  not an intended delay: after the pilot terminates and reviewed integration
+  is applied, reset40751850's schedule time to the current local time and
+  verify normal dependency scheduling. If the optimization is abandoned,
+  release the original job promptly. Other queued jobs and pilot continue
+  unchanged; the goal remains active.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
