@@ -26,11 +26,22 @@ were terminated after this finding. The corrected version uses
 - **40750154 succeeded:** 626 truth files contain 1572 regions and 21 empty
   files, with unchanged cohort and truth thresholds. Acceptance
   receipts are under `results/support_v2/reports/`.
-- The corrected 20-locus upstream pilot is running. Remaining 280 loci and
-  full-source/metric acceptance are queued behind its successful acceptance.
-  Final background, downstream detectors, six score tables and exported curves
-  are still pending. Code completion and input acceptance do not constitute
-  completion of these scientific outputs.
+- **40749036 and 40751786 succeeded:** the corrected 20-locus pilot and its
+  independent audit cover 166 samples, 83 comparisons and all 415 metric
+  files across five scales. Source hashes, exact window coverage, finite
+  metrics and identity controls pass (`reports/pilot20_metrics_audit.json`).
+  The pilot took 2 h 49 min 10 s, including the shared 2452-sample conversion
+  and full-pair configuration overhead; this total must not be multiplied by
+  15 to estimate the full run. Per-rule timing is in
+  `reports/pilot20_throughput.tsv` under the corrected output root.
+- Remaining batches use validated, immutable comparison configs selected
+  from the same full cohort. Only the compare phase's `pairs_file` changes;
+  algorithms, scales, thresholds and input files are unchanged. The helper
+  passed 16 focused tests and an exact 1226-pair coverage audit; an independent
+  review approved its integration after the pilot finished.
+- Full 300-locus source/metric acceptance, background, downstream detectors,
+  six score tables and exported curves are still pending. Code completion
+  and pilot acceptance do not constitute completion of these outputs.
 
 The following evidence describes the historical run and its implementation
 checks before support correction.
@@ -88,6 +99,7 @@ akita_perturb/scripts/
   tile.py                 window layout and crossfade stitching
   write_cool.py           dense float log2(O/E) -> .cool
   recover_predictions.py audited legacy support recovery into a new versioned root
+  prepare_batch_comparisons.py immutable compare-only configs for 20-locus batches
   simulate.py             end-to-end: region + perturbation -> ctrl/pert .cool
   groundtruth.py          affected-region ground truth from a ctrl/pert pair
   build_bench_background.py KNN background from the benchmark's random_insert pool

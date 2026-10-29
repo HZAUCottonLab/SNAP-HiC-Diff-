@@ -22,6 +22,8 @@ AKITA_BATCH_END=${AKITA_BATCH_END:-15}
 AKITA_VERSION=akita_perturb/results/support_v2
 AKITA_WORK="$AKITA_REPO/tmp/akita_support_v2_work"
 AKITA_TARGETS="$AKITA_REPO/$AKITA_VERSION/targets"
+AKITA_FULL_CONFIG="$AKITA_REPO/$AKITA_VERSION/config/bench.yaml"
+AKITA_PHASE_CONFIG=$AKITA_FULL_CONFIG
 
 # Prepare only targets here; recovered inputs/configs must already exist.
 akita_perturb/.venv/bin/python - "$AKITA_VERSION" "$AKITA_BATCH_START" "$AKITA_BATCH_END" <<'PY'
@@ -89,7 +91,7 @@ run_phase() {
     shift
     echo "[$(date -Is)] start $label"
     snakemake "$@" --snakefile "$AKITA_REPO/Snakefile" --directory "$AKITA_WORK" \
-        --configfile "$AKITA_REPO/$AKITA_VERSION/config/bench.yaml" \
+        --configfile "$AKITA_PHASE_CONFIG" \
         --config chroms="['chr1']" --cores "$AKITA_CORES" --scheduler greedy \
         --rerun-incomplete --latency-wait 60 \
         --use-conda --conda-prefix "$AKITA_CONDA_CACHE" --conda-frontend conda
@@ -108,6 +110,8 @@ if [[ "${AKITA_PREFLIGHT:-0}" == 1 ]]; then
     run_phase preflight --dry-run "$AKITA_VERSION/runs/logs/extract_balance/L00000__ctcf_insert__ctrl.done"
     exit 0
 fi
+akita_perturb/.venv/bin/python akita_perturb/scripts/prepare_batch_comparisons.py \
+    "$AKITA_VERSION" --start "$AKITA_BATCH_START" --end "$AKITA_BATCH_END"
 run_targets convert "$AKITA_TARGETS/convert.txt"
 run_phase manifest data/manifest_mcool.tsv
 akita_perturb/.venv/bin/python - "$AKITA_WORK/data/manifest_mcool.tsv" "$AKITA_REPO/$AKITA_VERSION/runs/mcool" <<'PY'
@@ -128,6 +132,10 @@ PY
 for ((batch=AKITA_BATCH_START; batch<AKITA_BATCH_END; batch++)); do
     tag=$(printf 'b%02d' "$batch")
     for stage in extract gap_qc windows compare; do
+        AKITA_PHASE_CONFIG=$AKITA_FULL_CONFIG
+        if [[ "$stage" == compare ]]; then
+            AKITA_PHASE_CONFIG="$AKITA_REPO/$AKITA_VERSION/config/batches/$tag.yaml"
+        fi
         run_targets "$tag $stage" "$AKITA_TARGETS/${tag}_${stage}.txt"
     done
 done

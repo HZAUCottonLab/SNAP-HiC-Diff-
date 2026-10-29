@@ -211,6 +211,22 @@ not yet started; launcher compute preflight is next after recovery succeeds.
   release the original job promptly. Other queued jobs and pilot continue
   unchanged; the goal remains active.
 
+At19:42 (+08), a proposed controlled stop of40749036 to reuse completed
+inputs/windows with the verified batch configuration was rejected by automatic
+approval review before execution. The stated reason was possible loss of live
+planning progress/recomputation and lack of explicit authorization to stop the
+active job. No stop was executed. The safer continuation remains to let this
+pilot finish naturally, then apply the reviewed patch and release40751850's
+temporary schedule gate. Do not bypass the rejection or classify the active
+job as failed because planning is slow.
+
+At19:47 the pilot had naturally advanced from planning into actual comparison
+rules. The19:54 scheduler check still reports RUNNING; its log shows563/1660
+comparison steps complete (34%), and83 final window-metric files exist.
+These are partial pilot outputs, not the five-scale pilot acceptance or full
+benchmark completion. The dependency-gated audit40751786 remains the next
+scientific acceptance step.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
