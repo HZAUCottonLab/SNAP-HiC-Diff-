@@ -847,6 +847,28 @@ corrected inputs nor establishes results on a later master snapshot.
 Recheck final HEAD and production working-tree status at final closure.
 No code, job, lock or scientific output was changed by this attribution audit.
 
+### Upstream reaches220 loci — 2026-10-30 06:00 (+08)
+
+Main **40751850** completed b10 comparison at05:59:36,1680/1680 steps,
+and entered b11 extraction. Fresh checks found all targets across batches0–10
+nonempty:415/420/415/400/400/410/405/405/405/415/420, totaling4510 files
+over220 loci. The remaining80 loci are still being processed. Full upstream
+numerical/source acceptance is still pending; independent acceptance remains
+pilot20 only until40751856 verifies all6130 metrics and2452 actual inputs.
+
+Batch10 ran05:03:00–05:59:36,56m36s: extraction1m40s, gap QC13m56s,
+windows20m56s and comparison20m04s. Its first actual comparison rule began
+05:44:28, giving4m56s planning and15m08s execution. Phase wall times are
+available; previously recorded per-rule CPU/memory sampling gaps remain.
+
+At06:00:01 the main job was RUNNING. Accepted IS scope remains200 loci,
+1236 samples and3164160 rows. The next40-locus group must wait for b11
+extraction to actually finish before its input/preflight/review steps.
+Full300 acceptance, background, downstream detection, six tables, both
+PNG/PDF curve types, actual image inspection and final interpretation remain
+outstanding. The prepared requirement inventory and source-attribution audit
+will support final closure; neither is a full benchmark completion receipt.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
