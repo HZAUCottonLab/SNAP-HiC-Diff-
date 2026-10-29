@@ -821,6 +821,32 @@ results/limitations. The queued final score/figure auditor does not itself
 prove all of these. No scientific code, running job or accepted artifact
 was changed while preparing this inventory.
 
+### Source containment and branch attribution checked — 2026-10-30 05:52 (+08)
+
+Read-only Git evidence is saved in
+`results/continuation_20261029/source_containment_audit_20261030.json`
+(SHA256 `b7d6d9cba944ba68fffa8d299498397487929c2aa77c311b878cb0ae67036b81`).
+At HEAD `b576c02`, production paths `Snakefile`, `rules/` and `scripts/`
+have no working-tree changes and no diff from either continuation baseline
+`8aa34de` or plan-introduction commit `62b9bf9`.
+
+The plan was first committed in `62b9bf9`, which also fixes generic
+`compute_oe_matrix.parse_chrom_from_balanced_path`: the chromosome is the
+last double-underscore field, preserving the full preceding sample ID.
+This is the only production-file difference between initial Akita commit
+`6b4bde0` and the current HEAD. The initial integration already contained
+passthrough/config support; staged-TAD work was inherited before it.
+Current master also has independent later boundary/heatmap work. Therefore
+master-to-HEAD differences include divergent history, not just new Akita
+changes; their recorded common ancestor is
+`a39b4402bf602cdc4f001ebbd823623a3f6d4801`.
+
+The corrected benchmark exercises integer counts on this feature snapshot.
+This evidence neither validates the historical raw-log2 passthrough for
+corrected inputs nor establishes results on a later master snapshot.
+Recheck final HEAD and production working-tree status at final closure.
+No code, job, lock or scientific output was changed by this attribution audit.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

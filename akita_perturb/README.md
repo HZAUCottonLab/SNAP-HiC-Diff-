@@ -660,10 +660,16 @@ successful job. The report must then succeed and its figures be inspected
 before declaring full benchmark completion.
 
 The continuation from commit `8aa34de` does not change the main `Snakefile`,
-`rules/` or `scripts/`. Earlier branch work includes the legacy log2 passthrough
-support and a generic sample-name parsing fix in `scripts/compute_oe_matrix.py`
-(commit `62b9bf9`); those precede this continuation. Benchmark samples use the
-ordinary integer-count path.
+`rules/` or `scripts/`. A read-only Git audit at `b576c02` also confirms no
+changes in these paths since `62b9bf9`, the commit that first added the plan
+and fixed generic sample-name parsing in `scripts/compute_oe_matrix.py`.
+The earlier `6b4bde0` integration contains legacy log2 passthrough/config
+support and inherited staged-TAD work predates it. Meanwhile, `master` has
+independent later boundary/heatmap changes: a comparison with its current tip
+is not the diff of this continuation. The recorded merge base is `a39b440`.
+Evidence: `results/continuation_20261029/source_containment_audit_20261030.json`.
+Benchmark samples use the ordinary integer-count path on this recorded feature
+snapshot; these results do not establish behavior on a later master snapshot.
 
 ## Known limits
 
