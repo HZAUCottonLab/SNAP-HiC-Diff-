@@ -916,6 +916,34 @@ SHA256 `f1e0a010aff35b2bdd39b11fd373800e6813d71fcc5bc569b1ad2a0fdc0943dd`.
 This closes the source/metadata inspection with an explicit provenance
 limitation; it does not independently remeasure model loading or full300.
 
+### L00200–L00239 IS accepted; cumulative240 loci — 2026-10-30 06:33 (+08)
+
+**40761095 SUCCEEDED**,06:22:26–06:30:32,486seconds(8m06s timestamp
+interval; scheduler execution485s),agent-ARM-27,32CPU/64GB,exit0.
+All497 steps completed. Compute audit accepted248 ten-distance manifests,
+2480 globally distinct bedGraphs and248 merged tables×2560 unique aligned
+rows=634880 rows. All205840 NA positions and numeric values are preserved;
+all selected source/config/code/selector bindings remained unchanged.
+
+Parent freshly checked scheduler terminal status and all receipt bindings,
+248 current manifest hashes,248 merged hashes,2480 bedGraph hashes,
+248 source hashes/metadata and37 provenance hashes. Evidence is in
+`results/continuation_20261029/early_is_loci200_239/parent_acceptance.json`
+and `scheduler_completion.txt`.
+Run-receipt SHA256:
+`66b4ef607b209e47aa5b7928f5c25b6da2d5a6c35855bdac7c8849f3185bfd8b`;
+output-audit SHA256:
+`feefb41233474e5797843a837c0e2a77b01f5fec14fc67537e9ff1a94cd794ef`.
+
+Six disjoint IS groups now cover240loci,742comparisons,1484samples and
+3799040rows. Remaining IS scope is L00240–L00299; preparation waits for
+b12–b14 extraction writers to finish. Later groups' actual final-workdir
+reuse remains to be checked. At06:31:39 main40751850 was stillRUNNING in
+b11windows; fullaudit40751856 and final40751874 remainedWAITING with
+the verified seven-way AND. Completed upstream remains220loci/4510files,
+independent upstream source/numerical acceptance stillpilot20 only.
+No full300/background/detector/table/figure completion is claimed.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

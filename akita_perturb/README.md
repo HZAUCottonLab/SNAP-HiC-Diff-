@@ -103,11 +103,15 @@ were terminated after this finding. The corrected version uses
   writers finish. Each group still requires actual readiness, source/selector
   checks, compute preflight, review and a verified final-job success dependency.
   This changes scheduling only; scientific scope and thresholds are unchanged.
-- **40761095 started at06:22:26 (+08)** for L00200–L00239 (124 comparisons,
-  248 samples), after b10/b11 extraction finished and compute preflight40761009
-  and independent review passed. Final40751874 was verified WAITING on the
-  full audit and all six IS jobs before this group's initial hold was released.
-  Its actual output audit is pending; accepted IS coverage remains200 loci.
+- **40761095 succeeded**,06:22:26–06:30:32 (+08),8m06s, for L00200–L00239
+  (124 comparisons/248 samples). Preflight40761009 and independent review
+  passed before launch; the final job's seven success conditions were verified
+  before release. All497 steps completed. Its audit accepted248 ten-distance
+  manifests,2480 distinct bedGraphs and634880 merged rows, preserving205840
+  NA values and exact numeric alignment. Parent rechecked current output,
+  source and provenance hashes. Six disjoint IS groups now cover240 loci,
+  1484 samples and3799040 rows; only the final60-locus IS group remains.
+  Full upstream numerical/source acceptance is still pending.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
