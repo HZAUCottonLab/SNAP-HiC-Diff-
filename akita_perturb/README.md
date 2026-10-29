@@ -7,7 +7,7 @@ maps, and ask whether the pipeline recovers the edit.
 
 ## Verified status (2026-10-29)
 
-**Scientific acceptance is pending corrected inputs.** Donau diagnostic
+**Corrected inputs are accepted; the full benchmark rerun is in progress.** Donau diagnostic
 **40748879** confirmed that the legacy log2 writer lost prediction support:
 2048 unsupported pixels per arm became zero log2(O/E) and positive counts.
 Restoring support changed 62720 supported count pixels in each tested L00000
@@ -16,8 +16,21 @@ CTCF-insertion arm, including 47476 within 125 bins. The receipt is
 Old raw maps, counts, truth, backgrounds, KNN, scores and plots are retained
 as historical artifacts. Their numerical results below do not establish
 acceptance of the corrected benchmark. Full/report jobs 40747417/40747418
-were terminated after this finding; corrected versioned outputs must be
-generated and independently accepted.
+were terminated after this finding. The corrected version uses
+`results/support_v2` throughout:
+
+- **40749020 succeeded:** all 2452 count files passed source/support/hash/grid
+  and hictk checks; all 300 identity pairs are equal. Unsupported pixels have
+  zero counts. The original named pilot passes raw Pearson 0.914186 against
+  the unchanged 0.85 gate, with detrended 0.938937 and paired delta 0.969267.
+- **40750154 succeeded:** 626 truth files contain 1572 regions and 21 empty
+  files, with unchanged cohort and truth thresholds. Acceptance
+  receipts are under `results/support_v2/reports/`.
+- The corrected 20-locus upstream pilot is running. Remaining 280 loci and
+  full-source/metric acceptance are queued behind its successful acceptance.
+  Final background, downstream detectors, six score tables and exported curves
+  are still pending. Code completion and input acceptance do not constitute
+  completion of these scientific outputs.
 
 The following evidence describes the historical run and its implementation
 checks before support correction.
@@ -263,6 +276,43 @@ downstream_index=akita_perturb/results/support_v2/index.tsv`. Scientific/path
 overrides still must equal that selected file. Regenerate upstream window
 metrics and versioned truth/background/scoring outputs before final acceptance;
 the selector alone does not regenerate them.
+
+### Corrected support_v2 continuation
+
+`jobs/support_v2_upstream.sh` uses the full immutable versioned config and a
+private `tmp/akita_support_v2_work` directory. Its generated manifest and
+Snakemake state are separate from the historical run. `AKITA_BATCH_START`
+and `AKITA_BATCH_END` select 20-locus batches, with END exclusive: 0..1 is the
+pilot and 1..15 the remaining 280 loci. `AKITA_PREFLIGHT=1` checks the first
+extraction DAG. Shared conversion prepares all 2452 samples even for the pilot;
+do not multiply the pilot's aggregate runtime by 15 to estimate the full run.
+
+After the upstream job is terminal and full 300-locus metrics/source acceptance has
+passed, submit the versioned final job:
+
+```bash
+dsub -s akita_perturb/jobs/support_v2_finish.sh
+```
+
+It selects the new downstream config/index, builds the full 300-locus random-insert
+background, checks 4630 KNN files, 4630 Meltron files and 926 candidate unions,
+and runs the existing evaluator and plotting script. It writes six tables to
+`results/support_v2/scores/` and both PNG/PDF curves to its `figures/` directory.
+`jobs/support_v2_audit.py` requires the full metrics receipt, count/fidelity/
+truth gates and exact cohort/window coverage. It rejects historical roots;
+the pilot receipt cannot substitute for full 300-locus acceptance. Undefined AUROC
+cells are reported with their label counts, and actual identity false-positive
+rates are measured without requiring favorable results. Final figure inspection
+is a separate acceptance step.
+
+The dated continuation ledger contains the exact job chain and audit commands.
+The final launcher passed compute precondition/path checks in 40751848 and
+independent review; its complete scientific execution remains pending.
+
+### Historical non-versioned commands and measurements
+
+The commands and timings below describe the earlier output roots. Use the
+versioned continuation above for the corrected run.
 
 The upstream runner `scripts/run_bench.py` stops at window metrics. It floors
 jobs at two, supplies `chroms=['chr1']`, dry-runs before execution, rejects

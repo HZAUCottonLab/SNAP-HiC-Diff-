@@ -107,7 +107,72 @@ not yet started; launcher compute preflight is next after recovery succeeds.
   backgrounds and all downstream scoring. The original user's manifest hash
   is saved in `support_v2/reports/original_manifest.sha256` for rechecking.
 
-## Verified inputs and upstream computation
+### Corrected truth accepted; pilot acceptance queued — 2026-10-29 18:00 (+08)
+
+- Truth generation **40749047** produced all626 files from the corrected
+  sources:1572 regions,21 empty files, with38/638/896 regions for CTCF motif
+  masking/insertion/random deletion. The job then failed in its separate
+  audit because an empty pandas column had object dtype; scientific generation
+  had completed. Explicit float conversion fixes the audit without changing
+  the truth files, cohort or thresholds.
+- Read-only truth audit **40750154 SUCCEEDED**,17:41:41–17:41:44 (+08).
+  `results/support_v2/reports/truth_audit.json` verifies the exact626-file
+  inventory, coordinates, finite effects, unchanged0.02/0.90/2-bin parameters,
+  per-file hashes and recovery-receipt SHA256
+  `4a54f747505d091c691e3279892b3a38f75ee185b7bfadb41ab3d376ec32d0cd`.
+  No truth regeneration was needed for that read-only recheck.
+- Pilot **40749036** remains RUNNING. Its shared2452-sample conversion phase
+  was70% complete at17:56; this percentage is not whole-benchmark progress.
+  Pilot acceptance **40751786** is WAITING on `40749036=SUCCEEDED`. It checks
+  production raw matrices against the corrected source hashes, exact window
+  coverage and finite metrics at all five scales, then records measured
+  throughput. Shared whole-cohort conversion time must not be extrapolated
+  by multiplying the pilot aggregate by15.
+- A new versioned final launcher/auditor is verified separately, with explicit
+  full300 input gates and new-root output paths. Initial probe40751832 could
+  not access its login-local /tmp script;40751835 exposed missing matplotlib
+  in the benchmark venv. The probe now uses the shared filesystem and plotting
+  uses the existing snaphic Python. **40751848 SUCCEEDED**,32 seconds:
+  syntax/imports, historical-root rejection, existing count/truth/fidelity
+  gates and legitimate undefined-AUROC cases passed. The separate-directory
+  downstream dry run selected the new paths and stopped on the expected
+  missing upstream metrics. This is precondition/path evidence, not final
+  downstream scientific execution. Independent task review approved both new
+  files with no actionable findings; actual output and visual acceptance remain
+  pending.
+
+### Gated remaining upstream queued — 2026-10-29 18:07 (+08)
+
+- **40751850** was submitted with dependency `40751786=SUCCEEDED`; it also
+  checks the20-locus passed receipt and coverage before starting batches1–14
+  at32CPU/64G, using the same config/private workflow directory. It rechecks
+  the user's original manifest hash before and after execution.
+- **40751856** was submitted with dependency `40751850=SUCCEEDED`. It runs
+  the full300 metrics/source audit and harvests throughput only after all
+  remaining upstream work succeeds. Neither queued job is completion evidence.
+- The sequence is40749036 pilot →40751786 pilot acceptance →40751850
+  remaining280 loci →40751856 full acceptance.
+
+### Reviewed final stage queued — 2026-10-29 18:14 (+08)
+
+- New `jobs/support_v2_finish.sh` and `jobs/support_v2_audit.py` passed
+  independent spec/quality review with no actionable findings, after successful
+  compute probe40751848. The auditor allows defined empty/undefined outcomes
+  while requiring exact cohort/window coverage and recording observed false
+  positives. No performance target is imposed to make results favorable.
+- **40751874** was submitted through `support_v2_finish_gated.sh`, dependent
+  on `40751856=SUCCEEDED`. Its full-input preflight must pass before the
+  existing downstream algorithms run. It will build new backgrounds, audit
+  4630 KNN/4630 Meltron/926 candidate files, evaluate all detectors, verify
+  six tables and export both PNG/PDF curve types under `support_v2/scores`.
+  Final figure inspection and result interpretation remain separate work.
+- Pilot shared conversion finished18:10:33 and batch0 extraction18:12:43;
+  batch0 gap QC is running. Pilot completion, full300 metrics, backgrounds,
+  downstream results and final benchmark acceptance are not yet claimed.
+- The user's preexisting dirty pipeline/throughput/manifest files are preserved;
+  the original manifest hash still matches. Old output roots remain historical.
+
+## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
 - `akita_perturb/results/bench300/index.tsv`: 300 loci, 2452 samples,
