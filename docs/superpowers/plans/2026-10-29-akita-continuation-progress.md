@@ -366,6 +366,21 @@ after4m55s planning, leaving14m32s for rule execution. These are actual batch
 timings, not a guarantee for later batches. The remaining240 loci, full audit,
 downstream, final tables/curves and interpretation are still outstanding.
 
+### Third remaining batch completed — 2026-10-29 23:25 (+08)
+
+Job **40751850** completed all1600 batch3 comparison steps and logged
+`finish b03 compare` / `start b04 extract` at23:25:57. Its actual batch config
+contained80 comparisons and400 metric targets. A fresh presence check finds
+all415/420/415/400 metric files nonempty for batches0–3:1650 files over the
+first80 loci. Numerical/source acceptance still covers the20-locus pilot only;
+full300 acceptance remains queued after the complete upstream run.
+
+Batch3 phase wall times were extraction1m36s, gap QC12m29s, windows19m50s
+and comparison18m25s, totaling52m20s. Comparison started23:07:32; its first
+actual rule at23:12:09 gives4m37s planning and13m48s subsequent execution.
+The same live job is processing the remaining220 loci. Full downstream,
+six score tables, final curves, visual review and interpretation remain pending.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
