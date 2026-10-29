@@ -1065,6 +1065,29 @@ loci by file presence,20 by independent upstream numerical/source audit,
 and240 IS loci/1484 samples. Final60 IS preparation still waits for all
 b12–b14 extraction writers to finish.
 
+### Upstream reaches260 loci — 2026-10-30 07:47 (+08)
+
+Main **40751850** completed b12 comparison at07:45:56,1620/1620steps,
+then began b13 extraction. Parent checked every target in b00–b12:
+all5315 are nonempty (previous4910 plus405), covering260loci.
+Remaining upstream scope is40loci/815metric files in b13–b14.
+Independent upstream numerical/source acceptance still covers only20loci;
+the full300 audit remains required.
+
+Batch12 ran06:53:29–07:45:56,3147s(52m27s): extraction96s(1m36),
+gapQC784s(13m04),windows1091s(18m11),comparison1176s(19m36).
+First actual comparison rule began07:31:05, giving285s(4m45) planning
+and891s(14m51) execution. These are log-derived phase wall times, with
+the previously documented CPU/memory sampling limits unchanged.
+
+At07:46:55 actual scheduler state was mainRUNNING, fullaudit40751856
+and final40751874 WAITING; all seven final success dependencies remain.
+IS acceptance is separately240loci/1484samples/3799040rows. Final60 IS
+preparation still waits for all b12–b14 extraction writers to finish.
+B13 extraction subsequently finished at07:47:31 (95s), then entered gap QC;
+b14 extraction has not yet occurred.
+No job was restarted or changed, and the user working-tree edits remain.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
