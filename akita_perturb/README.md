@@ -384,6 +384,34 @@ candidate counts. Its FPR unit is **locus**, so it is distinct from table 4's
 window FPR. These two tables are optional outputs of `--candidate-dir` and
 have not yet been measured for the full downstream run.
 
+## Measured window-level results
+
+The existing [class/scale scores](results/scores300_window_only/table1_class_scale.csv)
+give the following w25 results (102400 bp windows, truth regions padded by
+50 kb on each side). Rates are rounded to three decimal places; precision
+counts candidate windows and recall counts truth regions.
+
+| Class | Eligible loci | Top-1 MSE precision | Top-1 MSE recall | TW@0.05 precision | TW@0.05 recall | TW selected / total windows |
+|---|---:|---:|---:|---:|---:|---:|
+| CTCF deletion | 26 | 1.000 | 0.895 | 0.352 | 1.000 | 1273 / 1274 |
+| CTCF insertion | 300 | 0.887 | 0.576 | 0.430 | 1.000 | 14622 / 14700 |
+| Random deletion | 300 | 0.663 | 0.328 | 0.548 | 0.992 | 13560 / 14700 |
+
+TW selects nearly all perturbed windows, giving high recall with limited
+localization precision. Top-1 MSE forces one ranked window per comparison;
+it is a ranking baseline, not the final pipeline operating point. All five
+TW identity FPRs are zero in the [identity-control table](results/scores300_window_only/table4_null_fpr.csv),
+but identical inputs to deterministic Akita make identity a diagnostic rather
+than independent evidence of experimental specificity. The [effect-stratified
+table](results/scores300_window_only/table2_effect_auroc.csv) gives w25 CTCF-deletion
+MSE AUROC of 0.9504 for effects >=0.30 versus 0.7256 for [0.02,0.10).
+These are synthetic reconstructed-O/E truth results with overlapping loci and
+windows, not independent experimental validation.
+
+Final candidate-union scores, KNN enrichment and benchmark completion remain
+pending. At the 2026-10-29 10:05 (+08) status check, full downstream job
+**40738806** was RUNNING and dependent report job **40739299** was WAITING.
+
 ## Curves and final acceptance
 
 `scripts/plot_benchmark.py` reads the CSVs without rerunning scoring. It exports

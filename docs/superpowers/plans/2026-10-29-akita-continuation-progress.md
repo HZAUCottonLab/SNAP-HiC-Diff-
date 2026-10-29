@@ -110,3 +110,23 @@ No main workflow rule or script has been changed by this continuation.
   commit `62b9bf9` fixed generic sample-name parsing in the main script; earlier
   passthrough support also remains. Do not claim the entire feature branch
   has no main-workflow changes relative to master.
+
+## Measured window findings and pending final stages
+
+Existing `akita_perturb/results/scores300_window_only/` CSVs support the w25
+(102400 bp, 50 kb truth padding) summary now in `akita_perturb/README.md`.
+Top-1 MSE precision/recall is 1.000/0.895 for CTCF deletion (26 eligible loci),
+0.887/0.576 for CTCF insertion (300), and 0.663/0.328 for random deletion
+(300). TW@0.05 precision/recall is 0.352/1.000, 0.430/1.000 and 0.548/0.992,
+respectively, selecting 1273/1274, 14622/14700 and 13560/14700 windows.
+This high recall accompanies near-total window calling and limited localization
+precision; top-1 is a forced ranking baseline. All five identity TW FPRs are
+zero, with identity limited to a deterministic identical-input diagnostic.
+Precision counts candidate windows and recall counts padded truth regions;
+overlapping loci/windows and synthetic reconstructed-O/E truth preclude an
+independent experimental-validation claim.
+
+At the verified 2026-10-29 10:05 (+08) check, full downstream job **40738806**
+was RUNNING and dependent report job **40739299** was WAITING. Final
+candidate-union scores, KNN enrichment and benchmark completion remain pending;
+these window measurements do not satisfy those final-stage requirements.
