@@ -133,7 +133,41 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         assert axes[12].get_title() == 'Diff: L134 − H1398'
         assert axes[13].get_title() == 'IS (32 kb)'
         assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']
+        for line, key, color, style in zip(axes[13].lines[:3], ('a', 'b', 'delta'), ('#0072B2', '#D55E00', '#444444'), ('-', '-', '--')):
+            np.testing.assert_array_equal(line.get_xdata(), tracks['is'].index.to_numpy())
+            np.testing.assert_equal(line.get_ydata(), tracks['is'][key].to_numpy())
+            assert line.get_color() == color and line.get_linestyle() == style
         assert len(axes[14].lines) == 1 and len(axes[20].lines) == 0
+    finally:
+        plot.plt.close(fig)
+
+
+def test_v2_all_nan_panels_keep_genomic_axes_and_point(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import pandas as pd
+    values = np.ones((4, 4))
+    panels = {'delta': np.full((4, 4), np.nan)}
+    for key in ('raw', 'iced', 'ln_oe', 'filled', 'zscore', 'gaussian'):
+        panels[key + '_a'] = values.copy()
+        panels[key + '_b'] = values.copy()
+    panels['raw_a'][:] = np.nan
+    panels['raw_b'][:] = np.nan
+    settings = SimpleNamespace(layout_version='tracks_v2', colour_percentiles=(5, 95), delta_percentiles=(5, 95), dpi=72)
+    locus = {'chrom': 'chr1', 'point_state': 'gained_in_B', 'point_source': 'summit', 'evidence_tier': 'high'}
+    tracks = {'boundaries_a': pd.DataFrame({'center_bp': []}), 'boundaries_b': pd.DataFrame({'center_bp': []}),
+              'is': pd.DataFrame({'a': [1.], 'b': [2.], 'delta': [1.]}, index=[4000])}
+    captured = {}
+    monkeypatch.setattr(plot, '_save', lambda fig, paths, dpi: captured.update(fig=fig))
+    plot.render_locus(panels, settings, locus, 'H1398', 'L134', [], [], 0, 16000,
+                      {'png': str(tmp_path / 'x.png')}, point_bp=6000, tracks=tracks)
+    fig = captured['fig']
+    try:
+        for axis in (fig.axes[0], fig.axes[6], fig.axes[12]):
+            assert axis.get_xlim() == (0, 16000) and axis.get_ylim() == (16000, 0)
+            assert len(axis.get_xticks()) == len(axis.get_yticks()) == 0
+            assert len(axis.lines) == 1 and list(axis.lines[0].get_xdata()) == [6000, 6000]
+            box = axis.get_window_extent(fig.canvas.get_renderer())
+            assert box.width / box.height == pytest.approx(1, abs=1e-3)
     finally:
         plot.plt.close(fig)
 

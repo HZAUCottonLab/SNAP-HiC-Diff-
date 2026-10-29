@@ -524,20 +524,19 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
             norm = shared_norm(a, b, settings.colour_percentiles, signed)
             for row, values in enumerate((a, b)):
                 ax = axes['heatmaps'][row][col]
+                image = _draw(ax, values, start, end, norm, cmap, [], point_bp)
                 if norm is None:
                     ax.text(.5, .5, 'no data', ha='center', transform=ax.transAxes)
-                else:
-                    image = _draw(ax, values, start, end, norm, cmap, [], point_bp)
-                    if row == 0:
-                        _colourbar(figure, axes['colorbars'][col], image)
+                elif row == 0:
+                    _colourbar(figure, axes['colorbars'][col], image)
                 ax.set_box_aspect(1)
             axes['heatmaps'][0][col].set_title(title, fontsize=9, pad=2)
         for row, name in enumerate((sample_a, sample_b)):
             axes['heatmaps'][row][0].set_ylabel(name)
         delta = panels['delta']
         norm = shared_norm(delta, delta, settings.delta_percentiles, True)
+        image = _draw(axes['delta'], delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
         if norm is not None:
-            image = _draw(axes['delta'], delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
             _colourbar(figure, axes['colorbars'][6], image)
         else:
             axes['delta'].text(.5, .5, 'no data', ha='center', transform=axes['delta'].transAxes)
