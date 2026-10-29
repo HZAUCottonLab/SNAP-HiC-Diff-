@@ -135,12 +135,14 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         gaussian_box = axes[11].get_window_extent(renderer)
+        is_box = axes[13].get_window_extent(renderer)
         canvas_box = fig.bbox
         labels = [label for label in axes[13].get_yticklabels() if label.get_visible() and label.get_text()]
         assert labels
         for label in labels:
             box = label.get_window_extent(renderer)
             assert not box.overlaps(gaussian_box)
+            assert box.x0 >= is_box.x1
             assert canvas_box.x0 <= box.x0 and box.x1 <= canvas_box.x1
             assert canvas_box.y0 <= box.y0 and box.y1 <= canvas_box.y1
         assert [x.get_text() for x in axes[13].get_legend().get_texts()] == ['H1398', 'L134', 'L134 − H1398']

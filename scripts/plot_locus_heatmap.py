@@ -462,7 +462,7 @@ def geometry_report(figure, axes):
 
 
 def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, paths, point_bp, tracks):
-    figure = plt.figure(figsize=(14.75, 6.35))
+    figure = plt.figure(figsize=(15.10, 6.35))
     try:
         axes = layout_axes(figure)
         specs = [('Raw', 'raw', False, SEQUENTIAL_CMAP), ('Iced', 'iced', False, SEQUENTIAL_CMAP),
@@ -518,7 +518,7 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         is_ax.legend(fontsize=6, loc='best')
         is_ax.tick_params(labelsize=6)
         is_ax.yaxis.tick_right()
-        is_ax.tick_params(axis='y', pad=-6)
+        is_ax.tick_params(axis='y', pad=2)
         is_ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
         figure.suptitle(f"{locus.get('comparison', '')}  {locus.get('chrom', '')}:{start}-{end}  ·  {state_chip(locus)}  ·  Diff: filled Ln(O/E)", fontsize=9)
         report = geometry_report(figure, axes)
