@@ -227,6 +227,50 @@ These are partial pilot outputs, not the five-scale pilot acceptance or full
 benchmark completion. The dependency-gated audit40751786 remains the next
 scientific acceptance step.
 
+### Pilot accepted and remaining batches started — 2026-10-29 20:25 (+08)
+
+- **40749036 SUCCEEDED** naturally at20:13:53, after starting17:24:43:
+  10150 seconds (2h49m10s). No stop/restart was executed. All1660 comparison
+  rules completed and all415 final metric files were produced.
+- **40751786 SUCCEEDED**,20:13:56–20:14:19. The current
+  `support_v2/reports/pilot20_metrics_audit.json` passes20 loci/166 samples/
+  83 comparisons across all five scales, including166 original count hashes,
+  exact window coordinates, finite metrics and identity MSE=0/TW p=1.
+  The five scales contain4067/1992/1245/913/664 rows (8881 total), with
+  2140 identity rows and no nonfinite identity values. This receipt covers
+  the pilot only; full300 acceptance remains pending.
+- Measured phase wall times: shared2452-sample conversion45m41s,
+  manifest41s, pilot extraction1m27s, gap QC11m47s, windows20m03s,
+  comparison89m19s. Comparison planning lasted60m31s before the first
+  actual rule at19:45:04; subsequent execution took28m48s. Per-rule means
+  in `pilot20_throughput.tsv` include covariates5.579s, TW8.516s,
+  Gaussian9.339s and merge12.526s. These are rule durations, not total
+  phase wall times; shared conversion and full-pairs planning must not be
+  multiplied by15 to predict the optimized remaining run.
+- Reviewed integration was applied only after the pilot had terminated and
+  remaining40751850 was explicitly STOPPED with no startTime. The resulting
+  launcher exactly matches the reviewed staged script; `bash -n`,
+  `git diff --check` and the equality check passed. Its SHA256 is
+  `073f51382d81d2b701cd4c999367a3860a883f3b841c2d6271bfd252a80cde58`.
+  Commit **bcca3bec4b87087e237dbfd73e01263863aa6c83** records integration
+  and updated README evidence, following helper commit1794911.
+- **The operational hold is released.** Once its dependency passed,
+  40751850 had moved to PENDING despite the historical future schedule
+  trace. An explicit stop was accepted for this unstarted job at20:17:22.
+  Donau rejected changing schedule time in STOPPED state (that parameter
+  is modifiable only in WAITING), then accepted resume at20:23:15.
+  Authoritative scheduler state is **RUNNING**, startTime **20:23:30**.
+  Do not treat the old future timestamp in trace history as an active hold
+  or attempt to modify the now-live job.
+- The remaining job uses32CPU/64G and batches1–14 (280 loci/2286 samples/
+  1143 comparisons) through the same private workflow directory. Actual
+  optimized comparison-stage timing remains to be measured. Full audit
+  **40751856** and final stage **40751874** remain WAITING on their existing
+  successful dependencies. All300 loci/all five scales remain mandatory.
+- The user's original manifest hash still passes. Preexisting user changes
+  are preserved; `git diff --quiet 8aa34de HEAD -- Snakefile rules/ scripts/`
+  passes. No workflow lock was removed or bypassed.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
