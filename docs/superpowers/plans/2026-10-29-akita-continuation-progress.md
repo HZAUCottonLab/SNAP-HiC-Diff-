@@ -553,6 +553,67 @@ job40751874 were WAITING. The final dependency still requires40751856,
 loci, full300 input/metric acceptance, background, KNN/Meltron/candidate unions,
 six tables, two PNG/PDF curve types and final interpretation remain outstanding.
 
+### Ready20 IS launched with four final dependencies — 2026-10-30 02:53 (+08)
+
+The next explicit IS group is L00140–L00159,61 comparisons/122 samples,
+whose balanced extraction finished in b07 at02:18:18. It is disjoint from
+both accepted groups. A narrow copy in `early_is_loci140_159` retains the
+accepted source/selector/output guards and uses private
+`tmp/support_v2_early_is_loci140_159` state. Both prior successful receipts
+are checked against their actual selections and included in provenance.
+
+Compute preflight **40756595 SUCCEEDED**,02:41:22–02:42:21 (59s),
+agent-ARM-35:122 source hashes/geometries/markers, exact61 class-pair counts
+and only122 IS +122 merge +1 aggregate =245 steps. Independent spec and
+quality review approved the exact current scripts, with no findings.
+Receipt SHA256 is
+`5957c4c7c9c04f8019388e1180291ba7ee6eddd87b214961efb300406df49d81`.
+Reports, diffs and receipts are under `results/continuation_20261029/early_is_loci140_159/`.
+
+New job **40756662** was submitted WAITING on upstream40751850 success.
+The parent added its success condition to final40751874 while preserving
+40751856/40755980/40756364, verified the actual four-condition dependency
+and the new job's WAITING state, then released it to successful pilot40751786.
+It started02:52:03 and was RUNNING at02:52:37. Actual source checks passed;
+scientific output acceptance remains pending. The final job remains WAITING.
+`early_is_loci140_159/scheduler_handoff.txt` records the handoff, with current
+scheduler dependencies taking precedence over historical queued headers.
+
+Main40751850 finished b07 windows at02:52:18 and entered comparison.
+The accepted IS scope remains140 loci/866 samples; this new20-locus group
+must pass its own actual output audit. Upstream completed metric-file scope
+also remains140 loci until b07 comparison finishes; independent numerical
+acceptance remains pilot20 only, with full300 gates unchanged.
+
+### Ready20 IS accepted; combined IS scope160 loci — 2026-10-30 02:59 (+08)
+
+**40756662 SUCCEEDED**,02:52:03–02:57:33 (5m30s), agent-ARM-09,
+with all245 steps complete. Actual output audit passed122 samples,
+122 ten-distance manifests,1220 distinct per-sample bedGraphs and122 merged
+tables. Each table has2560 unique aligned chr1/4096-bp keys:312320 rows total.
+Merged values and NA positions match the original bedGraphs, preserving101260
+NA values; the final source/config/code/selector snapshot matches preflight.
+Run-receipt SHA256 is
+`452ace03b3fc368bc4dc9c98a780cf29d39697e9a9b875b96a1e29ba1ad847db`;
+output-audit SHA256 is
+`8ca3b366811031b1df4f179b52afdb35c04f1255a8ae6edd3d2861e294907b3e`.
+Receipt bindings and actual file hashes were checked, alongside terminal
+scheduler evidence in `early_is_loci140_159/scheduler_completion.txt`.
+
+The three disjoint accepted IS groups cover160 loci,494 comparisons,
+988 samples and2529280 rows. Full upstream metric-file completion remains
+140 loci/2865 files: at02:59:11 main40751850 was RUNNING in b07 comparison,
+with222/1620 steps observed. Its first actual comparison rule was02:57:06,
+after4m48s planning. Independent upstream numeric/source acceptance still
+covers pilot20 only. IS acceptance does not substitute for that full300 gate.
+
+Final40751874 remains WAITING with all four success conditions preserved:
+40751856,40755980,40756364,40756662. All three IS conditions are now satisfied;
+full audit40751856 still waits for the complete main job. Remaining upstream,
+background, KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve
+types and final interpretation are outstanding. No new reuse probe is claimed
+for the later groups; actual full downstream reuse will be checked in its run.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

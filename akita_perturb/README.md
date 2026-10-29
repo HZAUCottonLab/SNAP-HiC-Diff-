@@ -61,10 +61,18 @@ were terminated after this finding. The corrected version uses
   936960 merged rows; all303780 NA values were preserved and source/code/config
   hashes were unchanged. Together the two IS groups cover140 loci/866 samples
   and2216960 rows. This is IS acceptance, not full upstream metric acceptance.
-  Final job40751874 still requires all three jobs to succeed: full300
-  audit40751856, accepted first80 job40755980, and accepted next60 job40756364.
-  The scheduler dependency was verified before releasing
-  the new writer; the original queued wrapper's header is historical.
+- **40756662 succeeded**,02:52:03–02:57:33 (+08),5m30s, for the ready
+  L00140–L00159 group (61 comparisons/122 samples). Preflight40756595 and
+  independent review passed before launch. Its audit accepted122 ten-distance
+  manifests,1220 bedGraphs and312320 merged rows, preserving101260 NA values
+  and all source/config/code hashes. All three disjoint IS groups now cover
+  160 loci/988 samples/2529280 rows. Upstream numerical acceptance remains
+  pilot20 only; b07 comparison is still running, so complete upstream metric
+  files still cover140 loci.
+  Final job40751874 requires full300 audit40751856 and all three accepted IS
+  jobs40755980/40756364/40756662 to succeed. These scheduler dependencies were
+  verified before each new writer was released; queued-script headers are
+  historical.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
