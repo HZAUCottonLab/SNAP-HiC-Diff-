@@ -8,7 +8,9 @@
 
 **Tech Stack:** Python、NumPy、Pandas、SciPy、Cooler、Matplotlib、Snakemake、Donau；使用现有环境，禁止安装或升级共享环境。
 
-**Status:** 执行中。Tasks 1–4 已实现、验证并通过独立审查；Task 5 最终真实样例已生成、解码、通过控制代理目视检查并展示给用户。正在等待用户实际看图认可，批量尚未启动。
+**Status:** 出图、验收和说明文档完成。最终样式 `1b05353` 已应用到全部1572 loci/32批，1572PNG+1572PDF逐文件解码及全量来源/布局核对通过。旧两处长方形输出的6288张PNG/PDF已按核实清单删除，科学输入和来源记录保留。Wiki记录已保存并推送、待服务器汇总；Hindsight服务写入失败，摘要已保留待写回，不影响绘图交付。
+
+**2026-10-29 用户最终修订（优先于下文历史步骤）：** IS(H1398/L134)用虚线 `#66D3C0` / `#3C4252`，ΔIS用实线 `#fb8500`；边界对应配色，仅样本名，轨道高度0.3→0.225英寸（8:1）；上边界行不显示坐标，下边界行和IS的基因组横轴仅显示起点、中点、终点。科学计算不变。旧长方形热图按核实清单删除PNG/PDF，保留科学输入、来源表、manifest与日志。批准原文和样例绑定见 `evidence/visual-approval.md`。
 
 ## Global Constraints
 
@@ -21,10 +23,10 @@
 - 原样本 H1398/L134；前三列保留真实缺失，Fill 起填补 <=3 连续 gap，>3 保留；按完整样本染色体先判长度后裁剪。主滑窗默认阈值仍为 2。
 - Raw 保持全基因组 CPM 分母，样例也传全部 26 条染色体 raw Coolers；Ln(O/E)、robust Z-score、Gaussian、Diff 的既有定义保留，Diff=filled_L134−filled_H1398。
 - 真实有限 Ln(O/E)=0 是有效来源；缺失占位零不是来源；无有效来源则保留 NaN。最近邻加权距离不变。
-- 12 个处理热图及 1 个 Diff 均为 1:1；Diff 上排，IS 下排；12 个边界小面板为 6:1。
+- 12 个处理热图及 1 个 Diff 均为 1:1；Diff 上排，IS 下排；12 个边界小面板按最终用户修订为 8:1。
 - 每样本 raw/balanced × 4/8/20 kb 全纳入；完整包含时保留细分辨率中心，相同中心只画一次；同分辨率不同中心及仅部分重叠保留。
 - IS 窗口 32000 bp；原数值和 bin 起点坐标，ΔIS=L134−H1398；NA 断线。
-- SOURCE 与旧 `tmp/locus-heatmap-repair-20261028` 产物只读；输出按 example/production 隔离，样例不得放进生产 prune 根目录。
+- SOURCE 与旧 `tmp/locus-heatmap-repair-20261028` 的科学输入、表格与来源记录只读；用户授权删除的旧长方形 PNG/PDF 单独清单核实后删除并记录。新输出按 example/production 隔离，样例不得放进生产 prune 根目录。
 - 用户看图确认之前，仅生成指定真实单样例；允许合成数据测试，不运行真实多位点/全量绘图。
 - 单 worker 1 CPU、数值线程均为 1、驱动 2 CPU、最多 2 workers；运行前查队列和节点，依据实测峰值调整，不能靠盲增内存解决输入展开问题。
 - 提交只包括代码、测试、文档；图片、PDF、临时数据和原始结果不进入 Git。
@@ -312,7 +314,7 @@ def assert_geometry(figure, axes):
         assert box.width / box.height == pytest.approx(1.0, abs=1e-3)
     for ax in boundaries:
         box = ax.get_window_extent(renderer)
-        assert box.width / box.height == pytest.approx(6.0, abs=1e-3)
+        assert box.width / box.height == pytest.approx(8.0, abs=1e-3)
     assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
     for column in range(6):
         for row in range(2):
@@ -333,7 +335,7 @@ def layout_axes(figure):
         'heatmaps': [[axis(c, y, panel) for c in range(6)] for y in (3.55, 1.45)],
         'delta': axis(6, 3.55, panel),
         'is': axis(6, 1.45, panel),
-        'boundaries': [[axis(c, y, panel / 6) for c in range(6)] for y in (0.91, 0.43)],
+        'boundaries': [[axis(c, y, panel / 8) for c in range(6)] for y in (0.91, 0.43)],
         'colorbars': [axis(c, 5.52, 0.08) for c in range(7)],
     }
 ```
@@ -349,7 +351,7 @@ if point_bp is not None:
     axis.axvline(point_bp, color=POINT_COLOUR, linestyle='--', linewidth=0.8)
 ```
 
-两边界轨道分别绘制所属样本 `center_bp` 竖线；六列重复同一套 centers；所有轴 xlim 一致，底部标签为 kb。对 IS 使用 a/b/delta 序列原值，颜色分别 `#0072B2`、`#D55E00`、`#444444`，delta 为虚线，零基线浅灰，图例使用真实样本名。标题 `IS (32 kb)`、`Diff: L134 − H1398`，Diff 阶段在图注写 `filled Ln(O/E)`；空 IS 显示“no finite IS”并在诊断中标记，空边界显示空轨道。点线在 IS 也保留。不能把 `tracks=None` 当合法空数据。
+两边界轨道分别绘制所属样本 `center_bp` 竖线；六列重复同一套 centers；所有轴 xlim 一致，仅最下面边界行显示kb坐标，起点、中点、终点三个刻度。最终IS样式为 a/b 虚线 `#66D3C0` / `#3C4252`，delta 实线 `#fb8500`，原数组不变；边界使用对应样本色，仅样本名标签。零基线浅灰，图例使用真实样本名。标题 `IS (32 kb)`、`Diff: L134 − H1398`，Diff 阶段在图注写 `filled Ln(O/E)`；空 IS 显示“no finite IS”并在诊断中标记，空边界显示空轨道。点线在 IS 也保留。不能把 `tracks=None` 当合法空数据。
 
 保存前执行 geometry_report 和断言；`_save` 原子写入与异常关闭图对象的保证保留。把旧无边界交叉线测试调整为点线+轨道分别检查；验证所有图对象在成功/失败后关闭。
 
@@ -430,23 +432,23 @@ python scripts/render_locus_heatmap_example.py \
 
 记录真实 dsub ID、node、exit、MEM_MAX 和耗时；不将提交成功写成出图成功。
 
-- [x] **Step 3: 解码及科学验收。** 在计算节点用现有 Pillow `.load()` 及 PyMuPDF 打开并栅格化 PDF。检查 75×75、13 个相同 extents 的方形热图、12 个 6:1 轨道、点线71136000、全部新来源指纹、真实样本名及三条 IS。输出 H1398/L134 的完整原始 gap runs 和填补前后缺失分类，回答本区间到底有多少长 gap；比较 max_fill=2 与3的数组差异只作数值诊断，不额外渲染真实图。
+- [x] **Step 3: 解码及科学验收。** 在计算节点用现有 Pillow `.load()` 及 PyMuPDF 打开并栅格化 PDF。检查 75×75、13 个相同 extents 的方形热图、12 个最终8:1轨道、点线71136000、全部新来源指纹、真实样本名及三条 IS。输出 H1398/L134 的完整原始 gap runs 和填补前后缺失分类，回答本区间到底有多少长 gap；比较 max_fill=2 与3的数组差异只作数值诊断，不额外渲染真实图。
 
 - [x] **Step 4: 展示实际 PNG，附 PDF 与简短诊断。** 控制代理打开 PNG 和 PDF 栅格检查文字/图例/对齐；必要时修布局并重新测试、重出同一区间。给用户的验收对象必须是实际图片，不是计划、mockup 或测试截图。
 
-- [ ] **Step 5: 用户看图认可后记录批准。** 在 `STAGE/evidence/visual-approval.md` 记录真实用户消息/时间、认可的 PNG/PDF 哈希、渲染代码版本、科学绘图参数和轨道指纹。没有用户实际回复则停在此处；后续改变视觉或科学输出需更新样例再验收。用户只修改文档表述不要求重画。
+- [x] **Step 5: 用户看图认可后记录批准。** `STAGE/evidence/visual-approval.md` 已记录真实用户批准、已检阅 v3 的 PNG/PDF 哈希、最终样式 commit1b05353 及重绘后的哈希、科学参数和轨道指纹。用户明确授权完成列出的细节后直接批量；最终样式已内部核验，无需再次请求批准。
 
 ### Task 6: 获准后完整批量重绘和验收
 
-**Prerequisite:** Task 5 的实际图片获用户认可。现在只把这一阶段写入计划，不能提前提交生产作业。
+**Prerequisite:** 已满足。Task5 的实际图片获用户认可，用户明确授权完成最终细节后直接批量；最终细节已通过验证。
 
 **Files:** `STAGE/production/results/` 全新输出；`STAGE/evidence/` 验收记录；现有 cluster driver、auditor 与修复入口复用。
 
 **Interfaces:** 输入已批准 renderer/params/track fingerprint 及完整 primary 清单；输出每 locus PNG/PDF、批次 manifests、audit/decode/资源报告和最终文档。
 
-- [ ] **Step 1: 批量预览与清单核对。** 在计算节点运行 driver 的 preview 模式，确认仅下游绘图链、实际清单数量、原始 locus_id/事件字段不变，所有 source 都只读；确认 example 的 viewport 参数不在 production 配置中。旧图、样例图和生产新图属于三个独立根。
+- [x] **Step 1: 批量预览与清单核对。** 40741584 preview、40741611 来源身份核对通过；实际1572 loci/32 batches/26 chromosomes，原始12项身份和事件字段逐行一致，实际生产 batches.tsv 与独立生成清单逐字节相等。仅下游绘图链；example固定viewport不进入生产，旧图、样例图和生产新图为独立根。
 
-- [ ] **Step 2: 首批资源验收。** 在计算节点以相同专用 Snakefile/config/conda prefix 和 driver 的 cluster-generic 参数，目标只指定新生产根的 `batch_b0000.manifest.tsv`。采用现有每批50、worker1CPU；验收实际峰值与完整批输出后继续。首批不能使用样例的固定viewport，也不能从样例根复制图片冒充完整 locus。
+- [x] **Step 2: 首批资源验收。** 40741645的50个locus通过来源审计40741706和逐文件解码40741657；1CPU、169秒、1604MB。使用正常事件context，未使用样例固定viewport或复制样例图片。
 
 该计算节点脚本使用与 Task 6 Step 3 相同的环境设置、cwd，再执行如下命令；共享环境已在 Task 5 验证，不创建环境：
 
@@ -465,7 +467,7 @@ snakemake --snakefile Snakefile.locus_heatmap \
   -- tmp/locus-heatmap-layout-v2-20261029/production/results/multiscale/r4000/H1398_vs_L134/is_change/locus_heatmaps/batch_b0000.manifest.tsv
 ```
 
-- [ ] **Step 3: 增量完成全量。** 对同一生产根调用已修复的 driver render；已经验收的首批无需强制重画。生产 dsub 脚本正文：
+- [x] **Step 3: 增量完成全量。** 驱动40741728成功（agent-ARM-04，退出0，3282秒），增量完成剩余31批，保留首批。全部32个绘图worker均退出0，1CPU，峰值1046–1660MB。实际使用的生产dsub入口如下：
 
 ```bash
 #!/bin/bash
@@ -483,10 +485,10 @@ hostname
 
 用 `dsub -q arm -aa -R 'cpu=2'` 提交该驱动，日志用 %J；worker 最多2并行。失败定位真实日志再修复，重试仅影响所属 batch；不得因为看见内存报错就展开上游或无依据增核。
 
-- [ ] **Step 4: 全量验收。** 读取 scanner 实际清单 N，核对 N 个唯一 locus、N PNG+N PDF（配置为双格式时）、状态与 batch 数；逐文件 PNG load、PDF raster，不能只看文件头。逐 manifest 验证 config、轨道来源及 layout_version一致；所有 non-ok 单列处理，不能用总文件数掩盖占位图。抽查不同 chromosome/point_state、长 gap、最长视窗及末端裁剪的实际图片。
+- [x] **Step 4: 全量验收。** 实际1572唯一loci/32批/26染色体，全量审计1572ok，无失败/缺失/异常路径。40742050完整读取1572PNG并栅格化1572PDF，零错误。40742048核对全部1572条诊断：13个1:1热图、12个8:1轨道、原点和显示区间；每批Raw全基因组总量一致。控制代理实际检查10张生产PNG（五类状态、多个染色体、长gap、最长788kb及染色体末端裁剪）和生产PDF栅格，均正常。
 
-- [ ] **Step 5: 增量机制复核与交付。** 在合成隔离 fixture 验证单图删除只重绘所属 batch、no-op 不改图片和清理范围；真实全量做只读完整审计，不为了复测破坏已验收真实图片。确认 SOURCE/旧输出的受保护文件元数据及小文件哈希无变化，明确观察范围。交付实际总量、输出目录、作业/资源/解码证据；记录尚存的历史 balanced 上游文件限制，不称其为缺少 balanced 边界。
-- [ ] **Step 6: 收尾文档及记忆。** 更新 docs/locus-heatmaps.md、任务记录和真实证据；只提交代码/测试/说明。按项目授权入口写回 Wiki/Hindsight，区分 saved/pushed/applied，不将未来计划写成已完成。
+- [x] **Step 5: 增量机制复核与交付。** Task4已通过合成fixture的所属批次修复/no-op/清理范围回归；本轮真实全量只读审计通过，prune保留3144张新图、删除0。40741732按预先完整哈希清单删除两处旧长方形PNG/PDF共6288张、7608297508字节，保留manifest及科学来源；原保护基线只出现这些删除和64个直接父目录元数据变化。40742047对删除后的544项保护基线复核unchanged=true、differences={}。大文件采用元数据观察，选定小文本采用内容哈希；不宣称全量大文件重新哈希。balanced现有边界全部使用，历史上游追溯限制仍单独保留。
+- [x] **Step 6: 收尾文档及记忆写回状态。** docs/locus-heatmaps.md、规范、计划和运行记录已更新。Wiki客户端record返回saved，sync返回pushed（95a57ca36df96181e2f5c005f19198df5778afea），对应输入仍在unapplied_handoffs，明确为待服务器汇总。Hindsight MCP返回isError，未声称入队或保存成功；库外摘要保留于 `.superpowers/sdd/wiki-redesign-production-payload.json`。未修复或绕过此前损坏的共享记忆数据库。只提交说明文件，图片和临时数据不进入Git。
 
 ## 计划自检和执行方式
 
@@ -514,4 +516,8 @@ hostname
 - Task 5 初版：40739990 绘图成功（agent-ARM-39，退出 0，43 秒，1120 MB）；40740004 解码成功，40740003 受保护数据比较通过。控制代理实际查看 PNG/PDF 栅格后发现 IS 刻度标签压到相邻 Gaussian 热图，未交用户验收。
 - Task 5 第二版：`95c7413` 标签右移通过 19 项测试（40740051）及独立复审；40740080 实际重绘成功（44 秒，1120 MB），40740084 解码、40740083 受保护数据比较通过。实际图片复核发现刻度与 IS 右边框相交，继续增加画布右侧留白，不改变面板位置或科学数据。旧版图片及验收记录分别归档于 `evidence/v1`、`evidence/v2`。
 - Task 5 最终样例：`1931706` 增加右侧留白，19 项测试（40740112）及独立复审通过。40740122 实际绘图成功（agent-ARM-39，38 秒，1127 MB，退出 0）；40740127 PNG/PDF 解码成功，40740126 6832 项受保护数据比较通过。实际输出为 4530×1905 PNG 和单页 PDF；控制代理查看两种输出后，已展示给用户并发出看图验收问题。
-- 最终样例位于 `tmp/locus-heatmap-layout-v2-20261029/example/results/b0000/H1398_vs_L134_region_343_locus_2.png`（PDF 同名）。PNG SHA256 `9b305c855cde352d6278eb3760ab179ae66e795d9a0627ab52d9fd3765247ada`；PDF SHA256 `4ac65b266f77e7ed8687089d0010756957429e15705f7306e0bc1ac43a2e6cea`。科学数据及来源指纹与前两版一致。用户认可仍待收到；本记录不代表 Task 5 全部完成或 Task 6 获准。
+- v3样例PNG SHA256 `9b305c855cde352d6278eb3760ab179ae66e795d9a0627ab52d9fd3765247ada`；PDF SHA256 `4ac65b266f77e7ed8687089d0010756957429e15705f7306e0bc1ac43a2e6cea`。科学数据及来源指纹与前两版一致。用户随后认可整体布局并授权完成最后细节后直接批量；v3已归档到 `evidence/v3/`。
+- 最终样式 `1b05353`：25项定向测试通过40741569，独立审查无发现；实际样例重绘40741612成功（39秒，1127MB），解码40741623通过，控制代理检查PNG及PDF栅格。当前样例仍在 `tmp/locus-heatmap-layout-v2-20261029/example/results/b0000/H1398_vs_L134_region_343_locus_2.png`（PDF同名）；PNG SHA256 `b0b5a8a49cfa971aa356ab9b0778af18b42b0989128afaf95dea06d5c8f58718`，PDF SHA256 `04047fa78f56464693f102ea44c14becfc44967be1ddf29595758a8d9cc929d9`。
+- Task6首批：40741624驱动、40741645绘图worker均成功；worker1CPU、169秒、MEM_MAX1604MB。40741657逐文件解码50对PNG/PDF通过；40741706来源审计50ok、无缺失/错误。全量增量驱动40741728已提交，完成与全量验收仍待核实。
+- Task6最终验收：40741728成功，完整32批/1572loci。40742050完整解码1572PNG+1572PDF（357秒，1254MB），40742048全量几何/坐标/归一化诊断、40742047输入保护、40742049资源汇总均成功；全部worker退出0，峰值1046–1660MB。全量audit1572ok、prune保留3144删除0；控制代理已检查代表PNG及PDF。科学输入与保留来源记录未发现异常变化。
+- 旧图清理：40741732成功，按完整哈希清单删除两处旧PNG/PDF共6288个、7608297508字节；仅预期删除和64个父目录元数据变化，无额外删除或输入变化。详情见本轮 `evidence/old-rectangular-cleanup-receipt.json` 和 `old-rectangular-cleanup-verification.json`。
