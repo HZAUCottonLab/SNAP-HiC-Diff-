@@ -520,6 +520,39 @@ metric targets, with180 loci remaining. New60-locus IS output acceptance,
 full300 sources/metrics, background, downstream detectors, six score tables,
 both PNG/PDF curve types and final interpretation are still pending.
 
+### Next60 IS accepted and upstream reaches140 loci — 2026-10-30 02:19 (+08)
+
+**40756364 SUCCEEDED**,02:01:32–02:16:53 (15m21s), on agent-ARM-09,
+with all733 steps finished. The output audit passed all366 samples:
+366 ten-distance manifests,3660 distinct per-sample bedGraphs and366 merged
+tables, each2560 unique chr1/4096-bp keys, totaling936960 rows. Merged values
+and NA positions match the original bedGraphs;303780 NA values are preserved.
+The source/config/code/selector snapshot still matches the accepted preflight.
+`early_is_loci80_139/run.success.json` binds the actual DAG and output audit;
+its SHA256 is `276bb2ee83aeb18eb429a1d5cceaa00f3aba698f46fc667c8646699f1e316672`,
+and `outputs.audit.json` SHA256 is
+`09c769365889925e4fedba956b0d191f045bc2b1a994a04811083a94449e0e07`.
+
+Together with the disjoint accepted first80 group, scoped IS acceptance now
+covers140 loci,433 comparisons,866 samples and2216960 rows. No additional
+reuse test is claimed for the new group; first80's independent reuse evidence
+remains40755996, and the actual full downstream workflow is still pending.
+This IS output acceptance does not extend upstream numerical/source acceptance
+beyond the separately audited pilot20.
+
+Main job **40751850** finished b06 compare at02:16:21 and immediately started
+b07 extract. Fresh file-presence checks found no missing or empty targets in
+batches0–6:415/420/415/400/400/410/405, totaling2865 across140 loci.
+Batch6 took57m33s: extraction1m39s, a1s phase transition, gap QC13m24s,
+windows20m39s and compare21m50s. Comparison's first actual rule was01:59:20,
+giving4m49s planning and17m01s rule execution.
+
+At02:18:51,40751850 remained RUNNING, while full audit40751856 and final
+job40751874 were WAITING. The final dependency still requires40751856,
+40755980 and40756364 success; the latter two are now satisfied. Remaining160
+loci, full300 input/metric acceptance, background, KNN/Meltron/candidate unions,
+six tables, two PNG/PDF curve types and final interpretation remain outstanding.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
