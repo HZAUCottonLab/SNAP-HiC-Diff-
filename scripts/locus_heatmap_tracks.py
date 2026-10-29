@@ -81,18 +81,23 @@ def align_is(a, b, starts):
 
 
 def track_source_paths(source, sample_a, sample_b, chroms, window_bp, *, resolve_bedgraphs=True,
-                       validate_files=True):
-    """Return flat sample/signal/resolution/chrom/kind keys and canonical paths."""
+                       validate_files=True, canonical_paths=True):
+    """Resolve sources; preserve predictable rule paths when canonical_paths=False.
+
+    Runtime snapshots use canonical paths by default. Rules retain the source
+    root's relative spelling so Snakemake can match generated BED/manifests;
+    already-existing selected bedGraph targets are always canonical.
+    """
     source = Path(source)
     paths = {}
     for sample in (sample_a, sample_b):
         for signal in ('raw', 'balanced'):
             for resolution in (4000, 8000, 20000):
                 path = source / 'tad_boundaries' / f'{sample}.{resolution // 1000}kb.{signal}.boundaries.bed'
-                paths[f'{sample}/{signal}/{resolution}/*/boundary'] = str(path.resolve())
+                paths[f'{sample}/{signal}/{resolution}/*/boundary'] = str(path.resolve() if canonical_paths else path)
         for chrom in chroms:
             manifest = source / 'cworld_insulation' / sample / f'{sample}__{chrom}.is_manifest.tsv'
-            paths[f'{sample}/is/{window_bp}/{chrom}/manifest'] = str(manifest.resolve())
+            paths[f'{sample}/is/{window_bp}/{chrom}/manifest'] = str(manifest.resolve() if canonical_paths else manifest)
             if resolve_bedgraphs:
                 bedgraph = manifest_bedgraph(manifest, window_bp)
                 paths[f'{sample}/is/{window_bp}/{chrom}/bedgraph'] = str(bedgraph.resolve())

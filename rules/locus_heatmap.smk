@@ -34,12 +34,12 @@ HEATMAP_HELPERS = [SCRIPT_DIR + "/scripts/" + name for name in (
 def heatmap_track_inputs(comparison, selected=True):
     samples = heatmap_pair_samples(comparison)
     paths = track_source_paths(HEATMAP_SOURCE_OUTDIR, *samples, HEATMAP_CHROMS,
-                               LOCUS_HEATMAP.is_window_bp, resolve_bedgraphs=False)
+                               LOCUS_HEATMAP.is_window_bp, resolve_bedgraphs=False, canonical_paths=False)
     # Cold full-workflow DAGs retain predictable generated inputs without
     # trying to open manifests before their existing producer has run.
     if selected and all(Path(path).is_file() for key, path in paths.items() if key.endswith('/manifest')):
         paths = track_source_paths(HEATMAP_SOURCE_OUTDIR, *samples, HEATMAP_CHROMS,
-                                   LOCUS_HEATMAP.is_window_bp, validate_files=False)
+                                   LOCUS_HEATMAP.is_window_bp, validate_files=False, canonical_paths=False)
     return list(paths.values())
 
 
