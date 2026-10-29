@@ -758,6 +758,42 @@ unions, six tables, both PNG/PDF curve types, image inspection and final
 interpretation remain outstanding. Production code, accepted artifacts,
 live upstream script, user dirty files and workflow locks were preserved.
 
+### Upstream reaches200 loci; remaining IS batching — 2026-10-30 05:09 (+08)
+
+Main **40751850** finished b09 comparison at05:03:00, with1660/1660
+steps complete, and started b10 extraction. A fresh file-presence check found
+all targets in batches0–9 nonempty:415/420/415/400/400/410/405/405/405/415,
+totaling4090 files across200 loci. The remaining100 loci are still being
+processed. Independent upstream numerical/source acceptance remains pilot20;
+these presence checks do not replace full300 audit40751856.
+
+Batch9 ran04:06:42–05:03:00,56m18s: extraction1m33s, gap QC13m35s,
+windows20m37s and comparison20m33s. The first actual comparison rule began
+04:47:46, separating5m19s planning from15m14s execution. These are observed
+phase wall times, not a controlled whole-pipeline speedup measurement. The
+previously recorded gaps in per-rule CPU/memory statistics still apply.
+
+At05:09:05 the main job was RUNNING in b10 gap QC (extraction finished
+05:04:40);40751856 and40751874 were WAITING. Final40751874 still requires
+success of40751856 and all five accepted IS jobs:
+40755980/40756364/40756662/40756871/40757138. Accepted IS scope remains
+200 loci/1236 samples/3164160 rows, independent of the upstream file count.
+
+For the remaining IS work, prefer two larger explicit groups to reduce
+repeated preparation/review/scheduler overhead: L00200–L00239 after both
+b10 and b11 extraction writers actually finish, then L00240–L00299 after
+b12–b14 extraction writers finish. No future group has been prepared or
+launched at this milestone. Re-enumerate actual inputs when ready, preserve
+all prior receipt/selection bindings and disjointness checks, use private
+workflow state, and require compute preflight, independent review and a
+verified final-job success dependency before release. Scientific scope,
+algorithms and thresholds are unchanged; the main upstream job is unchanged.
+
+Full300 sources/6130 metrics, background, KNN/Meltron/candidate unions,
+six score tables, both PNG/PDF curve types, actual figure inspection and
+final interpretation/requirement audit remain outstanding. Implementation
+completion is distinct from completion of the benchmark execution plan.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

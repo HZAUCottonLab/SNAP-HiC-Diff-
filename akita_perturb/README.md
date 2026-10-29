@@ -45,8 +45,8 @@ were terminated after this finding. The corrected version uses
   content hashes. These safeguards passed 58 focused tests in **40753336**
   and independent rereview at commit **00eccd6**; they have not yet accepted
   the unfinished full300 outputs.
-- At 04:06:42 (+08), the pilot and upstream job **40751850** together completed
-  the first180 loci (3675 nonempty metric targets); only the first20 have independent numerical
+- At 05:03:00 (+08), the pilot and upstream job **40751850** together completed
+  the first200 loci (4090 nonempty metric targets); only the first20 have independent numerical
   acceptance so far. **40755980 succeeded**,00:44:55–01:02:21, calculating
   insulation for the completed first80 loci (500 samples) in a separate
   workdir. All ten-distance manifests, geometry, merged values/NA positions
@@ -74,22 +74,28 @@ were terminated after this finding. The corrected version uses
   manifests,1220 bedGraphs and312320 merged rows. All101260 NA values were
   preserved; numeric alignment and source/config/code/selector hashes passed.
   These four disjoint IS groups cover180 loci/1110 samples/2841600 rows.
-  Main40751850 finished batch8 comparison at04:06:42 and began batch9.
-  A fresh presence check found all3675 targets across batches0–8 nonempty;
-  the remaining120 loci are still being processed. Independent numerical
-  acceptance remains pilot20 only.
+  At that milestone, main40751850 had finished batch8 comparison at04:06:42
+  and begun batch9; all3675 targets across batches0–8 were nonempty.
 - **40757138 succeeded**,04:26:47–04:30:56 (+08),4m09s, for the ready
   L00180–L00199 group (63 comparisons/126 samples). Preflight40757115 and
   independent review passed before launch. The253-step run produced126
   ten-distance manifests,1260 distinct bedGraphs and322560 merged rows;
   all104580 NA values, numeric alignment and provenance hashes passed audit.
   Five disjoint IS groups now cover200 loci/1236 samples/3164160 rows.
-  Main40751850 is in batch9 windows; complete upstream metrics remain180
-  loci/3675 files, with independent numerical acceptance still pilot20 only.
+  Main40751850 subsequently finished batch9 comparison at05:03:00 and began
+  batch10 extraction. A fresh presence check found all4090 targets across
+  batches0–9 nonempty:200 loci complete,100 still being processed. Independent
+  upstream numerical acceptance remains pilot20 only. Batch9 took56m18s:
+  extraction1m33s, gap QC13m35s, windows20m37s and comparison20m33s.
   Final job40751874 requires full300 audit40751856 and all five accepted IS
   jobs40755980/40756364/40756662/40756871/40757138 to succeed. These scheduler dependencies were
   verified before each new writer was released; queued-script headers are
   historical.
+- The remaining IS work will use fewer explicit groups: L00200–L00239 after
+  both extraction batches finish, then L00240–L00299 after their extraction
+  writers finish. Each group still requires actual readiness, source/selector
+  checks, compute preflight, review and a verified final-job success dependency.
+  This changes scheduling only; scientific scope and thresholds are unchanged.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
   six score tables and exported curves are still pending. Code completion
   and pilot acceptance do not constitute completion of these outputs.
