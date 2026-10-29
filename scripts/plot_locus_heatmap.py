@@ -25,7 +25,7 @@ import cooler
 from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic, output_paths
 from locus_heatmap_config import parse_locus_heatmap_settings
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
-from sliding_window import _build_2d_gap_masks, global_robust_zscore
+from sliding_window import _build_2d_gap_masks, classify_gap_bins, global_robust_zscore
 
 SEQUENTIAL_CMAP = "YlOrRd"
 DIVERGING_CMAP = "RdBu_r"
@@ -33,7 +33,6 @@ MASKED_COLOUR = "0.85"
 BOUNDARY_COLOUR = "white"
 POINT_COLOUR = "black"
 DIAGONAL_SKIP = 1
-HARD_GAP_BINS = 3
 
 
 class MissingWeightError(RuntimeError):
@@ -58,6 +57,7 @@ class BatchCache:
     def __init__(self):
         self.coolers = {}
         self.matrices = {}
+        self.gap_cache = {}
 
     def cooler(self, path):
         handle = self.coolers.get(path)
@@ -77,7 +77,31 @@ class BatchCache:
             matrix = self.matrices[key] = sp.load_npz(path).tocsr()
         return matrix
 
+    def gap_classes(self, path, chrom, chrom_size, resolution, max_fill_bins):
+        key = (path, chrom, chrom_size, resolution, max_fill_bins)
+        if key not in self.gap_cache:
+            self._release_chromosomes_other_than(chrom)
+            if resolution <= 0 or chrom_size < 0:
+                raise ValueError("invalid chromosome grid")
+            table = pd.read_csv(path, sep="\t")
+            if not {"chrom", "bin_start", "bin_end"}.issubset(table.columns):
+                raise ValueError("invalid gap TSV columns")
+            mask = np.zeros((chrom_size + resolution - 1) // resolution, dtype=bool)
+            for row in table.itertuples(index=False):
+                if row.chrom != chrom:
+                    raise ValueError("gap chromosome mismatch")
+                start, end = row.bin_start, row.bin_end
+                if (not np.isfinite(start) or not np.isfinite(end) or start < 0
+                        or start % resolution or start >= chrom_size
+                        or end != min(start + resolution, chrom_size)):
+                    raise ValueError("gap grid mismatch")
+                mask[int(start) // resolution] = True
+            self.gap_cache[key] = classify_gap_bins(mask, max_fill_bins=max_fill_bins)
+        return self.gap_cache[key]
+
     def _release_chromosomes_other_than(self, chrom):
+        for key in [key for key in self.gap_cache if key[1] != chrom]:
+            del self.gap_cache[key]
         for key in [key for key in self.matrices if key[1] != chrom]:
             del self.matrices[key]
 
@@ -267,9 +291,36 @@ def fill_gaps_vectorized(sub_oe, gap_mask):
     return _finalize(result)
 
 
-def build_panels(ln_oe, gap_mask, sigma):
+def fill_gaps_classified(ln_oe, short_bins, hard_bins):
+    values = np.asarray(ln_oe, dtype=float)
+    n = len(short_bins)
+    if values.shape != (n, n) or len(hard_bins) != n:
+        raise ValueError("classified gap grid mismatch")
+    short_bins = np.asarray(short_bins, dtype=bool)
+    hard_bins = np.asarray(hard_bins, dtype=bool)
+    if np.any(short_bins & hard_bins):
+        raise ValueError("short and hard gap bins overlap")
+    hard = hard_bins[:, None] | hard_bins[None, :]
+    short = short_bins[:, None] | short_bins[None, :]
+    positions = np.arange(n)
+    diagonal = np.abs(positions[:, None] - positions[None, :]) <= DIAGONAL_SKIP
+    excluded = hard | diagonal
+    sources = np.isfinite(values) & ~excluded
+    targets = (short | ~np.isfinite(values)) & ~excluded
+    result = values.copy()
+    result[~np.isfinite(result) | excluded] = np.nan
+    if sources.any() and targets.any():
+        yy, xx = _nearest_source_indices(sources, targets)
+        result[targets] = values[yy, xx]
+    elif targets.any():
+        result[targets] = np.nan
+    return result
+
+
+def build_panels(ln_oe, gap_mask, sigma, *, gap_classes=None):
     """Derive Fill gap, Z-score and Gaussian exactly as sliding_window does."""
-    filled = fill_gaps_vectorized(ln_oe, gap_mask)
+    filled = (fill_gaps_vectorized(ln_oe, gap_mask) if gap_classes is None
+              else fill_gaps_classified(ln_oe, *gap_classes))
     zscore = global_robust_zscore(filled)
     nan_mask = np.isnan(zscore)
     temp = zscore.copy()

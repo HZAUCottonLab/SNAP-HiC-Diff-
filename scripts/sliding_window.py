@@ -114,45 +114,23 @@ def _fill_gaps_2d_nearest(sub_oe, gap_bin_mask):
     return filled
 
 
+def classify_gap_bins(gap_bin_mask, *, max_fill_bins=2):
+    mask = np.asarray(gap_bin_mask, dtype=bool)
+    if mask.ndim != 1 or isinstance(max_fill_bins, bool) or not isinstance(max_fill_bins, int) or max_fill_bins < 0:
+        raise ValueError("invalid gap mask or max_fill_bins")
+    short = np.zeros(mask.size, dtype=bool)
+    hard = np.zeros(mask.size, dtype=bool)
+    edges = np.diff(np.r_[False, mask, False].astype(np.int8))
+    for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+        (short if end - start <= max_fill_bins else hard)[start:end] = True
+    return short, hard
+
+
 def _build_2d_gap_masks(gap_bin_mask, n):
-    """
-    Analyze consecutive gap runs on the **1D** gap_bin_mask, then construct 2D masks.
-
-    IMPORTANT — dimensionality semantics:
-    gap_bin_mask[k] = True  →  row k AND column k are gap regions.
-    Position (i, j) belongs to run [start, end) iff i∈[start,end) OR j∈[start,end).
-
-    Returns two n×n boolean masks:
-        fill_cand_2d : positions in a 1-2 consecutive gap run
-        hard_mask_2d : positions in a 3+ consecutive gap run
-    """
-    fill_cand_2d = np.zeros((n, n), dtype=bool)
-    hard_mask_2d = np.zeros((n, n), dtype=bool)
-
-    # Find consecutive runs in gap_bin_mask
-    runs = []  # list of (start, end, length)
-    j = 0
-    while j < n:
-        if gap_bin_mask[j]:
-            start = j
-            while j < n and gap_bin_mask[j]:
-                j += 1
-            runs.append((start, j, j - start))
-        else:
-            j += 1
-
-    for start, end, run_len in runs:
-        if run_len <= 2:
-            target = fill_cand_2d
-        else:
-            target = hard_mask_2d
-
-        # Row side: any column, rows in [start, end)
-        target[start:end, :] = True
-        # Column side: any row, columns in [start, end)
-        target[:, start:end] = True
-
-    return fill_cand_2d, hard_mask_2d
+    if len(gap_bin_mask) != n:
+        raise ValueError("gap mask length mismatch")
+    short, hard = classify_gap_bins(gap_bin_mask)
+    return short[:, None] | short[None, :], hard[:, None] | hard[None, :]
 
 
 def _interpolate_2d_nearest(fill_input, target_mask, fallback=0.0):
