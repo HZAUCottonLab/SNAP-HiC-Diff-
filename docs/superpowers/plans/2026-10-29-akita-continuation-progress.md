@@ -78,6 +78,35 @@ bin; its existing one-count empty-row repair/ICE masking is recorded separately
 from the full cohort's 256-bin geometry. Full upstream/downstream reruns have
 not yet started; launcher compute preflight is next after recovery succeeds.
 
+### Corrected inputs accepted and pilot running — 2026-10-29 17:27 (+08)
+
+- Fixes and the versioned launcher are committed as **675f618**. Preexisting
+  user edits remain unstaged.
+- **40749020 SUCCEEDED**,17:09:08–17:18:33 (+08),565 seconds: all2452
+  references/counts generated, hictk/hash/grid/support checks passed,300
+  identity pairs are equal, and all2048 unsupported pixels per sample remain
+  zero-count. The original raw source hashes are unchanged.
+- The original named1,000,000 bp pilot's separate mask-preserving reference
+  passes raw Pearson **0.9141859790**, detrended **0.9389370458** and delta
+  **0.9692673403**, keeping the original0.85 threshold. Its control has243
+  finite ICE weights and2 masked weights; this limitation is reported.
+  Evidence: `results/support_v2/reports/roundtrip_acceptance.json` and
+  `counts_geometry_audit.json`.
+- Full versioned manifest/pairs/config were generated after those gates.
+  **40749026 SUCCEEDED**,17:18:59–17:19:42 (+08),43 seconds. Its real
+  compute-node dry run selected the new paths and private working directory;
+  the first extraction DAG includes2452 conversions and the private manifest.
+- **40749036** started17:24:43 (+08), observed RUNNING with conversion logs,
+  for the first20 loci at all five scales via
+  `support_v2_pilot.sh`. The shared conversion phase prepares the entire
+  cohort's mcool files because production manifest generation requires all
+  samples; only batch0 then proceeds through extraction/window comparison.
+  This is not a claim that the20-locus pilot or full benchmark has completed.
+- After successful pilot verification, continue batches1–14 using the same
+  immutable full config/private working directory, then regenerate truth,
+  backgrounds and all downstream scoring. The original user's manifest hash
+  is saved in `support_v2/reports/original_manifest.sha256` for rechecking.
+
 ## Verified inputs and upstream computation
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).
