@@ -712,6 +712,52 @@ dependency. Remaining120 upstream loci, full300 audit, backgrounds,
 KNN/Meltron/candidate unions, six score tables, both PNG/PDF curve types,
 actual image inspection and final interpretation remain outstanding.
 
+### Ready L00180–L00199 IS accepted; cumulative200 loci — 2026-10-30 04:32 (+08)
+
+This explicit group contains63 scored/identity comparisons and126 samples:
+20 identity,20 CTCF insertion,20 random deletion and3 CTCF motif-masking
+pairs, excluding random_insert. Its b09 extraction writers finished04:08:15.
+Preflight **40757115 SUCCEEDED**,04:17:54–04:18:50 (56s),agent-ARM-35,
+2CPU/8GB:126 stable sources/markers/geometry, exact253-step IS-only DAG,
+and all four accepted selection/receipt bindings passed. Their1110-sample
+mutually disjoint union does not overlap the new group. Independent spec and
+quality review approved with no actionable findings. New operational output
+checks explicitly require1260 distinct resolved bedGraph files across all
+samples and322560 total merged rows; existing numeric/NA checks are retained.
+Preflight-receipt SHA256:
+`02d23fd78943baa52a0d81bc193f9abd7f5e81e5888e91910d338e0ef4622ffb`.
+
+The parent submitted **40757138** initially WAITING on main40751850,
+added its success to final40751874 while preserving40751856/40755980/
+40756364/40756662/40756871, verified the actual six-way AND and NEWstill
+WAITING, then released it to successfulpilot40751786. The verified expression:
+`(40757138=SUCCEEDED)&&((40756871=SUCCEEDED)&&((40756662=SUCCEEDED)&&((40756364=SUCCEEDED)&&((40755980=SUCCEEDED)&&(40751856=SUCCEEDED)))))`.
+Fresh ARM resource checks supported32CPU/64GB with free128CPU nodes.
+
+**40757138 SUCCEEDED**,04:26:47–04:30:56 (4m09s),agent-ARM-24,
+all253 steps complete. Actual audit accepted126 ten-distance manifests,
+1260 distinct bedGraphs and126 merged tables×2560 unique aligned rows,
+total322560 rows. All104580 NA positions and numeric values match original
+bedGraphs, with source/config/code/selector hashes unchanged. The parent
+verified actual receipt/hash bindings, aggregate counts and terminal state.
+Run-receipt SHA256:
+`325ae218e2df44799ff5a66308a2d762e261b4416791482296926877c49b7a09`;
+output-audit SHA256:
+`cec2c67c6e3d2a16b137b303709758007b29fe3e8dd6cc6abbd9e7c5583f910d`.
+All reports, diffs, logs and scheduler handoff/completion evidence are under
+`results/continuation_20261029/early_is_loci180_199/`.
+
+Five disjoint accepted IS groups total200 loci,618 comparisons,1236 samples
+and3164160 rows. At04:32:16 main40751850 remained RUNNING in b09 windows
+(gapQC finished04:21:50). Complete upstream files remain180 loci/3675
+metrics; independent numerical/source acceptance remains pilot20. All five
+IS success conditions are met, but full audit40751856 and final40751874 are
+WAITING. Later groups' reuse still requires the actual full downstream check.
+Remaining120 upstream loci, full300 audit, background, KNN/Meltron/candidate
+unions, six tables, both PNG/PDF curve types, image inspection and final
+interpretation remain outstanding. Production code, accepted artifacts,
+live upstream script, user dirty files and workflow locks were preserved.
+
 ## Verified inputs and upstream computation (historical version)
 
 - Full upstream job **40709273** succeeded on 2026-10-28 at 19:17 (+08).

@@ -73,13 +73,21 @@ were terminated after this finding. The corrected version uses
   independent review passed; the exact245-step run produced122 ten-distance
   manifests,1220 bedGraphs and312320 merged rows. All101260 NA values were
   preserved; numeric alignment and source/config/code/selector hashes passed.
-  Four disjoint IS groups now cover180 loci/1110 samples/2841600 rows.
+  These four disjoint IS groups cover180 loci/1110 samples/2841600 rows.
   Main40751850 finished batch8 comparison at04:06:42 and began batch9.
   A fresh presence check found all3675 targets across batches0–8 nonempty;
   the remaining120 loci are still being processed. Independent numerical
   acceptance remains pilot20 only.
-  Final job40751874 requires full300 audit40751856 and all four accepted IS
-  jobs40755980/40756364/40756662/40756871 to succeed. These scheduler dependencies were
+- **40757138 succeeded**,04:26:47–04:30:56 (+08),4m09s, for the ready
+  L00180–L00199 group (63 comparisons/126 samples). Preflight40757115 and
+  independent review passed before launch. The253-step run produced126
+  ten-distance manifests,1260 distinct bedGraphs and322560 merged rows;
+  all104580 NA values, numeric alignment and provenance hashes passed audit.
+  Five disjoint IS groups now cover200 loci/1236 samples/3164160 rows.
+  Main40751850 is in batch9 windows; complete upstream metrics remain180
+  loci/3675 files, with independent numerical acceptance still pilot20 only.
+  Final job40751874 requires full300 audit40751856 and all five accepted IS
+  jobs40755980/40756364/40756662/40756871/40757138 to succeed. These scheduler dependencies were
   verified before each new writer was released; queued-script headers are
   historical.
 - Full 300-locus source/metric acceptance, background, downstream detectors,
