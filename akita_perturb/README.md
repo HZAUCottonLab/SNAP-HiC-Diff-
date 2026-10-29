@@ -31,6 +31,24 @@ The dated evidence and remaining work are recorded in
 Audit JSON and the successful test report (`pytest_green.xml`) are under
 `akita_perturb/results/continuation_20261029/`.
 
+Additional plan acceptance checked **all 2452 source cool files** with hictk:
+integer, nonnegative counts, no empty rows, identical local 4096 bp bin grids,
+and 300 identical identity-arm pairs (`counts_geometry_audit.json`). Job
+40739167 completed this inventory but failed its subsequent fidelity check
+because an inherited temporary-directory path did not exist on the compute
+node. With `TMPDIR=/tmp`, job **40739280 succeeded**: 26 reconstruction tests
+(including the new cross-locus coordinate regression) passed; the original
+pilot's raw round-trip Pearson was **0.9191**, above the plan's 0.85 gate.
+The separately reported detrended correlation was 0.9443 and perturbation-delta
+correlation was 0.9763 (`roundtrip_acceptance.json`).
+
+Full-cohort **window-level** tables are already available in
+`results/scores300_window_only/`: 75 class/scale/detector rows, 560
+effect-stratified AUROC rows and 25 identity-control rows. All five TW
+operating-point identity FPRs are zero. Its table 3 explicitly remains
+`awaiting_knn_stage`; these tables do not establish final-union performance.
+The MSE effect curve has been rendered as PNG/PDF and visually inspected.
+
 ## Components
 
 ```
@@ -181,6 +199,15 @@ and never invoke it while another workflow is active. Its throughput report
 (`results/bench_throughput.tsv`) describes the upstream metric rules, not the
 completed downstream pipeline.
 
+The original 20-locus throughput table is preserved in Git at
+`8aa34de:akita_perturb/results/bench_throughput.tsv`; a copy is under
+`results/continuation_20261029/bench20_throughput_from_8aa34de.tsv`. It covers
+84 comparisons and 168 sample jobs. Its `wall_s` column sums job durations
+within a rule; it is not the elapsed duration of the whole run. The later
+working throughput table contains the full-run aggregate. Simulation resume
+job 40705952 succeeded in 7441 seconds; full upstream job 40709273 took
+63209 seconds. The simulation figure excludes earlier interrupted attempts.
+
 The generated manifest, pairs and configuration must cover the **full index**
 before downstream continuation. These commands run inside a compute job:
 
@@ -320,8 +347,8 @@ windows by a metric and takes the top k) from an **operating point**
 (`tw@0.05`, a fixed significance threshold). Earlier pilot measurements found
 that `tw@0.05` fired on every perturbed window; perfect recall in that setting alone does not show discrimination.
 Read the top-k rows for ranking and the `tw` row for the measured behavior of
-the fixed p-value threshold. Full-data operating-point results remain to be
-scored.
+the fixed p-value threshold. Full-cohort window-level results are available
+in `results/scores300_window_only`; final-union results remain pending.
 
 **`table2_effect_auroc.csv` -- does the metric rank effect size correctly?**
 AUROC of each metric against `row_effect_max`, binned by effect magnitude, with
@@ -356,6 +383,35 @@ Reports the fraction of identity loci with at least one candidate, along with
 candidate counts. Its FPR unit is **locus**, so it is distinct from table 4's
 window FPR. These two tables are optional outputs of `--candidate-dir` and
 have not yet been measured for the full downstream run.
+
+## Curves and final acceptance
+
+`scripts/plot_benchmark.py` reads the CSVs without rerunning scoring. It exports
+`effect_auroc_MSE.{png,pdf}` and `knn_MSE_enrichment.{png,pdf}`, with a
+`plot_manifest.json` recording inputs, cohort counts and rendering status.
+Effect and P-value bins are categorical; missing measurements remain gaps.
+The enrichment figure shows observed affected-window fractions, without a
+posterior-FDR interpretation or independence-based confidence intervals.
+The current protocol pads truth regions by 50 kb on each side.
+
+Run inside a compute job after scoring:
+
+```bash
+python akita_perturb/scripts/plot_benchmark.py \
+  --scores akita_perturb/results/scores300
+```
+
+`jobs/finish_report.sh` checks all six tables, their class/scale denominators,
+all five KNN metrics' complete window coverage, identity statistics and the
+input/fidelity acceptance records, then renders both curves. Job **40739299**
+was submitted with the dependency `40738806=SUCCEEDED`; it must succeed and
+its figures be inspected before declaring full benchmark completion.
+
+The continuation from commit `8aa34de` does not change the main `Snakefile`,
+`rules/` or `scripts/`. Earlier branch work includes the legacy log2 passthrough
+support and a generic sample-name parsing fix in `scripts/compute_oe_matrix.py`
+(commit `62b9bf9`); those precede this continuation. Benchmark samples use the
+ordinary integer-count path.
 
 ## Known limits
 

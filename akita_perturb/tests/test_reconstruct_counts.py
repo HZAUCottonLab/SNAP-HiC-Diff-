@@ -151,6 +151,54 @@ def test_write_counts_cool_rejects_empty_rows(tmp_path):
         write_counts_cool(counts, str(tmp_path / "bad.cool"))
 
 
+def test_different_loci_share_local_bins_and_preserve_counts_and_offsets(tmp_path):
+    """Locus offsets belong in provenance; comparable .cools share local bins."""
+    import cooler
+    import h5py
+    import pandas as pd
+
+    bin_size = 4096
+    loci = [
+        (20_971_520, np.array([
+            [0, 0, 3, 5],
+            [0, 0, 7, 11],
+            [3, 7, 0, 0],
+            [5, 11, 0, 0],
+        ], dtype=np.int64)),
+        (67_108_864, np.array([
+            [0, 0, 13, 17],
+            [0, 0, 19, 23],
+            [13, 19, 0, 0],
+            [17, 23, 0, 0],
+        ], dtype=np.int64)),
+    ]
+    bins_by_locus = []
+    for offset, counts in loci:
+        out = tmp_path / f"locus_{offset}.cool"
+        write_counts_cool(
+            counts, str(out), bin_size=bin_size, chrom="chr1",
+            chrom_offset=offset,
+        )
+        cool = cooler.Cooler(str(out))
+        bins = cool.bins()[:]
+        chromosome_length = counts.shape[0] * bin_size
+        assert cool.chromsizes.to_dict() == {"chr1": chromosome_length}
+        assert len(bins) == counts.shape[0]
+        assert bins["start"].iloc[0] == 0
+        assert bins["end"].iloc[-1] == chromosome_length
+        assert (bins["end"] - bins["start"] == bin_size).all()
+        np.testing.assert_array_equal(bins["end"].iloc[:-1], bins["start"].iloc[1:])
+        bins_by_locus.append(bins)
+
+        with h5py.File(out, "r") as handle:
+            assert handle.attrs["genomic_offset"] == offset
+        readback = cool.matrix(balance=False)[:]
+        assert readback.dtype == np.int64
+        np.testing.assert_array_equal(readback, counts)
+
+    pd.testing.assert_frame_equal(bins_by_locus[0], bins_by_locus[1])
+
+
 def test_remove_distance_baseline_zeroes_each_diagonal_mean():
     """The check compares like with like: every diagonal becomes mean-zero."""
     from akita_perturb.scripts.check_roundtrip import remove_distance_baseline

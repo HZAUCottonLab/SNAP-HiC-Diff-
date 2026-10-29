@@ -74,3 +74,39 @@ test phase failed and must not be cited as an overall successful job.
    updated in `akita_perturb/README.md`.
 
 No main workflow rule or script has been changed by this continuation.
+
+## Requirement audit and additional acceptance
+
+- Task 1 original raw Pearson gate is now freshly verified on the named pilot:
+  **0.919131 >= 0.85**. Separately, detrended absolute correlation is 0.944266
+  and perturbation-delta correlation 0.976275. Evidence:
+  `results/continuation_20261029/roundtrip_acceptance.json` (under `akita_perturb`).
+- Task 2/5 full source inventory: **2452/2452** cool files pass hictk validation,
+  integer/nonnegative/symmetric/no-empty-row checks and exactly the same
+  chr1:0–1048576 bin grid. All 300 identity-arm pairs have identical matrix
+  digests. Evidence: `counts_geometry_audit.json`.
+- Acceptance job **40739167** completed the inventory and window-only scoring,
+  then failed because inherited `TMPDIR` referenced a login-node-only path.
+  No failed scientific threshold is hidden by this environment failure.
+- Follow-up job **40739280 succeeded** after setting `TMPDIR=/tmp`: all 26
+  reconstruction tests, including the new explicit cross-locus bins regression,
+  passed; the original and additional fidelity gates passed; the first effect
+  curve was exported to PNG/PDF and visually inspected.
+- Task 4 historical throughput recovered from commit `8aa34de` without changing
+  the preexisting dirty full-run throughput file. The archived table records
+  84 comparison jobs and 168 sample jobs; per-rule `wall_s` is a sum of job
+  durations, not whole-run elapsed time. Simulation resume job 40705952 exited
+  0 after 7441 seconds; full upstream job 40709273 used 63209 seconds.
+- Task 7 window-only scores now exist under `results/scores300_window_only/`:
+  table 1 has 75 complete rows, table 2 has 560 rows, table 4 has 25 rows.
+  All five identity TW FPRs are 0. Table 3 remains explicitly pending here.
+- Original-plan curve deliverables were absent from the CSV-only evaluator.
+  `scripts/plot_benchmark.py` now exports effect-stratified MSE AUROC and KNN
+  MSE hit-rate/enrichment curves. Full enrichment rendering awaits full KNN.
+- Dependent job **40739299** (`40738806=SUCCEEDED`) will strictly check six
+  final tables and complete KNN coverage, then export both curves. Its pending
+  state is not evidence of a completed report.
+- Containment is measured against pre-continuation `8aa34de`. Earlier plan-era
+  commit `62b9bf9` fixed generic sample-name parsing in the main script; earlier
+  passthrough support also remains. Do not claim the entire feature branch
+  has no main-workflow changes relative to master.

@@ -11,6 +11,7 @@ source /share/home/xhhuang24/biosoft/miniconda3/etc/profile.d/conda.sh
 conda activate /share/home/xhhuang24/biosoft/miniconda3/envs/snaphic
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 export TF_NUM_INTRAOP_THREADS=2 TF_NUM_INTEROP_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=/tmp
 AKITA_TEST_TMP=$(mktemp -d /tmp/akita-verify.XXXXXX)
 akita_perturb/.venv/bin/python -m pytest akita_perturb/tests -q -p no:cacheprovider \
     --basetemp "$AKITA_TEST_TMP" \
