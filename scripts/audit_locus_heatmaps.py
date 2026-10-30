@@ -14,6 +14,7 @@ from locus_heatmap_common import (BATCH_COLUMNS, MANIFEST_COLUMNS, STATUSES, out
 from locus_heatmap_config import parse_locus_heatmap_settings
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
 from locus_heatmap_tracks import track_inputs_sha256, track_source_paths
+from filter_locus_heatmap import selection_is_current
 
 
 def _table(path, columns):
@@ -43,6 +44,10 @@ def audit(batches, manifests, effective_config, root):
                                            config['chroms'], settings.is_window_bp)
         if current_tracks != config['track_source_paths']:
             raise ValueError('track sources differ from effective configuration; refresh snapshot')
+        selection = root / 'locus_filter_summary.json'
+        if selection.exists() and not selection_is_current(selection, config,
+                source_paths(config['source_outdir'], config['comparison'], config['resolution'])['primary']):
+            raise ValueError('selection inputs changed; refresh filter and scan before plotting or pruning')
         hashes = {'config_sha256': sha256(effective_config),
             'track_inputs_sha256': track_inputs_sha256(current_tracks),
             'layout_version': settings.layout_version,

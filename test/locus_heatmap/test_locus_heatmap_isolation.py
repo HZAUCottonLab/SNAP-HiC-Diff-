@@ -226,7 +226,7 @@ def _assert_isolated(root, text):
     assert "threads: 80" not in text
     workers = [json.loads(line) for line in (root / "workers.jsonl").read_text().splitlines()]
     assert workers
-    assert {r["rule"] for r in workers} <= {"scan_locus_heatmap", "plot_locus_heatmap_batch"}
+    assert {r["rule"] for r in workers} <= {"filter_locus_heatmap", "scan_locus_heatmap", "plot_locus_heatmap_batch"}
     for worker in workers:
         assert worker["returncode"] == 0, worker["output"]
         assert worker["threads"] == 1

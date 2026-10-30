@@ -1,8 +1,20 @@
 # Locus heatmaps: prepare, inspect, render and repair
 
-The dedicated entry `Snakefile.locus_heatmap` draws the existing primary loci. It has only effective-configuration, scan, plot and prune rules; audit runs explicitly in the compute driver before pruning. Missing analysis inputs stop this entry. Use the main `Snakefile` for upstream analysis.
+The dedicated entry `Snakefile.locus_heatmap` selects and draws existing primary loci. It has only effective-configuration, filter, scan, plot and prune rules; audit runs explicitly in the compute driver before pruning. Missing analysis inputs stop this entry. Use the main `Snakefile` for upstream analysis.
 
-Each primary locus gets PNG and PDF output. Fifty loci form one deterministic batch; the original stable locus identity and point-state round-robin assignment are preserved. The `tracks_v2` figure has twelve square Raw, Iced, Ln(O/E), Fill gap, Z-score and Gaussian panels, a square Diff above the IS curves, and twelve boundary panels with width:height 8:1. Raw CPM uses totals from all configured chromosomes, the two sample rows share each stage's colour scale, and Diff is filled B minus filled A. The normal viewport adds 300 kb context to each event, clips to the shorter sample chromosome, rounds inward and excludes an incomplete terminal bin.
+Each selected primary locus gets PNG and PDF output. Fifty loci form one deterministic batch; the original stable locus identity and point-state round-robin assignment are preserved. The `tracks_v2` figure has twelve square Raw, Iced, Ln(O/E), Fill gap, Z-score and Gaussian panels, a square Diff above the IS curves, and twelve boundary panels with width:height 8:1. Raw CPM uses totals from all configured chromosomes, the two sample rows share each stage's colour scale, and Diff is filled B minus filled A. The normal viewport adds 300 kb context to each event, clips to the shorter sample chromosome, rounds inward and excludes an incomplete terminal bin.
+
+## 绘图前的位点筛选
+
+主入口和专用绘图入口都按 `原始 boundary_annotated primary → filter_locus_heatmap → scan_locus_heatmap → 绘图 → audit/prune` 衔接。筛选只决定绘图清单，原始 IS-change loci、边界分类表及完整来源验证保持原样。
+
+1. 根据已完成的边界分类，剔除 `point_state == not_at_boundary` 的位点；lost/gained 等其余六类都进入下一步。
+2. 在每条 IS-change loci 记录的 `summit` 读取 A、B 的 IS；summit 缺失时使用 `event_start`。使用与热图相同的 `is_window_bp`（默认 32000）及精确 bin 起点，不以邻近 bin 代替。A/B IS 或差值缺失、非有限时，以 `missing_is` 原因剔除。
+3. 对每个比较对分别汇集所有染色体的有效边界位点，按 `abs(IS_B - IS_A)` 从大到小排序，剔除末尾 `floor(N × drop_lowest_delta_is_percent / 100)` 个。默认配置为 `locus_heatmap.drop_lowest_delta_is_percent: 20.0`，表示剔除排序后的后 20%，并非固定 ΔIS 阈值。并列时按固定的染色体、区间、region/rank、locus ID 顺序优先保留靠前记录，保证剔除数量和重跑结果一致。
+
+每个 `locus_heatmaps/` 目录新增 `filtered_loci.tsv`、`excluded_loci.tsv` 和 `locus_filter_summary.json`。清单保留原始字段和 locus ID，并记录筛选坐标、A/B IS、ΔIS、绝对值、比较对内排名及保留/剔除原因。`batches.tsv` 只包含筛选后位点；修改比例会自动重新筛选并更新批次。比例允许 0–100：0 仍会移除无边界或缺失 IS 的记录，100 则不产生绘图批次。空清单沿用现有保护措施，不自动清空旧图目录。
+
+摘要中的 `selection_inputs_sha256` 绑定原始注释、IS 文件内容及筛选参数。计算节点驱动在获取绘图批次前核对该指纹，IS 文件即使保留旧时间戳也会触发重新筛选。审计发现旧筛选清单时会停止绘图验收及清理，避免以新图片掩盖旧入选集合；单纯缺图仍按原批次修复。
 
 The sample IS curves are dashed, using `#66D3C0` for the upper sample and `#3C4252` for the lower sample; DeltaIS is solid `#fb8500`. Boundary lines use the corresponding sample colours. Boundary row labels contain only the actual sample names. Only the lower boundary row displays genomic coordinates. Every visible genomic x axis, including IS, labels exactly the viewport start, midpoint and end, in kb. The boundary height is 0.225 inches, 75% of the initial 0.3-inch sample design.
 

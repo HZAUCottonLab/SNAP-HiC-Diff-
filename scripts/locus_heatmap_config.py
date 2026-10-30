@@ -47,6 +47,19 @@ def _positive_float(value: Any, name: str) -> float:
     return result
 
 
+def parse_drop_percent(value: Any) -> float:
+    name = 'drop_lowest_delta_is_percent'
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _invalid(f'{name} must be a finite number from 0 to 100')
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise _invalid(f'{name} must be a finite number from 0 to 100') from error
+    if not isfinite(result) or not 0 <= result <= 100:
+        raise _invalid(f'{name} must be a finite number from 0 to 100')
+    return result
+
+
 def _percentiles(value: Any, name: str) -> tuple[float, float]:
     raw = _sequence(value, name)
     if len(raw) != 2:
@@ -78,6 +91,7 @@ class LocusHeatmapSettings:
     max_fill_gap_bins: int = 3
     is_window_bp: int = 32000
     layout_version: str = 'tracks_v2'
+    drop_lowest_delta_is_percent: float = 20.0
 
 
 def parse_locus_heatmap_settings(
@@ -153,4 +167,5 @@ def parse_locus_heatmap_settings(
         max_fill_gap_bins=max_fill,
         is_window_bp=is_window,
         layout_version=layout_version,
+        drop_lowest_delta_is_percent=parse_drop_percent(raw.get('drop_lowest_delta_is_percent', 20.0)),
     )

@@ -268,6 +268,7 @@ locus_heatmap:
   max_bins: 2000              # refuse absurdly wide windows
   max_fill_gap_bins: 3
   is_window_bp: 32000
+  drop_lowest_delta_is_percent: 20.0  # rank |IS_B-IS_A|; drop weakest 20% of boundary loci
   layout_version: tracks_v2
 
 # ============================================================================

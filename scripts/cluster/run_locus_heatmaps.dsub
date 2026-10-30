@@ -105,6 +105,22 @@ else
     AUDIT_REPORT="${HEATMAP_ROOT}/audit_report.json"
     # Refresh the checkpoint and scientific configuration before reading identities.
     run_snakemake -- "$BATCHES"
+    # Snakemake freshness can miss changed IS bytes when input mtimes are
+    # restored. Re-select before discovering owners, including an empty set.
+    ANNOTATED="${SOURCE_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/${COMPARISON}_is_change_loci.boundary_annotated.tsv"
+    if "$PREBUILT_ENVIRONMENT/bin/python" "$WORKDIR/scripts/filter_locus_heatmap.py" \
+        --annotated "$ANNOTATED" --config "$SNAPSHOT" \
+        --summary "$HEATMAP_ROOT/locus_filter_summary.json" --check-inputs; then
+        SELECTION_EXIT=0
+    else
+        SELECTION_EXIT=$?
+    fi
+    if [[ $SELECTION_EXIT -eq 2 ]]; then
+        run_snakemake --forcerun filter_locus_heatmap -- "$BATCHES"
+    elif [[ $SELECTION_EXIT -ne 0 ]]; then
+        echo "ERROR: selection input check failed; drawing stopped" >&2
+        exit "$SELECTION_EXIT"
+    fi
     mapfile -t MANIFESTS < <("$PREBUILT_ENVIRONMENT/bin/python" - "$BATCHES" "$HEATMAP_ROOT" <<'PY'
 import sys
 from pathlib import Path

@@ -65,6 +65,15 @@ bedGraph bin start as Meltron `viewpoint` and verifies that every complete
 bedGraph bin has exactly that width, so Meltron infers the configured
 resolution rather than a midpoint-derived half-resolution.
 
+Before locus heatmaps, the workflow removes primary loci classified as
+`not_at_boundary`, then excludes the weakest 20% ranked by absolute summit
+ΔIS (B−A), pooling chromosomes within each comparison. Missing summits use
+`event_start`; missing IS values are reported separately. Adjust
+`locus_heatmap.drop_lowest_delta_is_percent` in `config/config.yaml` to change
+the percentage. Selection lists and counts are saved alongside the heatmaps;
+the original IS-change loci and boundary classifications are preserved.
+See [the heatmap workflow guide](docs/locus-heatmaps.md) for ranking details.
+
 ### Multiscale window-analysis contract
 
 At the 4 kb production resolution, the configured window scales are:

@@ -1,17 +1,21 @@
 # Render one comparable Hi-C figure per boundary-annotated rearrangement locus.
 #
-# Architecture: checkpoint + one job per batch.
+# Architecture: filter -> checkpoint -> one job per batch -> audit/prune.
 #
-# Step 1 — checkpoint scan_locus_heatmap:
-#   Reads the boundary-annotated primary loci and writes batches.tsv, which
+# Step 1 — filter_locus_heatmap:
+#   Removes no-boundary and missing-IS loci, then the weakest configured
+#   percentage ranked by absolute summit delta IS, per comparison.
+#
+# Step 2 — checkpoint scan_locus_heatmap:
+#   Reads filtered_loci.tsv and writes batches.tsv, which
 #   assigns a deterministic batch id to every locus.
 #
-# Step 2 — rule plot_locus_heatmap_batch (per batch):
+# Step 3 — rule plot_locus_heatmap_batch (per batch):
 #   One compute-node job per batch of `loci_per_batch` loci, serially inside.
 #   Job count is ceil(N / loci_per_batch) with no command-line flags.
 #   Figure files are side effects whose names depend on the data.
 #
-# Step 3 — rule prune_locus_heatmaps (per comparison):
+# Step 4 — rule prune_locus_heatmaps (per comparison):
 #   Depends on every batch manifest and deletes figures no current manifest
 #   declares, so the directory always matches the current locus set.
 
@@ -28,7 +32,8 @@ HEATMAP_CHROMS = LOCUS_HEATMAP_CONTEXT["CHROMS"]
 LOCUS_HEATMAP_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
 HEATMAP_HELPERS = [SCRIPT_DIR + "/scripts/" + name for name in (
     "locus_heatmap_workflow.py", "locus_heatmap_config.py", "locus_heatmap_common.py",
-    "plot_is_change_loci.py", "locus_heatmap_tracks.py", "convert_cworld_IS_to_meltron_IS.py")]
+                   "plot_is_change_loci.py", "locus_heatmap_tracks.py", "convert_cworld_IS_to_meltron_IS.py",
+                   "is_boundary_point_state.py", "filter_locus_heatmap.py")]
 
 
 def heatmap_track_inputs(comparison, selected=True):
@@ -95,9 +100,42 @@ rule effective_locus_heatmap_config:
         write_json_if_changed(Path(output.snapshot), effective_heatmap_config(payload['config'], payload['comparison']))
 
 
-checkpoint scan_locus_heatmap:
+rule filter_locus_heatmap:
     input:
         annotated=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+        tracks=lambda w: heatmap_track_inputs(w.comparison),
+        script=SCRIPT_DIR + "/scripts/filter_locus_heatmap.py",
+        loader=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        helpers=HEATMAP_HELPERS,
+    output:
+        retained=LOCUS_HEATMAP_ROOT + "/filtered_loci.tsv",
+        excluded=LOCUS_HEATMAP_ROOT + "/excluded_loci.tsv",
+        summary=LOCUS_HEATMAP_ROOT + "/locus_filter_summary.json",
+    log:
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/filter.log",
+    benchmark:
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/benchmark/locus_heatmap/filter.tsv",
+    threads: 1
+    conda:
+        "../env/SNAP-HiC-Diff.yaml"
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p "$(dirname "{log}")"
+        python "{input.script}" \
+            --annotated "{input.annotated}" \
+            --config "{input.config}" \
+            --retained "{output.retained}" \
+            --excluded "{output.excluded}" \
+            --summary "{output.summary}" \
+            > "{log}" 2>&1
+        """
+
+
+checkpoint scan_locus_heatmap:
+    input:
+        annotated=rules.filter_locus_heatmap.output.retained,
         script=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
         config=rules.effective_locus_heatmap_config.output.snapshot,
         helpers=HEATMAP_HELPERS,

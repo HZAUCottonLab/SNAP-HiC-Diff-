@@ -100,8 +100,9 @@ def _prune_dry_run(tmp_path, batch_ids):
     return completed, completed.stdout + completed.stderr
 
 
-def test_rules_file_declares_the_three_stages():
+def test_rules_file_declares_the_four_stages():
     rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
+    assert "rule filter_locus_heatmap:" in rules
     assert "checkpoint scan_locus_heatmap:" in rules
     assert "rule plot_locus_heatmap_batch:" in rules
     assert "rule prune_locus_heatmaps:" in rules
@@ -116,12 +117,12 @@ def test_batch_rule_is_one_job_per_batch_with_serial_loci():
     assert "--batch-id" in block
 
 
-def test_scan_rule_consumes_the_annotated_table():
+def test_scan_rule_consumes_the_filtered_table():
     rules = (REPO / "rules" / "locus_heatmap.smk").read_text()
     block = rules.split("\ncheckpoint scan_locus_heatmap:", 1)[1].split(
         "\nrule plot_locus_heatmap_batch:", 1
     )[0]
-    assert 'annotated_locus_path(w.comparison, "primary")' in block
+    assert 'annotated=rules.filter_locus_heatmap.output.retained' in block
     assert "--annotated" in block
     assert '--config "{input.config}"' in block
 

@@ -20,7 +20,7 @@ def normalize_heatmap_cli(config, cli_overrides):
     heatmap = cli_overrides.get("locus_heatmap", {})
     if isinstance(heatmap, dict):
         for field in ("enabled", "loci_per_batch", "context_bp", "resolution", "dpi", "max_bins", "max_fill_gap_bins", "is_window_bp",
-                      "colour_percentiles", "delta_percentiles"):
+                      "colour_percentiles", "delta_percentiles", "drop_lowest_delta_is_percent"):
             if field not in heatmap:
                 continue
             value = heatmap[field]
