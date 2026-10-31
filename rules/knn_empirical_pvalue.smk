@@ -58,7 +58,7 @@ rule knn_empirical_pvalue:
             --comparison "{wildcards.comparison}" \
             --input "{input.merged}" \
             --background "{input.background}" \
-            --config config/config.yaml \
+            --config {EFFECTIVE_CONFIG_PATH:q} \
             --resolution-bp {params.resolution} \
             --window-bins {params.window_bins} \
             --step-bins {params.step_bins} \

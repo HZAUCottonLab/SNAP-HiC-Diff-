@@ -1,5 +1,33 @@
 # SNAP-HiC-Diff
 
+## 301 份材料的分阶段运行
+
+队列运行使用 `scripts/cluster/run_cohort301.dsub`；它仍调用本仓库的
+Snakemake、cluster-generic 和 dsub 规则。固定运行记录在
+`outputs/cohort301-20261031/`，科学结果共享项目主目录的 `results/`。
+先执行 `is`，再执行 `prepare`、`pilot`、`compare`、`audit`；`all` 按此顺序自动推进，
+任一前置验收失败即停止。最终位点热图每批最多 50 个位点，旧 KNN 染色体图默认关闭。
+
+```bash
+export CONDA_PREFIX_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda
+export COHORT_RUN_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/cohort301-20261031
+# 只检查任务图，零提交：
+DRY_RUN=1 bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is
+# 在准备与审阅通过后，提交计算节点控制器：
+dsub -q arm -aa -R 'cpu=4' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" all
+```
+
+材料和比较结果的状态分别位于运行目录的 `status/samples-*.tsv` 与
+`status/compare-b*.tsv`，事件和作业命令位于 `status/events.jsonl`、`targets/*.argv.json`。
+同一命令可续跑，Snakemake 与真实产物审计共同决定跳过哪些结果。不要在控制器或其
+worker 运行时改动执行 checkout。账户存储额度确认后写入 `resource_policy.json` 的
+`storage_budget_bytes`（剩余额度），或在确认无用户配额时设置 `no_user_storage_quota: true`；
+未确认额度时控制器在完成 pilot 后暂停全量比较，保留已完成的计算。
+
+主结果为每对的 `*_is_change_loci.boundary_annotated.tsv` 与
+`tad_boundary_events/*.boundary_events.tsv` / `*.boundary_point_map.tsv`。
+方向固定为字典序 A → B；primary 与 preliminary 分开，数值结果不因绘图筛选而删除。
+
 **SNP-Aware Pipeline for Hi-C Differential Analysis**
 
 A Snakemake-based bioinformatics workflow for detecting differential chromatin interactions in Hi-C sequencing data. Processes multi-resolution `.mcool` contact map files through normalization, sliding-window decomposition, gap detection, and statistical comparison.

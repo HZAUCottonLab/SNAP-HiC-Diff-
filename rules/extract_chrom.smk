@@ -9,7 +9,7 @@
 checkpoint extract_and_balance_sample:
     input:
         mcool = lambda w: get_sample_mcool(w.sample),
-        manifest_check = "data/manifest_mcool.tsv",
+        manifest_check = ancient(MCOOL_MANIFEST) if config.get("cohort_run_dir") else MCOOL_MANIFEST,
     output:
         manifest = OUTDIR + "/logs/extract_balance/{sample}.done",
         cool_files = expand(

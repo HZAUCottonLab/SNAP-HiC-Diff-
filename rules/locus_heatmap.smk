@@ -87,6 +87,38 @@ def locus_batch_manifests(wildcards):
     return expand(root + "/batch_{batch_id}.manifest.tsv", batch_id=batch_ids)
 
 
+
+if config.get("cohort_sample_baselines"):
+    rule verify_locus_heatmap_provenance:
+        input:
+            primary=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+            preliminary=lambda w: heatmap_annotated_locus_path(w.comparison, "preliminary"),
+            events=lambda w: heatmap_boundary_event_path(w.comparison),
+            point_map=HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{comparison}.boundary_point_map.tsv",
+            matching=HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{comparison}.matching_qc.tsv",
+            boundaries_a=lambda w: heatmap_unified_boundary_path(w.comparison, 0),
+            boundaries_b=lambda w: heatmap_unified_boundary_path(w.comparison, 1),
+            baseline_a=lambda w: config["cohort_sample_baselines"] + "/" + heatmap_pair_samples(w.comparison)[0] + ".json",
+            baseline_b=lambda w: config["cohort_sample_baselines"] + "/" + heatmap_pair_samples(w.comparison)[1] + ".json",
+        output:
+            report=HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{comparison}.locus_heatmap_provenance.json",
+        params:
+            script=SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py",
+            configuration=config["effective_config_path"],
+            source=HEATMAP_SOURCE_OUTDIR,
+            boundaries=config["cohort_sample_baselines"],
+            output_dir=HEATMAP_SOURCE_OUTDIR + "/tad_boundaries",
+        threads: 2
+        conda: "../env/SNAP-HiC-Diff.yaml"
+        shell:
+            r"""
+            python {params.script:q} --config {params.configuration:q} \
+              --source-outdir {params.source:q} --comparison {wildcards.comparison:q} \
+              --sample-baselines {params.boundaries:q} --output-dir {params.output_dir:q} \
+              --report {output.report:q}
+            """
+
+
 rule effective_locus_heatmap_config:
     input:
         helpers=HEATMAP_HELPERS,

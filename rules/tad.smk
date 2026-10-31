@@ -5,7 +5,7 @@ wildcard_constraints:
 
 rule prepare_tad:
     input:
-        manifest="data/manifest_mcool.tsv",
+        manifest=ancient(MCOOL_MANIFEST) if config.get("cohort_run_dir") else MCOOL_MANIFEST,
         mcool=lambda wc: get_sample_mcool(wc.sample),
     output:
         ready=OUTDIR + "/tad_prepare/{sample}.{resolution_label}.{signal}.ready",

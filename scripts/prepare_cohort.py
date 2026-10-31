@@ -20,7 +20,7 @@ def prepare(source_dir, run_dir, batch_size=100):
     config.update(yaml.safe_load((repo / "config/chroms.yaml").read_text()))
     root = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff")
     config.update(manifest=str(run / "manifest.tsv"), mcool_manifest=str(run / "manifest_mcool.tsv"),
-                  outdir=str(root / "results"), tmpdir=str(root / "tmp"), cohort_run_dir=str(run))
+                  outdir=str(root / "results"), tmpdir=str(root / "tmp"), cohort_run_dir=str(run), cohort_reuse_tads=True)
     config["tad"]["run_root"] = str(root / "results/tad_runs")
     config["knn_significant_heatmap"]["enabled"] = False
     config["locus_heatmap"].update(enabled=True, loci_per_batch=50)

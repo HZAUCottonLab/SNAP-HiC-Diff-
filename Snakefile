@@ -16,6 +16,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(workflow.snakefile))
 import sys
 
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
+from cohort_catalog import read_catalog
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from locus_heatmap_config import parse_locus_heatmap_settings
@@ -51,6 +52,8 @@ TAD_D_CONFIG_JSON = json.dumps(TAD.d, sort_keys=True)
 
 
 # Derived paths
+MCOOL_MANIFEST = config.get("mcool_manifest", "data/manifest_mcool.tsv")
+EFFECTIVE_CONFIG_PATH = config.get("effective_config_path", "config/config.yaml")
 OUTDIR = config["outdir"]
 RESOLUTION = config["resolution"]
 TMP = config["tmpdir"]
@@ -134,20 +137,11 @@ def get_chroms():
     return CHROMS
 
 
-def get_sample_mcool(sample):
-    """Get mcool path for a sample.
-    
-    Reads data/manifest_mcool.tsv if it exists (output of convert_to_mcool),
-    otherwise falls back to the original config manifest.
-    Raises KeyError if sample not found in the active manifest.
-    """
-    if os.path.exists("data/manifest_mcool.tsv"):
-        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
-    else:
-        manifest = pd.read_csv(config["manifest"], sep="\t")
-    row = manifest[manifest["sample_id"] == sample].iloc[0]
-    return row["cool_uri"]
+SAMPLE_MCOOLS, COMPARISON_PAIRS, COMPARISON_SAMPLES = read_catalog(config)
 
+
+def get_sample_mcool(sample):
+    return SAMPLE_MCOOLS[sample]
 
 
 def get_sample_pairs():
@@ -176,27 +170,15 @@ else:
 # ==============================================================================
 
 def get_comparison_pairs():
-    """Load comparison pairs from config."""
-    pairs_file = config.get("window_compare", {}).get("pairs_file", "data/window_compare_pairs.yaml")
-    if os.path.exists(pairs_file):
-        with open(pairs_file, "r") as f:
-            data = yaml.safe_load(f)
-            return data.get("comparisons", [])
-    return []
+    return COMPARISON_PAIRS
 
 
 def get_window_compare_pairs():
-    """Get list of comparison names for window_compare."""
-    return [p["name"] for p in get_comparison_pairs()]
+    return list(COMPARISON_SAMPLES)
 
 
 def get_pair_samples(comparison):
-    """Get sample_a and sample_b for a given comparison name."""
-    pairs = get_comparison_pairs()
-    for p in pairs:
-        if p["name"] == comparison:
-            return p["sample_a"], p["sample_b"]
-    return None, None
+    return COMPARISON_SAMPLES[comparison]
 
 
 def get_comparison_is_file(comparison, member_index):
@@ -221,7 +203,8 @@ include: "rules/knn_significant_heatmap.smk"
 include: "rules/compute_IS.smk"
 include: "rules/meltron.smk"
 include: "rules/is_change.smk"
-include: "rules/tad.smk"
+if not config.get("cohort_reuse_tads", False):
+    include: "rules/tad.smk"
 include: "rules/is_boundary_annotation.smk"
 if LOCUS_HEATMAP.enabled:
     LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
@@ -232,7 +215,7 @@ if LOCUS_HEATMAP.enabled:
 # ==============================================================================
 
 COMMON_ALL_OUTPUTS = [
-    "data/manifest_mcool.tsv",
+    MCOOL_MANIFEST,
     OUTDIR + "/validated/manifest.validated.tsv",
 ] + expand(
     OUTDIR + "/logs/extract_balance/{sample}.done", sample=SAMPLES

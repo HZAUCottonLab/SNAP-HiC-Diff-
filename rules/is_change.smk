@@ -29,7 +29,7 @@ rule build_is_change_candidates:
         python "{params.script}" \
             --knn-enriched {input.knn_enriched} \
             --meltron-merged {input.meltron_merged} \
-            --config config/config.yaml \
+            --config {EFFECTIVE_CONFIG_PATH:q} \
             --out-candidates "{output.candidates}" \
             --out-union-tsv "{output.union_tsv}" \
             --out-union-bed "{output.union_bed}" \
@@ -73,7 +73,7 @@ rule call_is_change_loci:
             --is-b "{input.is_b}" \
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \
-            --config config/config.yaml \
+            --config {EFFECTIVE_CONFIG_PATH:q} \
             --out-primary "{output.primary}" \
             --out-preliminary "{output.preliminary}" \
             --out-masked "{output.masked}" \
@@ -131,7 +131,7 @@ rule plot_is_change_loci:
             --candidate-regions "{input.regions}" \
             --is-a "{input.is_a}" \
             --is-b "{input.is_b}" \
-            --config config/config.yaml \
+            --config {EFFECTIVE_CONFIG_PATH:q} \
             --outdir "$(dirname "{output.manifest}")" \
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \

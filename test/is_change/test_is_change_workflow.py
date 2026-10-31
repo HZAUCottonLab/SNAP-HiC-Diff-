@@ -53,6 +53,6 @@ def test_is_change_rules_aggregate_ordered_scale_inputs_to_shared_targets():
     assert rules.count("--cool-b {input.cool_b}") == 2
 
     assert rules.count('conda:\n        "../env/SNAP-HiC-Diff.yaml"') == 3
-    assert rules.count("--config config/config.yaml") == 3
+    assert rules.count("--config {EFFECTIVE_CONFIG_PATH:q}") == 3
     assert "logs/is_change" in rules
     assert "_candidate_regions.tsv" not in rules

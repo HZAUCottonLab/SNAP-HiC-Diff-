@@ -23,7 +23,7 @@ rule unify_tad_boundaries:
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/unify_tad_boundaries.py",
-        config="config/config.yaml",
+        config=EFFECTIVE_CONFIG_PATH,
         benchmark_dir=OUTDIR + "/benchmark/is_boundary",
     conda:
         "../env/SNAP-HiC-Diff.yaml"
@@ -69,7 +69,7 @@ rule call_tad_boundary_events:
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/call_tad_boundary_events.py",
-        config="config/config.yaml",
+        config=EFFECTIVE_CONFIG_PATH,
         benchmark_dir=OUTDIR + "/benchmark/is_boundary",
         sample_a=lambda w: get_pair_samples(w.comparison)[0],
         sample_b=lambda w: get_pair_samples(w.comparison)[1],
@@ -128,7 +128,7 @@ rule annotate_is_change_boundaries:
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/annotate_is_change_boundaries.py",
-        config="config/config.yaml",
+        config=EFFECTIVE_CONFIG_PATH,
         benchmark_dir=OUTDIR + "/benchmark/is_boundary",
     conda:
         "../env/SNAP-HiC-Diff.yaml"
@@ -177,7 +177,7 @@ rule permute_is_boundary_association:
     threads: 1
     params:
         script=SCRIPT_DIR + "/scripts/permute_is_boundary_association.py",
-        config="config/config.yaml",
+        config=EFFECTIVE_CONFIG_PATH,
         benchmark_dir=OUTDIR + "/benchmark/is_boundary",
     conda:
         "../env/SNAP-HiC-Diff.yaml"

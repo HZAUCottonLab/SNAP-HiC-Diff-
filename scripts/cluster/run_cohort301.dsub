@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#DSUB -n SNAPHiCDiff_cohort301
+#DSUB -q arm
+#DSUB -aa
+#DSUB -R 'cpu=4'
+#DSUB -o logs/cluster/cohort301_%J.out
+#DSUB -e logs/cluster/cohort301_%J.err
+set -euo pipefail
+WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export PATH=/share/home/xhhuang24/biosoft/miniconda3/bin:$PATH
+export CONDA_PREFIX_DIR="${CONDA_PREFIX_DIR:-/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda}"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 CONDA_OFFLINE=true
+cd "$WORKDIR"
+mkdir -p logs/cluster
+exec python "$WORKDIR/scripts/cohort_runner.py" "$@"

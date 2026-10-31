@@ -189,7 +189,7 @@ def event_differences(events, boundaries, comparison, samples):
 
 def resolve_mcool(config, sample, resolution, repo_root=None):
     repo_root = Path(repo_root) if repo_root is not None else REPO
-    manifest = Path(repo_root) / 'data/manifest_mcool.tsv'
+    manifest = Path(config.get('mcool_manifest', Path(repo_root) / 'data/manifest_mcool.tsv'))
     if not manifest.exists():
         manifest = Path(config['manifest'])
         if not manifest.is_absolute():
@@ -441,9 +441,14 @@ def main(argv=None):
         parser.add_argument('--' + option, required=True)
     parser.add_argument('--code-provenance', help='submission snapshot directory for workers without Git')
     parser.add_argument('--reuse-recovery-report', help='verify small tables using an explicitly bound existing recovery baseline')
+    parser.add_argument('--sample-baselines', help='cohort sample-scoped hashes; verify fresh pairs without recovering or rehashing mcools')
     parser.add_argument('--point-map-edge-distance-convention', choices=('nearest', 'legacy_min_endpoint'),
                         default='nearest', help='explicit historical metadata replay; current nearest-edge semantics are the default')
-    return recover(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    if args.sample_baselines:
+        from cohort_provenance import verify_pair
+        return verify_pair(args)
+    return recover(args)
 
 
 if __name__ == '__main__':
