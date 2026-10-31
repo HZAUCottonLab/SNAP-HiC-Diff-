@@ -150,7 +150,7 @@ def test_is_targets_are_shared():
 
 - [ ] **模拟 IS 阶段。** `DRY_RUN=1 bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is`；确认材料集合为缺失的 265 份及明确记录的坏缓存，比较对任务数为零，旧 36 份未无谓重算。
 - [ ] **验证主机身份与离线前缀。** 在主机环境运行 `id`、`djob -u xhhuang24 -ps 5`、`dqueue`；用固定前缀执行 `bash scripts/conda_envs.sh verify`。隔离环境失败时换主机执行通道，不 chmod 集群配置。
-- [ ] **先运行一个缺失材料。** 选 H1387，完整完成矩阵、26 个 IS 染色体作业和一个汇总；记录 CPU、峰值内存、耗时及磁盘量，不只测一个窗口。
+- [ ] **全部缺失材料并行入图（2026-10-31 用户修正）。** 将审计后缺失的全部 265 份材料一次交给同一个 Snakemake 任务图，最多并行 64 个作业。每个材料的矩阵准备完成后，立即放行其 26 个染色体 IS 作业；每个作业内复用矩阵计算 10 种距离，最后独立合并。取消“先等 H1387 全部 IS 完成”的前置门槛，记录资源与耗时但不阻塞其他材料。已有 36 份合格 IS 复用；后续 3 对比较试跑保持原安排。
 - [ ] **补齐其余材料。** 使用 `dsub -q arm -aa -R 'cpu=4' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is` 提交控制器。worker 资源沿用规则声明；初始最多 8 个并发作业，仅在实际配额可容纳时使用。
 - [ ] **验收。** `python scripts/audit_cohort.py --run-dir "$COHORT_RUN_DIR" --stage is` 返回零；301 份汇总、7,826 份染色体清单、78,260 个清单所指十尺度 bedGraph 齐全。剩余 265 份对应 6,890 个 IS 染色体作业和 265 个汇总作业，另加缺失矩阵上游；这些是累计数量。
 

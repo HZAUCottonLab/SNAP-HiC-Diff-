@@ -16,7 +16,7 @@ import time
 import pandas as pd
 import yaml
 
-from audit_cohort import audit_samples, audit_comparisons, check_is
+from audit_cohort import audit_samples, audit_comparisons
 from cohort_catalog import write_stable, validate_cohort
 from cohort_targets import stage_targets
 
@@ -159,18 +159,15 @@ class Controller:
 
     def is_phase(self):
         from cohort_repair import is_repairs
+        self.reload_policy()
         state = self.audit_samples("is", True)
         missing = state.loc[state.status.ne("ready"), "sample_id"].tolist()
-        if "H1387" in missing:
-            self.snakemake("is-pilot-H1387", "is", ["H1387"], self.run / "pairs/none.yaml", jobs=self.jobs, force_rules=is_repairs("H1387", self.config))
-            if not self.dry:
-                problems = check_is("H1387", Path(self.config["outdir"]), self.config["chroms"], self.config["meltron"]["cworld_is"]["is_distances_bp"], True)
-                if problems:
-                    raise ValueError(f"IS pilot invalid: {problems[:3]}")
-            missing.remove("H1387")
         ceiling = is_concurrency(self.policy, int(self.config.get('hictk', {}).get('threads', 10)))
-        force = [target for sample in missing for target in is_repairs(sample, self.config)]
-        self.snakemake("is-remaining", "is", missing, self.run / "pairs/none.yaml", jobs=ceiling, force_rules=force)
+        if missing:
+            force = [target for sample in missing for target in is_repairs(sample, self.config)]
+            # One shared DAG exposes all missing materials at once. Each
+            # material independently unlocks chromosome jobs after extraction.
+            self.snakemake("is-bulk", "is", missing, self.run / "pairs/none.yaml", jobs=ceiling, force_rules=force)
         if not self.dry and not self.audit_samples("is", True).status.eq("ready").all():
             raise ValueError("IS stage failed data audit")
 

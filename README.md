@@ -6,7 +6,7 @@
 Snakemake、cluster-generic 和 dsub 规则。固定运行记录在
 `outputs/cohort301-20261031/`，科学结果共享项目主目录的 `results/`。
 先执行 `is`，再执行 `prepare`、`pilot`、`compare`、`audit`；`all` 按此顺序自动推进，
-任一前置验收失败即停止。最终位点热图每批最多 50 个位点，旧 KNN 染色体图默认关闭。
+任一前置验收失败即停止。IS 阶段把全部缺失材料同时交给一个 Snakemake 任务图，最多并行 64 个作业；每个材料矩阵就绪后，其染色体 IS 作业即可运行，不等待其他材料。每条染色体作业内计算 10 种距离，再按材料合并。最终位点热图每批最多 50 个位点，旧 KNN 染色体图默认关闭。
 
 ```bash
 export CONDA_PREFIX_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda
