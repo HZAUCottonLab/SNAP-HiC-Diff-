@@ -47,7 +47,7 @@ def _seed_scan_checkpoint(workdir, batch_ids):
     return locus_root
 
 
-def _prune_dry_run(tmp_path, batch_ids):
+def _prune_dry_run(tmp_path, batch_ids, cohort=False):
     """Build the DAG for prune_report.tsv without touching real data."""
     import json
     import sys
@@ -80,6 +80,8 @@ def _prune_dry_run(tmp_path, batch_ids):
             str(REPO / "Snakefile"),
             "--config",
             "locus_heatmap_pairs_file=" + str(pairs),
+            *(["cohort_sample_baselines=" + str(tmp_path / "baselines"),
+               "effective_config_path=" + str(REPO / "config/config.yaml")] if cohort else []),
             "--rerun-triggers",
             "mtime",
             "--allowed-rules",
@@ -220,3 +222,11 @@ def test_prune_dag_still_builds_when_the_scan_declares_no_batches(tmp_path):
     assert completed.returncode == 0, plan
     assert "WildcardError" not in plan
     assert "prune_locus_heatmaps" in plan
+
+
+def test_empty_cohort_prune_requires_provenance_even_without_plot_batches(tmp_path):
+    completed, plan = _prune_dry_run(tmp_path, [], cohort=True)
+    # With only prune allowed, the absent report must prevent completion.
+    assert completed.returncode != 0, plan
+    assert 'TESTA_vs_TESTB.locus_heatmap_provenance.json' in plan
+    assert 'MissingInputException' in plan

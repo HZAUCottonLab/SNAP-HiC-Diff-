@@ -80,7 +80,36 @@ def read_catalog(config):
     indexed = {}
     for row in pairs:
         a, b, name = row["sample_a"], row["sample_b"], row["name"]
-        if a not in samples or b not in samples or a == b or name in indexed:
+        if a not in samples or b not in samples or a == b or name in indexed or a >= b or name != f"{a}_vs_{b}":
             raise ValueError(f"invalid comparison: {row}")
         indexed[name] = (a, b)
     return samples, pairs, indexed
+
+
+def validate_cohort(run):
+    """Prove exact canonical all-pairs coverage and disjoint batch coverage."""
+    run = Path(run)
+    ids = pd.read_csv(run / 'manifest.tsv', sep='\t', dtype=str).sample_id.tolist()
+    expected = build_pairs(ids)
+    manifest = run / 'manifest_mcool.tsv'
+    if manifest.exists() and not pd.read_csv(run / 'manifest.tsv', sep='\t', dtype=str).equals(pd.read_csv(manifest, sep='\t', dtype=str)):
+        raise ValueError('authoritative sample coverage mismatch')
+    receipt = run / 'run_receipt.json'
+    if receipt.exists():
+        import json
+        recorded = json.loads(receipt.read_text())
+        if recorded['sample_count'] != len(ids) or recorded['pair_count'] != len(expected):
+            raise ValueError('frozen cohort coverage mismatch')
+    def rows(path):
+        return (yaml.safe_load(path.read_text()) or {}).get('comparisons', [])
+    actual = rows(run / 'pairs/all.yaml')
+    if actual != expected:
+        raise ValueError('canonical all-pairs coverage mismatch')
+    union = [p for path in sorted((run / 'pairs/batches').glob('b*.yaml')) for p in rows(path)]
+    if union != expected:
+        raise ValueError('canonical batch coverage mismatch')
+    allowed = {p['name']: p for p in expected}
+    pilot = rows(run / 'pairs/pilot.yaml') if (run / 'pairs/pilot.yaml').exists() else []
+    if len({p['name'] for p in pilot}) != len(pilot) or any(allowed.get(p['name']) != p for p in pilot):
+        raise ValueError('canonical pilot coverage mismatch')
+    return len(expected)

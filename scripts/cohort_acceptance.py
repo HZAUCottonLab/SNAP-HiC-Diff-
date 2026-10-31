@@ -6,7 +6,12 @@ import pandas as pd
 
 
 def compare_numeric_tables(reference, result):
-    old, new = pd.read_csv(reference, sep="\t"), pd.read_csv(result, sep="\t")
+    def read(path):
+        try:
+            return pd.read_csv(path, sep="\t", header=None if Path(path).suffix == '.bed' else 'infer')
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
+    old, new = read(reference), read(result)
     if list(old.columns) != list(new.columns) or len(old) != len(new):
         raise ValueError(f"regression table shape: {result}")
     for column in old.columns:
@@ -19,10 +24,15 @@ def compare_numeric_tables(reference, result):
 
 def freeze_reference(run, root):
     destination = Path(run) / "regression/H1398_vs_L134/original"
+    suffixes = ["_is_change_loci.tsv", "_is_change_loci_preliminary.tsv", "_is_change_masked.bed"]
     if destination.exists():
+        if not all((destination / ("H1398_vs_L134" + suffix)).is_file() for suffix in suffixes):
+            raise ValueError("incomplete frozen regression reference")
         return
     source = Path(root) / "multiscale/r4000/H1398_vs_L134/is_change"
-    for suffix in ["_is_change_loci.tsv", "_is_change_loci.boundary_annotated.tsv", "_is_change_loci_preliminary.boundary_annotated.tsv"]:
+    if not all((source / ("H1398_vs_L134" + suffix)).is_file() for suffix in suffixes):
+        raise ValueError("incomplete regression reference")
+    for suffix in suffixes:
         path = source / ("H1398_vs_L134" + suffix)
         if path.is_file():
             destination.mkdir(parents=True, exist_ok=True)
@@ -31,8 +41,8 @@ def freeze_reference(run, root):
 
 def check_reference(run, root):
     destination = Path(run) / "regression/H1398_vs_L134/original"
-    files = list(destination.glob("*.tsv"))
-    if not files:
+    files = list(destination.glob("*.tsv")) + list(destination.glob("*.bed"))
+    if len(files) != 3:
         raise ValueError("missing frozen H1398_vs_L134 regression reference")
     source = Path(root) / "multiscale/r4000/H1398_vs_L134/is_change"
     for path in files:

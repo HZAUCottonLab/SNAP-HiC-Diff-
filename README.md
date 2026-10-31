@@ -13,7 +13,8 @@ export CONDA_PREFIX_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snake
 export COHORT_RUN_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/cohort301-20261031
 # 只检查任务图，零提交：
 DRY_RUN=1 bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is
-# 在准备与审阅通过后，提交计算节点控制器：
+# 在准备与审阅通过并提交代码后，冻结运行版本并提交计算节点控制器：
+python scripts/cohort_runner.py "$COHORT_RUN_DIR" init
 dsub -q arm -aa -R 'cpu=4' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" all
 ```
 
@@ -21,7 +22,8 @@ dsub -q arm -aa -R 'cpu=4' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_
 `status/compare-b*.tsv`，事件和作业命令位于 `status/events.jsonl`、`targets/*.argv.json`。
 同一命令可续跑，Snakemake 与真实产物审计共同决定跳过哪些结果。不要在控制器或其
 worker 运行时改动执行 checkout。账户存储额度确认后写入 `resource_policy.json` 的
-`storage_budget_bytes`（剩余额度），或在确认无用户配额时设置 `no_user_storage_quota: true`；
+`storage_budget_bytes`（剩余字节额度）和 `storage_budget_files`（剩余文件数额度），
+或在确认相应限制不存在时分别设置 `no_user_storage_quota: true` 和 `no_user_file_quota: true`；
 未确认额度时控制器在完成 pilot 后暂停全量比较，保留已完成的计算。
 
 主结果为每对的 `*_is_change_loci.boundary_annotated.tsv` 与

@@ -17,7 +17,7 @@ import pandas as pd
 import yaml
 
 from audit_cohort import audit_samples, audit_comparisons, check_is
-from cohort_catalog import write_stable
+from cohort_catalog import write_stable, validate_cohort
 from cohort_targets import stage_targets
 
 REPO = Path(__file__).resolve().parents[1]
@@ -40,6 +40,38 @@ def resource_jobs(cpu_budget, ceiling):
         raise ValueError("CPU budget must permit one 80-core job")
     return min(ceiling, cpu_budget // 80)
 
+
+
+def is_concurrency(policy, extraction_threads):
+    return max(1, min(int(policy['is_jobs']), int(policy['cpu_budget']) // max(4, extraction_threads)))
+
+
+class CapacityError(ValueError):
+    pass
+
+
+def capacity_gate(report, policy, remaining, free_bytes, free_files, used_bytes=0, used_files=0):
+    need_bytes = 2 * report['max_pair_bytes'] * remaining
+    need_files = 2 * report['max_pair_files'] * remaining
+    if free_bytes < need_bytes:
+        raise CapacityError('current filesystem byte capacity is insufficient')
+    if free_files is not None and free_files < need_files:
+        raise CapacityError('current filesystem inode/file capacity is insufficient')
+    for key, unlimited, need, used in [('storage_budget_bytes', 'no_user_storage_quota', need_bytes, used_bytes),
+                                       ('storage_budget_files', 'no_user_file_quota', need_files, used_files)]:
+        if key not in policy and not policy.get(unlimited, False):
+            raise CapacityError(f'account capacity unconfirmed: set {key} or verified {unlimited}')
+        if key in policy and int(policy[key]) - used < need:
+            raise CapacityError(f'account remaining capacity is insufficient: {key}')
+    return dict(required_bytes=need_bytes, required_files=need_files, free_bytes=free_bytes, free_files=free_files)
+
+
+COMPARISON_RULES = ['compute_window_pair_covariates', 'compare_gaussian_smoothed_windows',
+    'compare_iced_windows_tw', 'merge_window_pair_metrics', 'knn_empirical_pvalue',
+    'meltron_per_comparison', 'build_is_change_candidates', 'call_is_change_loci',
+    'call_tad_boundary_events', 'annotate_is_change_boundaries', 'plot_is_change_loci',
+    'effective_locus_heatmap_config', 'filter_locus_heatmap', 'scan_locus_heatmap',
+    'verify_locus_heatmap_provenance', 'plot_locus_heatmap_batch', 'prune_locus_heatmaps']
 
 def load_pairs(path):
     return (yaml.safe_load(Path(path).read_text()) or {}).get("comparisons", [])
@@ -73,13 +105,17 @@ class Controller:
         cfg["meltron"]["cworld_is"]["chrom_job_threads"] = 4
         cfg["meltron"]["cworld_is"]["merge_job_threads"] = 2
         path = self.run / f"config/{label}.yaml"
-        cfg["effective_config_path"] = str(path)
+        science_path = self.run / 'config/science.yaml'
+        cfg['effective_config_path'] = str(science_path)
+        science = deepcopy(cfg)
+        science['window_compare']['pairs_file'] = str(self.run / 'pairs/all.yaml')
+        immutable_config(science_path, science)
         immutable_config(path, cfg)
         return path, cfg
 
-    def snakemake(self, label, phase, samples, pairs, jobs=None, force_rules=()):
+    def snakemake(self, label, phase, samples, pairs, jobs=None, force_rules=(), comparisons_override=None):
         snapshot, cfg = self.snapshot(label, pairs)
-        comparisons = [p["name"] for p in load_pairs(pairs)]
+        comparisons = [p["name"] for p in load_pairs(pairs)] if comparisons_override is None else comparisons_override
         targets = stage_targets(phase, samples, comparisons, cfg)
         target_file = self.run / f"targets/{label}.txt"
         write_stable(target_file, "\n".join(targets) + "\n")
@@ -118,24 +154,28 @@ class Controller:
         return frame
 
     def is_phase(self):
-        state = self.audit_samples("is")
+        from cohort_repair import is_repairs
+        state = self.audit_samples("is", True)
         missing = state.loc[state.status.ne("ready"), "sample_id"].tolist()
         if "H1387" in missing:
-            self.snakemake("is-pilot-H1387", "is", ["H1387"], self.run / "pairs/none.yaml", jobs=self.jobs)
+            self.snakemake("is-pilot-H1387", "is", ["H1387"], self.run / "pairs/none.yaml", jobs=self.jobs, force_rules=is_repairs("H1387", self.config))
             if not self.dry:
                 problems = check_is("H1387", Path(self.config["outdir"]), self.config["chroms"], self.config["meltron"]["cworld_is"]["is_distances_bp"], True)
                 if problems:
                     raise ValueError(f"IS pilot invalid: {problems[:3]}")
             missing.remove("H1387")
-        ceiling = min(int(self.policy["is_jobs"]), int(self.policy["cpu_budget"]) // 4)
-        self.snakemake("is-remaining", "is", missing, self.run / "pairs/none.yaml", jobs=ceiling)
+        ceiling = is_concurrency(self.policy, int(self.config.get('hictk', {}).get('threads', 10)))
+        force = [target for sample in missing for target in is_repairs(sample, self.config)]
+        self.snakemake("is-remaining", "is", missing, self.run / "pairs/none.yaml", jobs=ceiling, force_rules=force)
         if not self.dry and not self.audit_samples("is", True).status.eq("ready").all():
             raise ValueError("IS stage failed data audit")
 
     def prepare_phase(self):
         if not self.dry and not self.audit_samples("is").status.eq("ready").all():
             raise ValueError("IS phase must finish first")
-        self.snakemake("prepare", "prepare", self.samples, self.run / "pairs/none.yaml")
+        from cohort_repair import prepare_repairs
+        force = [] if self.dry else [target for sample in self.samples for target in prepare_repairs(sample, self.config)]
+        self.snakemake("prepare", "prepare", self.samples, self.run / "pairs/none.yaml", force_rules=force)
         if not self.dry and not self.audit_samples("prepare", True).status.eq("ready").all():
             raise ValueError("prepare stage failed data audit")
         if not self.dry:
@@ -150,36 +190,65 @@ class Controller:
         batches = [self.run / "pairs/pilot.yaml"] if pilot else sorted((self.run / "pairs/batches").glob("b*.yaml"))
         if not pilot and not self.dry and not (self.run / "pilot_report.json").is_file():
             raise ValueError("a successful pilot report is required")
+        if not self.dry:
+            from cohort_provenance import bind_sources, validate_sample_baselines
+            bind_sources(self.run, self.config)
+            validate_sample_baselines(self.run, self.config)
         if not pilot and not self.dry:
-            report = json.loads((self.run / "pilot_report.json").read_text())
-            if not report.get("complete"):
-                raise ValueError("pilot is not complete")
-            budget = self.policy.get("storage_budget_bytes")
-            if budget is None and not self.policy.get("no_user_storage_quota", False):
-                raise ValueError("account storage allowance is not confirmed; set resource_policy.json storage_budget_bytes or no_user_storage_quota after verification")
-            if budget is not None and int(budget) < report["required_free_bytes"]:
-                raise ValueError("account storage allowance cannot cover full comparison outputs")
+            report = json.loads((self.run / 'pilot_report.json').read_text())
+            if not report.get('complete'):
+                raise ValueError('pilot is not complete')
+            stats = os.statvfs(self.config['outdir'])
+            capacity_gate(report, self.policy, len(load_pairs(self.run / 'pairs/all.yaml')) - 3,
+                stats.f_bavail * stats.f_frsize, stats.f_favail if stats.f_files else None)
         failures = []
         if pilot and not self.dry:
             from cohort_acceptance import freeze_reference
             freeze_reference(self.run, Path(self.config["outdir"]))
+        accepted = set()
+        if not pilot and not self.dry:
+            pilot_state = audit_comparisons(self.run / 'pairs/pilot.yaml', Path(self.config['outdir']), self.config)
+            accepted.update(pilot_state.loc[pilot_state.status.eq('ready') & pilot_state.figures_status.eq('ready'), 'comparison'])
         for batch in batches:
             label = "pilot" if pilot else "compare-" + batch.stem
+            if not self.dry:
+                bind_sources(self.run, self.config)
             try:
-                # Snakemake owns incremental work; audit after each batch checks real products.
-                self.snakemake(label, "compare", [], batch)
+                force = COMPARISON_RULES if pilot else []
+                selected = batch
+                if not self.dry:
+                    before = audit_comparisons(batch, Path(self.config['outdir']), self.config)
+                    ready = set(before.loc[before.status.eq('ready') & before.figures_status.eq('ready'), 'comparison'])
+                    accepted.update(ready)
+                    pending = pending_comparisons(load_pairs(batch), ready)
+                    if not pilot and not pending:
+                        self.event(label, 'audited-cache-ready', pairs=len(ready))
+                        continue
+                    if not pilot:
+                        stats = os.statvfs(self.config['outdir'])
+                        self.event(label, 'capacity-checked', **capacity_gate(report, self.policy,
+                            len(load_pairs(self.run / 'pairs/all.yaml')) - len(accepted),
+                            stats.f_bavail * stats.f_frsize, stats.f_favail if stats.f_files else None,
+                            used_bytes=report['max_pair_bytes'] * max(0, len(accepted)-3),
+                            used_files=report['max_pair_files'] * max(0, len(accepted)-3)))
+                        # Missing and invalid final products are rebuilt from comparison
+                        # producers, including undeclared image side effects.
+                        force = COMPARISON_RULES
+                self.snakemake(label, "compare", [], selected, force_rules=force,
+                    comparisons_override=None if pilot or self.dry else pending)
                 if not self.dry:
                     frame = audit_comparisons(batch, Path(self.config["outdir"]), self.config)
                     write_stable(self.run / f"status/{label}.tsv", frame.to_csv(sep="\t", index=False))
                     if not frame.status.eq("ready").all() or not frame.figures_status.eq("ready").all():
                         raise ValueError(f"incomplete products: {label}")
+                    accepted.update(frame.comparison)
                 if pilot and not self.dry:
                     from cohort_acceptance import check_reference
                     check_reference(self.run, Path(self.config["outdir"]))
                     self.write_pilot_policy()
             except (RuntimeError, ValueError) as error:
                 self.event(label, "failed", error=str(error)); failures.append(label)
-                if pilot:
+                if pilot or isinstance(error, CapacityError):
                     raise
         if failures:
             raise RuntimeError(f"failed batches: {failures}")
@@ -200,13 +269,16 @@ class Controller:
                 scale = root / f"window_scales/r{cfg['resolution']}/w{bins}"
                 paths += [scale / kind / c for kind in ("window_compare", "knn_empirical_pvalue", "meltron")]
             files = [p for directory in paths for p in directory.rglob("*") if p.is_file()]
+            files += [p for p in (root / 'tad_boundary_events').glob(c + '.*') if p.is_file()]
             sizes.append(sum(p.stat().st_size for p in files)); counts.append(len(files))
         remaining = len(load_pairs(self.run / "pairs/all.yaml")) - len(pairs)
         required = 2 * max(sizes, default=0) * remaining
         stats = os.statvfs(root)
         report = dict(complete=True, pairs=[p["name"] for p in pairs], max_pair_bytes=max(sizes, default=0),
                       max_pair_files=max(counts, default=0), required_free_bytes=required,
-                      filesystem_free_bytes=stats.f_bavail * stats.f_frsize)
+                      filesystem_free_bytes=stats.f_bavail * stats.f_frsize,
+                      required_free_files=2 * max(counts, default=0) * remaining,
+                      filesystem_free_files=stats.f_favail if stats.f_files else None)
         if stats.f_bavail * stats.f_frsize < required:
             raise ValueError("filesystem capacity cannot cover full comparison outputs")
         write_stable(self.run / "pilot_report.json", json.dumps(report, indent=2) + "\n")
@@ -215,14 +287,33 @@ class Controller:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("stage", choices=["is", "prepare", "pilot", "compare", "audit", "all", "after-is"])
+    parser.add_argument("stage", choices=["init", "is", "prepare", "pilot", "compare", "audit", "all", "after-is"])
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     controller = Controller(args.run_dir, args.dry_run or os.environ.get("DRY_RUN") == "1")
     execution = controller.run / "execution.json"
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    if not controller.dry and execution.exists():
+    validate_cohort(controller.run)
+    if args.stage == 'init':
+        from verify_locus_heatmap_provenance import sha256
+        if subprocess.run(['git', 'diff', '--quiet', 'HEAD'], cwd=REPO).returncode:
+            raise SystemExit('commit reviewed source before freezing execution')
+        record = dict(code_commit=code, base_config_sha256=sha256(controller.run / 'config/base.yaml'),
+                      repo=str(REPO), run_dir=str(controller.run), sample_count=len(controller.samples),
+                      pair_count=len(load_pairs(controller.run / 'pairs/all.yaml')))
+        if execution.exists() and any(json.loads(execution.read_text()).get(k) != v for k,v in record.items()):
+            raise SystemExit('existing execution receipt differs; preserve it')
+        if not execution.exists():
+            write_stable(execution, json.dumps(record, indent=2) + '\n')
+        print(json.dumps(record), flush=True)
+        return
+    if not controller.dry and not execution.exists():
+        raise SystemExit('missing frozen execution receipt; initialize before submission')
+    if not controller.dry:
         expected = json.loads(execution.read_text())
+        from verify_locus_heatmap_provenance import sha256
+        if expected.get('base_config_sha256') != sha256(controller.run / 'config/base.yaml'):
+            raise SystemExit('frozen execution configuration changed')
         if expected["code_commit"] != code or subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=REPO).returncode:
             raise SystemExit("execution source changed; preserve the running checkout and create a new version")
     lock_path = Path(controller.config["outdir"]) / ".cohort301.lock"
@@ -233,6 +324,8 @@ def main():
         except BlockingIOError:
             raise SystemExit("another cohort controller owns the shared results")
         if not controller.dry:
+            from cohort_provenance import bind_sources
+            bind_sources(controller.run, controller.config)
             subprocess.run(["bash", str(REPO / "scripts/conda_envs.sh"), "verify"], cwd=REPO, check=True)
         controller.event(args.stage, "started", code_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip())
         stages = ["is", "prepare", "pilot", "compare", "audit"] if args.stage == "all" else (["prepare", "pilot", "compare", "audit"] if args.stage == "after-is" else [args.stage])

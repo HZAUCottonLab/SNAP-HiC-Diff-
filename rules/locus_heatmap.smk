@@ -297,6 +297,7 @@ localrules: prune_locus_heatmaps, effective_locus_heatmap_config
 
 rule prune_locus_heatmaps:
     input:
+        provenance=lambda w: heatmap_provenance_path(w.comparison) if config.get("cohort_sample_baselines") else [],
         manifests=locus_batch_manifests,
         batches=rules.scan_locus_heatmap.output.batches,
         config=rules.effective_locus_heatmap_config.output.snapshot,

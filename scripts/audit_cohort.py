@@ -44,11 +44,18 @@ def check_is(sample, outdir, chroms, distances, deep=False):
             if handle.readline().rstrip("\r\n").split("\t") != ["chrom", "viewpoint", "IS_distance", "IS"] or not handle.readline():
                 problems.append(f"invalid IS schema/empty: {merged}")
         if deep and not problems:
-            seen = set()
-            for chunk in pd.read_csv(merged, sep="\t", usecols=["chrom", "IS_distance"], chunksize=500000):
-                seen.update(zip(chunk.chrom, chunk.IS_distance))
-            if seen != {(c, d) for c in chroms for d in distances}:
-                problems.append(f"IS chromosome/scale coverage: {merged}")
+            try:
+                seen = set()
+                for chunk in pd.read_csv(merged, sep="\t", chunksize=500000):
+                    for field in ['viewpoint', 'IS_distance', 'IS']:
+                        pd.to_numeric(chunk[field], errors='raise')
+                    if (chunk.viewpoint < 0).any():
+                        raise ValueError('negative IS viewpoint')
+                    seen.update(zip(chunk.chrom, chunk.IS_distance))
+                if seen != {(c, d) for c in chroms for d in distances}:
+                    problems.append(f"IS chromosome/scale coverage: {merged}")
+            except (OSError, ValueError, TypeError) as error:
+                problems.append(f"invalid IS values: {merged}: {error}")
     for chrom in chroms:
         manifest = root / f"cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv"
         if not nonempty(manifest):
@@ -72,6 +79,14 @@ def check_prepare(sample, outdir, config, deep=False):
     root = Path(outdir)
     problems = []
     required = []
+    reference_lengths = {}
+    if deep and config.get("mcool_manifest"):
+        index = pd.read_csv(config["mcool_manifest"], sep="\t", dtype=str).set_index("sample_id")
+        source = index.loc[sample, "cool_uri"].split("::")[0]
+        with h5py.File(source, "r") as handle:
+            group = handle[f"resolutions/{config['resolution']}/chroms"]
+            reference_lengths = dict(zip(group["name"].asstr()[:], map(int, group["length"][:])))
+    cool_shapes = {}
     for chrom in config["chroms"]:
         base = f"{sample}__{chrom}"
         required += [root / f"raw/{sample}/{base}.raw.cool", root / f"balanced/{sample}/{base}_iced.cool",
@@ -86,15 +101,40 @@ def check_prepare(sample, outdir, config, deep=False):
             problems.append(str(path)); continue
         if deep:
             try:
-                if path.suffix in {".h5", ".cool"}:
-                    with h5py.File(path, "r") as handle:
-                        if not list(handle):
-                            raise ValueError("empty HDF5")
-                elif path.suffix == ".npz":
-                    with np.load(path) as handle:
-                        if not handle.files:
-                            raise ValueError("empty NPZ")
-            except (OSError, ValueError) as error:
+                from cohort_cache_validation import validate_cool, validate_expected, validate_oe, validate_windows, validate_coordinates
+                import re
+                chrom = next((c for c in config["chroms"] if f"__{c}_" in path.name or f"__{c}." in path.name), None)
+                if chrom:
+                    balanced = root / f"balanced/{sample}/{sample}__{chrom}_iced.cool"
+                    if chrom not in cool_shapes:
+                        cool_shapes[chrom] = validate_cool(balanced, chrom, config["resolution"], reference_lengths.get(chrom), balanced=True)
+                    n = cool_shapes[chrom]
+                    if path.suffix == ".cool":
+                        validate_cool(path, chrom, config["resolution"], reference_lengths.get(chrom), '/balanced/' in str(path))
+                    elif path.name.endswith('_expected.npz'):
+                        validate_expected(path, n)
+                    elif path.name.endswith('_oe.npz'):
+                        validate_oe(path, n)
+                    elif path.suffix == '.h5':
+                        bins = int(re.search(r'/w(\d+)/windows/', str(path)).group(1))
+                        validate_windows(path, bins, config['resolution'], n, config['window_analysis'].get('step_fraction', 0.2))
+                    else:
+                        columns = ['dist', 'balanced.avg', 'n_valid'] if path.name.endswith('_cooltools.tsv') else (['sample', 'chrom', 'bin_start', 'bin_end', 'window_id'] if path.name.endswith('_gaps.tsv') else ['sample', 'chrom', 'window_id', 'window_start', 'window_end', 'status'])
+                        validate_coordinates(path, columns, sample, chrom, n * config['resolution'])
+                else:
+                    if path.name.endswith('multires.unified.boundaries.tsv'):
+                        columns = ['chrom', 'start', 'end', 'unified_boundary_id', 'center_bp', 'component_state', 'signal_support']
+                    elif path.name.endswith('boundary_jitter_offsets.tsv'):
+                        columns = ['sample', 'chrom', 'source', 'offset_bp', 'eligible']
+                    elif path.name.endswith('annotation_views.tsv'):
+                        columns = ['sample', 'view', 'chrom', 'start', 'end', 'unified_boundary_id']
+                    else:
+                        columns = ['sample', 'chrom', 'start', 'end', 'reason']
+                    validate_coordinates(path, columns, sample)
+                    table = pd.read_csv(path, sep='\t', usecols=['chrom'])
+                    if not set(table.chrom).issubset(config['chroms']):
+                        raise ValueError('boundary reference mismatch')
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
                 problems.append(f"{path}: {error}")
     return problems
 
@@ -179,6 +219,12 @@ def main():
     args = parser.parse_args()
     run = args.run_dir.resolve()
     config = yaml.safe_load((run / "config/base.yaml").read_text())
+    from cohort_catalog import validate_cohort
+    validate_cohort(run)
+    if args.stage == "final":
+        from cohort_provenance import bind_sources, validate_sample_baselines
+        bind_sources(run, config)
+        validate_sample_baselines(run, config)
     if args.stage in {"inventory", "is", "prepare", "final"}:
         frame = audit_samples(run / "manifest.tsv", Path(config["outdir"]), "inventory" if args.stage == "final" else args.stage, config, args.deep)
         write_stable(run / f"status/samples-{args.stage}.tsv", frame.to_csv(sep="\t", index=False))
