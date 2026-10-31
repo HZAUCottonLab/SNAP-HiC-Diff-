@@ -37,3 +37,17 @@ def test_snapshot_preserves_numeric_resolution_keys(tmp_path):
     (tmp_path / "manifest.tsv").write_text("sample_id\tcool_uri\nA\ta.mcool\n")
     _, snapshot = Controller(tmp_path).snapshot("test", tmp_path / "pairs.yaml")
     assert list(snapshot["tad"]["d"]["resolution_overrides"]) == [4000]
+
+
+def test_running_controller_reads_capacity_confirmation_before_comparisons(tmp_path):
+    import yaml, json
+    from cohort_runner import Controller
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config/base.yaml').write_text(yaml.safe_dump(dict(outdir='/r')))
+    (tmp_path / 'manifest.tsv').write_text('sample_id\tcool_uri\nA\ta\n')
+    controller = Controller(tmp_path)
+    assert controller.jobs == 8
+    (tmp_path / 'resource_policy.json').write_text(json.dumps(dict(cpu_budget=160, storage_budget_bytes=123)))
+    controller.reload_policy()
+    assert controller.jobs == 2
+    assert controller.policy['storage_budget_bytes'] == 123

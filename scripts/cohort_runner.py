@@ -83,11 +83,14 @@ class Controller:
         self.dry = dry
         self.config = yaml.safe_load((self.run / "config/base.yaml").read_text())
         self.samples = pd.read_csv(self.run / "manifest.tsv", sep="\t", dtype=str).sample_id.tolist()
+        self.reload_policy()
+
+    def reload_policy(self):
         self.policy = dict(cpu_budget=640, jobs=8, is_jobs=64, submit_rate=2, status_rate=5)
-        policy = self.run / "resource_policy.json"
+        policy = self.run / 'resource_policy.json'
         if policy.exists():
             self.policy.update(json.loads(policy.read_text()))
-        self.jobs = resource_jobs(int(self.policy["cpu_budget"]), int(self.policy["jobs"]))
+        self.jobs = resource_jobs(int(self.policy['cpu_budget']), int(self.policy['jobs']))
 
     def event(self, stage, state, **details):
         record = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), stage=stage, state=state,
@@ -184,6 +187,7 @@ class Controller:
             freeze_samples(self.run, self.config)
 
     def compare_phase(self, pilot=False):
+        self.reload_policy()
         if not self.dry:
             for phase in ("is", "prepare"):
                 if not self.audit_samples(phase).status.eq("ready").all():
@@ -211,6 +215,7 @@ class Controller:
             pilot_state = audit_comparisons(self.run / 'pairs/pilot.yaml', Path(self.config['outdir']), self.config)
             accepted.update(pilot_state.loc[pilot_state.status.eq('ready') & pilot_state.figures_status.eq('ready'), 'comparison'])
         for batch in batches:
+            self.reload_policy()
             label = "pilot" if pilot else "compare-" + batch.stem
             if not self.dry:
                 bind_sources(self.run, self.config)
