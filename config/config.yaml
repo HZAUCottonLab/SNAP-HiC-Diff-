@@ -112,6 +112,7 @@ knn_empirical_pvalue:
 # KNN Significant Heatmap Parameters
 # ============================================================================
 knn_significant_heatmap:
+  enabled: false               # legacy per-chromosome plots; final locus heatmaps are separate
   pvalue_threshold: 0.05          # raw empirical p-value threshold for significance
   pass_mode: "all"                # all | any | subset
   metrics:

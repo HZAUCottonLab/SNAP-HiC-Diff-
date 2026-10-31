@@ -74,6 +74,12 @@ the percentage. Selection lists and counts are saved alongside the heatmaps;
 the original IS-change loci and boundary classifications are preserved.
 See [the heatmap workflow guide](docs/locus-heatmaps.md) for ranking details.
 
+Legacy KNN chromosome heatmaps are disabled by default with
+`knn_significant_heatmap.enabled: false`. This skips their scan and plotting jobs
+in `all`; KNN empirical p-values, Meltron, IS-change calls, boundary annotation,
+and the final locus heatmaps (50 loci per batch) remain enabled. Set the flag to
+`true` to restore the legacy plots. Existing figures are retained.
+
 ### Multiscale window-analysis contract
 
 At the 4 kb production resolution, the configured window scales are:

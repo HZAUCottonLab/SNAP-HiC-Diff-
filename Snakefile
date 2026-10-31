@@ -28,6 +28,7 @@ CWORLD_IS = parse_cworld_is_settings(config)
 TAD = parse_tad_settings(config)
 IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)
 LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
+KNN_HEATMAP_ENABLED = config.get("knn_significant_heatmap", {}).get("enabled", False)
 if LOCUS_HEATMAP.enabled and not IS_BOUNDARY.enabled:
     # The annotated locus table this rule reads only exists when boundary
     # annotation runs. Auto-disable instead of failing: turning annotation off
@@ -280,11 +281,15 @@ SCALE_ALL_OUTPUTS = (
         scale=SCALE_LABELS,
         comparison=get_window_compare_pairs(),
     )
-    + expand(
-        SCALE_ROOT + "/{scale}/logs/knn_significant_heatmap/{comparison}/{chrom}.done",
-        scale=SCALE_LABELS,
-        comparison=get_window_compare_pairs(),
-        chrom=get_chroms(),
+    + (
+        expand(
+            SCALE_ROOT + "/{scale}/logs/knn_significant_heatmap/{comparison}/{chrom}.done",
+            scale=SCALE_LABELS,
+            comparison=get_window_compare_pairs(),
+            chrom=get_chroms(),
+        )
+        if KNN_HEATMAP_ENABLED
+        else []
     )
     + expand(
         SCALE_ROOT + "/{scale}/meltron/{comparison}/{comparison}_meltron_merged.tsv",
