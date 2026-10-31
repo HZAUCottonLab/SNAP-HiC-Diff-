@@ -15,7 +15,7 @@ export COHORT_RUN_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/
 DRY_RUN=1 bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is
 # 在准备与审阅通过并提交代码后，冻结运行版本并提交计算节点控制器：
 python scripts/cohort_runner.py "$COHORT_RUN_DIR" init
-dsub -q arm -aa -R 'cpu=4' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" all
+dsub -q arm -aa -R 'cpu=4,mem=16000MB' bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" all
 ```
 
 材料和比较结果的状态分别位于运行目录的 `status/samples-*.tsv` 与

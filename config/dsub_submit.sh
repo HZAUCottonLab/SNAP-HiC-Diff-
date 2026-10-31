@@ -40,13 +40,20 @@ PROJECT_ROOT="$(cd "${_wrapper_dir}/../.." && pwd)"
 # Set conda environments path for offline cluster (environment created on login node)
 export CONDA_ENVS_PATH="${PROJECT_ROOT}/.snakemake/conda"
 
+# Cohort runs reserve memory explicitly; other callers retain their policy.
+_resource="cpu=${_threads}"
+if [[ -n "${COHORT_RUN_DIR:-}" ]]; then
+    _memory_mb=$((_threads * ${COHORT_MEM_MB_PER_CPU:-4000}))
+    _resource="${_resource},mem=${_memory_mb}MB"
+fi
+
 # Submit to dsub
 msg=$(dsub \
     --cwd "${PROJECT_ROOT}" \
     -n "${_rulename}" \
     -aa \
     -q "${DSUB_QUEUE:-arm}" \
-    -R "cpu=${_threads}" \
+    -R "${_resource}" \
     -o "logs/cluster/${_rulename}_%J.out" \
     -e "logs/cluster/${_rulename}_%J.err" \
     bash "$_wrapper"

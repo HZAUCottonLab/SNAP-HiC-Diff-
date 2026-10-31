@@ -81,6 +81,7 @@ def _prune_dry_run(tmp_path, batch_ids, cohort=False):
             "--config",
             "locus_heatmap_pairs_file=" + str(pairs),
             *(["cohort_sample_baselines=" + str(tmp_path / "baselines"),
+               "cohort_code_provenance=" + str(tmp_path / "code"),
                "effective_config_path=" + str(REPO / "config/config.yaml")] if cohort else []),
             "--rerun-triggers",
             "mtime",

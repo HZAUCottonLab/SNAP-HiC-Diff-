@@ -101,6 +101,7 @@ class Controller:
         cfg = deepcopy(self.config)
         cfg["window_compare"]["pairs_file"] = str(Path(pairs).resolve())
         cfg["cohort_sample_baselines"] = str(self.run / "provenance/samples")
+        cfg["cohort_code_provenance"] = str(self.run / "provenance/code")
         # Existing benchmarks peak at ~12 GB RSS; four ARM cores reserve 16-20 GB.
         cfg["meltron"]["cworld_is"]["chrom_job_threads"] = 4
         cfg["meltron"]["cworld_is"]["merge_job_threads"] = 2
@@ -140,7 +141,7 @@ class Controller:
         self.event(label, "dry-run" if self.dry else "running", targets=len(targets), arguments=str(self.run / f"targets/{label}.argv.json"))
         log = self.run / f"logs/{label}.log"
         log.parent.mkdir(exist_ok=True)
-        env = {**os.environ, "CONDA_OFFLINE": "true", "XDG_CACHE_HOME": str(self.run / "cache"),
+        env = {**os.environ, "COHORT_RUN_DIR": str(self.run), "COHORT_MEM_MB_PER_CPU": str(self.policy.get('mem_mb_per_cpu', 4000)), "CONDA_OFFLINE": "true", "XDG_CACHE_HOME": str(self.run / "cache"),
                "MPLCONFIGDIR": str(self.run / "matplotlib"), "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
         with log.open("a") as handle:
             result = subprocess.run(cmd, cwd=REPO, env=env, stdout=handle, stderr=subprocess.STDOUT)
@@ -284,38 +285,60 @@ class Controller:
         write_stable(self.run / "pilot_report.json", json.dumps(report, indent=2) + "\n")
 
 
+
+def verify_execution(run, repo):
+    """Verify submission-time code bytes on workers where Git is absent."""
+    from verify_locus_heatmap_provenance import sha256
+    run, repo = Path(run), Path(repo)
+    record = json.loads((run / 'execution.json').read_text())
+    if record['base_config_sha256'] != sha256(run / 'config/base.yaml'):
+        raise ValueError('frozen execution configuration changed')
+    if not record.get('code_hashes'):
+        raise ValueError('missing frozen source hashes')
+    for name, expected in record['code_hashes'].items():
+        if not (repo / name).is_file() or sha256(repo / name) != expected:
+            raise ValueError(f'frozen execution source changed: {name}')
+    return record
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("stage", choices=["init", "is", "prepare", "pilot", "compare", "audit", "all", "after-is"])
+    parser.add_argument("stage", choices=["init", "preflight", "is", "prepare", "pilot", "compare", "audit", "all", "after-is"])
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     controller = Controller(args.run_dir, args.dry_run or os.environ.get("DRY_RUN") == "1")
     execution = controller.run / "execution.json"
-    code = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     validate_cohort(controller.run)
     if args.stage == 'init':
-        from verify_locus_heatmap_provenance import sha256
+        from verify_locus_heatmap_provenance import sha256, CODE_FILES
+        code = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
         if subprocess.run(['git', 'diff', '--quiet', 'HEAD'], cwd=REPO).returncode:
             raise SystemExit('commit reviewed source before freezing execution')
+        tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO).decode().split('\0')
+        files = [REPO / name for name in tracked if name and
+                 (name == 'Snakefile' or name.startswith(('scripts/', 'rules/', 'config/', 'env/'))) and (REPO / name).is_file()]
+        for directory in ['env/cworld-dekker', 'env/Meltron']:
+            files += [p for p in (REPO / directory).rglob('*') if p.suffix in {'.py', '.pl', '.pm', '.R'} and p.is_file()]
         record = dict(code_commit=code, base_config_sha256=sha256(controller.run / 'config/base.yaml'),
                       repo=str(REPO), run_dir=str(controller.run), sample_count=len(controller.samples),
-                      pair_count=len(load_pairs(controller.run / 'pairs/all.yaml')))
+                      pair_count=len(load_pairs(controller.run / 'pairs/all.yaml')),
+                      code_hashes={str(p.relative_to(REPO)): sha256(p) for p in sorted(set(files))})
         if execution.exists() and any(json.loads(execution.read_text()).get(k) != v for k,v in record.items()):
             raise SystemExit('existing execution receipt differs; preserve it')
         if not execution.exists():
             write_stable(execution, json.dumps(record, indent=2) + '\n')
-        print(json.dumps(record), flush=True)
+        snapshot = controller.run / 'provenance/code'
+        write_stable(snapshot / 'code_commit.txt', code + '\n')
+        write_stable(snapshot / 'dirty.diff', '')
+        write_stable(snapshot / 'code_hashes.sha256', ''.join(f'{sha256(REPO / "scripts" / name)}  scripts/{name}\n' for name in CODE_FILES))
+        print(json.dumps(dict(code_commit=code, source_files=len(record['code_hashes']))), flush=True)
         return
-    if not controller.dry and not execution.exists():
+    if execution.exists():
+        code = verify_execution(controller.run, REPO)['code_commit']
+    elif controller.dry:
+        code = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
+    else:
         raise SystemExit('missing frozen execution receipt; initialize before submission')
-    if not controller.dry:
-        expected = json.loads(execution.read_text())
-        from verify_locus_heatmap_provenance import sha256
-        if expected.get('base_config_sha256') != sha256(controller.run / 'config/base.yaml'):
-            raise SystemExit('frozen execution configuration changed')
-        if expected["code_commit"] != code or subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=REPO).returncode:
-            raise SystemExit("execution source changed; preserve the running checkout and create a new version")
     lock_path = Path(controller.config["outdir"]) / ".cohort301.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
@@ -327,7 +350,18 @@ def main():
             from cohort_provenance import bind_sources
             bind_sources(controller.run, controller.config)
             subprocess.run(["bash", str(REPO / "scripts/conda_envs.sh"), "verify"], cwd=REPO, check=True)
-        controller.event(args.stage, "started", code_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip())
+        controller.event(args.stage, "started", code_commit=code)
+        if args.stage == 'preflight':
+            import shutil, platform
+            from verify_locus_heatmap_provenance import code_metadata
+            tools = {name: shutil.which(name) for name in ['snakemake', 'dsub', 'djob', 'dkill', 'conda']}
+            if not all(tools.values()):
+                raise ValueError(f'missing controller tools: {tools}')
+            metadata = code_metadata(controller.run / 'provenance/code')
+            report = dict(complete=True, code_commit=metadata['code_commit'], architecture=platform.machine(), tools=tools)
+            write_stable(controller.run / 'status/compute_preflight.json', json.dumps(report, indent=2) + '\n')
+            controller.event('preflight', 'complete', **report)
+            return
         stages = ["is", "prepare", "pilot", "compare", "audit"] if args.stage == "all" else (["prepare", "pilot", "compare", "audit"] if args.stage == "after-is" else [args.stage])
         try:
             for stage in stages:

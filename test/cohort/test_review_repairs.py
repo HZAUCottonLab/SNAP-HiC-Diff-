@@ -98,3 +98,20 @@ def test_cohort_requires_canonical_complete_batch_union(tmp_path):
     (tmp_path / 'pairs/batches/b0001.yaml').write_text(yaml.safe_dump(dict(comparisons=pairs)))
     with pytest.raises(ValueError, match='coverage'):
         validate_cohort(tmp_path)
+
+
+def test_compute_node_verifies_frozen_code_without_git(tmp_path, monkeypatch):
+    from cohort_runner import verify_execution
+    import hashlib
+    config = tmp_path / 'config/base.yaml'; config.parent.mkdir()
+    config.write_text('resolution: 4000\n')
+    source = tmp_path / 'code.py'; source.write_text('print(1)\n')
+    digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    (tmp_path / 'execution.json').write_text(json.dumps(dict(code_commit='a'*40,
+        base_config_sha256=digest(config), code_hashes={'code.py': digest(source)})))
+    import subprocess
+    monkeypatch.setattr(subprocess, 'check_output', lambda *a, **kw: pytest.fail('Git must not be called on a worker'))
+    assert verify_execution(tmp_path, tmp_path)['code_commit'] == 'a'*40
+    source.write_text('print(2)\n')
+    with pytest.raises(ValueError, match='source'):
+        verify_execution(tmp_path, tmp_path)

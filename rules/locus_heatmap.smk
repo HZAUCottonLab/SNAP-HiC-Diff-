@@ -108,6 +108,7 @@ if config.get("cohort_sample_baselines"):
             source=HEATMAP_SOURCE_OUTDIR,
             boundaries=config["cohort_sample_baselines"],
             output_dir=HEATMAP_SOURCE_OUTDIR + "/tad_boundaries",
+            code_provenance=config["cohort_code_provenance"],
         threads: 2
         conda: "../env/SNAP-HiC-Diff.yaml"
         shell:
@@ -115,7 +116,7 @@ if config.get("cohort_sample_baselines"):
             python {params.script:q} --config {params.configuration:q} \
               --source-outdir {params.source:q} --comparison {wildcards.comparison:q} \
               --sample-baselines {params.boundaries:q} --output-dir {params.output_dir:q} \
-              --report {output.report:q}
+              --code-provenance {params.code_provenance:q} --report {output.report:q}
             """
 
 

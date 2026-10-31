@@ -2,7 +2,7 @@
 #DSUB -n SNAPHiCDiff_cohort301
 #DSUB -q arm
 #DSUB -aa
-#DSUB -R 'cpu=4'
+#DSUB -R 'cpu=4,mem=16000MB'
 #DSUB -o logs/cluster/cohort301_%J.out
 #DSUB -e logs/cluster/cohort301_%J.err
 set -euo pipefail

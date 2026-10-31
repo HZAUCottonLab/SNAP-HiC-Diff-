@@ -40,7 +40,7 @@ def file_identity(path):
 def science_binding(config):
     from copy import deepcopy
     science = deepcopy({k: v for k, v in config.items() if k not in {
-        'cohort_run_dir', 'cohort_sample_baselines', 'effective_config_path',
+        'cohort_run_dir', 'cohort_sample_baselines', 'cohort_code_provenance', 'effective_config_path',
         'manifest', 'mcool_manifest', 'outdir', 'tmpdir'}})
     def clean(value):
         if isinstance(value, dict):
