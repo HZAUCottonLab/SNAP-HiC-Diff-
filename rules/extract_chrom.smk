@@ -1,4 +1,5 @@
-# Extract per-chromosome intra-chromosomal interactions from mcool as .cool
+# Extract raw chromosome counts and copy their existing source mcool ICE weights.
+# No ICE solver runs here. The historical checkpoint/output names are retained.
 # One job per sample — shell block for-loops over all chromosomes internally.
 # Pipeline entry point (no upstream dependencies).
 #
@@ -10,6 +11,7 @@ checkpoint extract_and_balance_sample:
     input:
         mcool = lambda w: get_sample_mcool(w.sample),
         manifest_check = ancient(MCOOL_MANIFEST) if config.get("cohort_run_dir") else MCOOL_MANIFEST,
+        weight_script = SCRIPT_DIR + "/scripts/copy_source_weights.py",
     output:
         manifest = OUTDIR + "/logs/extract_balance/{sample}.done",
         cool_files = expand(
@@ -79,6 +81,12 @@ checkpoint extract_and_balance_sample:
 
             mkdir -p "{params.outdir}/raw/${{SAMPLE}}"
 
+            RAW_FINAL="{params.outdir}/raw/${{SAMPLE}}/${{BASE}}.raw.cool"
+            if [[ -s "$RAW_FINAL" ]]; then
+                echo "[INFO] Verify and reuse existing raw chromosome counts"
+                python {input.weight_script:q} --verify-raw --source "$URI" \
+                    --chrom "$CHR" --raw "$RAW_FINAL"
+            else
             hictk dump "$URI" \
                 --range "$CHR" \
                 --range2 "$CHR" \
@@ -93,16 +101,11 @@ checkpoint extract_and_balance_sample:
                 --tmpdir "{params.tmpdir}" \
                 --force
 
-            cp "$RAW" "{params.outdir}/raw/${{SAMPLE}}/${{BASE}}.raw.cool"
+            cp "$RAW" "$RAW_FINAL"
+            fi
 
-            cp "$RAW" "$OUT"
-
-            hictk balance ice "$OUT" \
-                --tmpdir "{params.tmpdir}" \
-                --threads {threads} \
-                --name weight \
-                --force \
-                --no-create-weight-link
+            python {input.weight_script:q} --source "$URI" --chrom "$CHR" \
+                --raw "$RAW_FINAL" --out "$OUT"
 
             hictk validate "$OUT"
 
@@ -114,5 +117,8 @@ checkpoint extract_and_balance_sample:
         echo
         echo "[INFO] Finished sample: $SAMPLE"
 
-        touch "{output.manifest}"
+        python {input.weight_script:q} --source "$URI" --finalize \
+            --sample "$SAMPLE" --chroms {params.chroms} \
+            --balanced-dir "{params.outdir}/balanced/${{SAMPLE}}" \
+            --manifest {output.manifest:q}
         """

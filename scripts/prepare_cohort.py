@@ -11,7 +11,7 @@ import yaml
 from cohort_catalog import build_pairs, discover_samples, split_pairs, write_stable
 
 
-def prepare(source_dir, run_dir, batch_size=100):
+def prepare(source_dir, run_dir, batch_size=100, outdir=None, tmpdir=None):
     repo = Path(__file__).resolve().parents[1]
     run = Path(run_dir).resolve()
     frame = discover_samples(source_dir)
@@ -20,10 +20,15 @@ def prepare(source_dir, run_dir, batch_size=100):
     config.update(yaml.safe_load((repo / "config/chroms.yaml").read_text()))
     root = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff")
     config.update(manifest=str(run / "manifest.tsv"), mcool_manifest=str(run / "manifest_mcool.tsv"),
-                  outdir=str(root / "results"), tmpdir=str(root / "tmp"), cohort_run_dir=str(run), cohort_reuse_tads=True)
+                  outdir=str(Path(outdir).resolve() if outdir else root / "results"),
+                  tmpdir=str(Path(tmpdir).resolve() if tmpdir else root / "tmp"),
+                  cohort_run_dir=str(run), cohort_reuse_tads=True)
     config["tad"]["run_root"] = str(root / "results/tad_runs")
     config["knn_significant_heatmap"]["enabled"] = False
     config["locus_heatmap"].update(enabled=True, loci_per_batch=50)
+    if outdir is not None:
+        # A new normalization/output tree needs its own deterministic baseline.
+        config['cohort_reference_mode'] = 'bootstrap_current'
     text = frame.to_csv(sep="\t", index=False)
     write_stable(run / "manifest.tsv", text)
     write_stable(run / "manifest_mcool.tsv", text)
@@ -53,5 +58,7 @@ if __name__ == "__main__":
     parser.add_argument("--source-dir", type=Path, required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=100)
+    parser.add_argument("--outdir", type=Path)
+    parser.add_argument("--tmpdir", type=Path)
     args = parser.parse_args()
-    print(json.dumps(prepare(args.source_dir, args.run_dir, args.batch_size), indent=2))
+    print(json.dumps(prepare(args.source_dir, args.run_dir, args.batch_size, args.outdir, args.tmpdir), indent=2))

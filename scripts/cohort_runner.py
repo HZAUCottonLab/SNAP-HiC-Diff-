@@ -183,6 +183,20 @@ class Controller:
             from cohort_provenance import freeze_samples
             freeze_samples(self.run, self.config)
 
+    def freeze_pilot_reference(self):
+        from cohort_acceptance import freeze_reference
+        destination = self.run / 'regression/H1398_vs_L134/original'
+        if self.config.get('cohort_reference_mode') == 'bootstrap_current' and not destination.exists():
+            pairs = [p for p in load_pairs(self.run / 'pairs/pilot.yaml') if p['name'] == 'H1398_vs_L134']
+            if len(pairs) != 1:
+                raise ValueError('known pair missing from source-weight pilot')
+            selected = self.run / 'pairs/reference.yaml'
+            write_stable(selected, yaml.safe_dump(dict(comparisons=pairs), sort_keys=False))
+            self.event('pilot-reference', 'new-normalization-baseline',
+                       normalization=self.config.get('normalization'))
+            self.snakemake('pilot-reference', 'compare', [], selected, force_rules=COMPARISON_RULES)
+        freeze_reference(self.run, Path(self.config['outdir']))
+
     def compare_phase(self, pilot=False):
         self.reload_policy()
         if not self.dry:
@@ -205,8 +219,7 @@ class Controller:
                 stats.f_bavail * stats.f_frsize, stats.f_favail if stats.f_files else None)
         failures = []
         if pilot and not self.dry:
-            from cohort_acceptance import freeze_reference
-            freeze_reference(self.run, Path(self.config["outdir"]))
+            self.freeze_pilot_reference()
         accepted = set()
         if not pilot and not self.dry:
             pilot_state = audit_comparisons(self.run / 'pairs/pilot.yaml', Path(self.config['outdir']), self.config)
@@ -305,7 +318,7 @@ def verify_execution(run, repo):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("stage", choices=["init", "preflight", "is", "prepare", "pilot", "compare", "audit", "all", "after-is"])
+    parser.add_argument("stage", choices=["init", "preflight", "is", "prepare", "pilot", "compare", "audit", "all", "after-is", "is-and-prepare"])
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     controller = Controller(args.run_dir, args.dry_run or os.environ.get("DRY_RUN") == "1")
@@ -364,7 +377,9 @@ def main():
             write_stable(controller.run / 'status/compute_preflight.json', json.dumps(report, indent=2) + '\n')
             controller.event('preflight', 'complete', **report)
             return
-        stages = ["is", "prepare", "pilot", "compare", "audit"] if args.stage == "all" else (["prepare", "pilot", "compare", "audit"] if args.stage == "after-is" else [args.stage])
+        stages = (["is", "prepare", "pilot", "compare", "audit"] if args.stage == "all" else
+                  ["prepare", "pilot", "compare", "audit"] if args.stage == "after-is" else
+                  ["is", "prepare"] if args.stage == "is-and-prepare" else [args.stage])
         try:
             for stage in stages:
                 if stage == "is": controller.is_phase()

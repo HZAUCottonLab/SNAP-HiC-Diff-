@@ -31,11 +31,11 @@ window_analysis:
 # ============================================================================
 
 # ============================================================================
-# hictk Parameters
+# Normalization: use the existing source mcool weights without rebalancing
 # ============================================================================
+normalization:
+  method: source_mcool_weights
 hictk:
-  balance:
-    ignore_diags: 2        # Ignore first 2 diagonals during balance
   threads: 10              # Threads per hictk job
 
 # ============================================================================

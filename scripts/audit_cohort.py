@@ -33,6 +33,34 @@ def nonempty(path):
     return path.is_file() and path.stat().st_size > 0
 
 
+def normalization_problems(sample, outdir, config, deep=False):
+    if config.get('normalization', {}).get('method') != 'source_mcool_weights':
+        return []
+    marker = Path(outdir) / f'logs/extract_balance/{sample}.done'
+    try:
+        from copy_source_weights import identity, verify_copied_weights
+        receipt = json.loads(marker.read_text())
+        if (receipt['method'] != 'source_mcool_weights' or receipt['sample'] != sample
+                or receipt['resolution'] != config['resolution']
+                or set(receipt['chromosome_weights']) != set(config['chroms'])
+                or receipt['source_identity'] != identity(receipt['source_file'])):
+            raise ValueError('source-weight provenance mismatch')
+        if config.get('mcool_manifest'):
+            manifest = pd.read_csv(config['mcool_manifest'], sep='\t', dtype=str).set_index('sample_id')
+            expected = Path(manifest.loc[sample, 'cool_uri'].split('::')[0]).resolve()
+            if expected != Path(receipt['source_file']).resolve():
+                raise ValueError('source-weight file differs from sample manifest')
+        if deep:
+            for chrom in config['chroms']:
+                digest = verify_copied_weights(receipt['source_uri'], chrom,
+                    Path(outdir) / f'balanced/{sample}/{sample}__{chrom}_iced.cool')
+                if digest != receipt['chromosome_weights'][chrom]:
+                    raise ValueError('source-weight digest mismatch')
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [f'{marker}: source-weight normalization required: {error}']
+    return []
+
+
 def check_is(sample, outdir, chroms, distances, deep=False):
     root = Path(outdir)
     problems = []
@@ -77,7 +105,7 @@ def check_is(sample, outdir, chroms, distances, deep=False):
 
 def check_prepare(sample, outdir, config, deep=False):
     root = Path(outdir)
-    problems = []
+    problems = normalization_problems(sample, outdir, config, deep)
     required = []
     reference_lengths = {}
     if deep and config.get("mcool_manifest"):
@@ -147,6 +175,8 @@ def audit_samples(manifest, outdir, stage, config, deep=False):
         stages = ["is", "prepare"] if stage == "inventory" else [stage]
         for item in stages:
             problems = check_is(sample, outdir, config["chroms"], distances, deep) if item == "is" else check_prepare(sample, outdir, config, deep)
+            if item == 'is':
+                problems += normalization_problems(sample, outdir, config, deep)
             rows.append(dict(sample_id=sample, stage=item, status="missing" if problems else "ready",
                              reason="; ".join(problems[:6]), problem_count=len(problems)))
     return pd.DataFrame(rows)

@@ -1,6 +1,6 @@
 """Map audited side-effect damage back to precise Snakemake producers."""
 from pathlib import Path
-from audit_cohort import check_is, check_prepare
+from audit_cohort import check_is, check_prepare, normalization_problems
 
 
 def is_repairs(sample, config):
@@ -8,6 +8,16 @@ def is_repairs(sample, config):
     merged = root / f'IS/{sample}/{sample}_IS.tsv'
     force = set()
     distances = config['meltron']['cworld_is']['is_distances_bp']
+    if normalization_problems(sample, root, config):
+        marker = root / f'logs/extract_balance/{sample}.done'
+        if marker.exists():
+            force.add(str(marker))
+        if merged.exists():
+            force.add(str(merged))
+        for chrom in config['chroms']:
+            manifest = root / f'cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv'
+            if manifest.exists():
+                force.add(str(manifest))
     for chrom in config['chroms']:
         manifest = root / f'cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv'
         problems = check_is(sample, root, [chrom], distances)
@@ -23,7 +33,7 @@ def prepare_repairs(sample, config):
     force = set()
     for problem in check_prepare(sample, root, config, deep=True):
         path = problem.split(': ', 1)[0]
-        if '/raw/' in path or '/balanced/' in path:
+        if '/raw/' in path or '/balanced/' in path or '/logs/extract_balance/' in path:
             marker = root / f'logs/extract_balance/{sample}.done'
         elif '/expected/' in path:
             suffix = 'cooltools' if path.endswith('.tsv') else 'to_npz'

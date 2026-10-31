@@ -1,16 +1,20 @@
 # SNAP-HiC-Diff
 
+染色体准备现在直接复制源 `.mcool` 的 ICE 权重，不重新计算 ICE；IS 计算只读取并应用这些权重。
+旧的单染色体 ICE 结果与新口径分开保存，已有原始计数和 TAD 边界可复用。
+详见 [源 mcool 权重流程](docs/source-mcool-weights.md)。
+
 ## 301 份材料的分阶段运行
 
 队列运行使用 `scripts/cluster/run_cohort301.dsub`；它仍调用本仓库的
 Snakemake、cluster-generic 和 dsub 规则。固定运行记录在
-`outputs/cohort301-20261031/`，科学结果共享项目主目录的 `results/`。
+`outputs/cohort301-source-weights-20261031/`，新口径结果共享 `results/source_mcool_weights/`。
 先执行 `is`，再执行 `prepare`、`pilot`、`compare`、`audit`；`all` 按此顺序自动推进，
-任一前置验收失败即停止。IS 阶段把全部缺失材料同时交给一个 Snakemake 任务图，最多并行 64 个作业；每个材料矩阵就绪后，其染色体 IS 作业即可运行，不等待其他材料。每条染色体作业内计算 10 种距离，再按材料合并。最终位点热图每批最多 50 个位点，旧 KNN 染色体图默认关闭。
+任一前置验收失败即停止。IS 阶段把全部缺失或旧口径材料同时交给一个 Snakemake 任务图；本次资源策略允许最多 1000 个运行或排队作业。每个材料矩阵就绪后，其染色体 IS 作业即可运行，不等待其他材料。每条染色体作业内计算 10 种距离，再按材料合并。`is-and-prepare` 仅连续完成 IS 和单材料准备，便于在背景库口径核对期间先推进独立计算。最终位点热图每批最多 50 个位点，旧 KNN 染色体图默认关闭。
 
 ```bash
 export CONDA_PREFIX_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda
-export COHORT_RUN_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/cohort301-20261031
+export COHORT_RUN_DIR=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/cohort301-source-weights-20261031
 # 只检查任务图，零提交：
 DRY_RUN=1 bash scripts/cluster/run_cohort301.dsub "$COHORT_RUN_DIR" is
 # 在准备与审阅通过并提交代码后，冻结运行版本并提交计算节点控制器：
