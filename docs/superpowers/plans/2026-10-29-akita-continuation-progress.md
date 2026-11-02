@@ -4,7 +4,45 @@ Continuation of `2026-10-22-akita-perturbation-benchmark.md` on
 `feature/akita-perturbation-benchmark`. This ledger records observed results;
 the original plan's checkboxes are not evidence of completion.
 
-## Current scientific acceptance status — 2026-10-29 16:24 (+08)
+## Latest status — 2026-11-02
+
+The corrected `support_v2` scientific campaign has completed. Main upstream
+40751850 SUCCEEDED on Oct 30 at 09:33:31 (+08); full audit 40751856 SUCCEEDED
+at 09:49:07 and accepted all 300 loci, 2452 inputs, 1226 comparisons and 6130
+metric files. Final job 40751874 SUCCEEDED on Oct 31 at 21:48:17 after
+35h59m09s, with 4630 KNN files, 4630 Meltron files, 926 candidate unions,
+six CSVs and two types of PNG/PDF. Current final receipt hashes match.
+
+Both final PNGs were actually inspected on Nov 2; the separate receipt is
+`akita_perturb/results/continuation_20261102/visual_review.json`. The final
+automatic receipt's historical `pending_parent_inspection` field is preserved.
+
+Background/source supplemental audit 40787096 SUCCEEDED on Nov 2,
+09:54:27–09:55:37 (+08). All five backgrounds equal their 1500 source tables
+across the fixed 20 columns, exact comparison/window coverage, NA and numerical
+values; expected rows are 14700/7200/4500/3300/2400. Receipt:
+`akita_perturb/results/continuation_20261029/background_source_acceptance/background_source.success.json`.
+Post-final IS acceptance 40787146 also SUCCEEDED, Nov 2 10:05:50–10:10:15:
+1852 samples / 926 pairs / 300 loci, ten distances, 18,520 bedGraphs and
+4,741,120 merged rows. All 1,537,160 NA values are preserved. This followed
+26 passing focused tests in 40787131 and clean independent rereview. Receipt:
+`akita_perturb/results/continuation_20261102/is_final_acceptance/is_final.success.json`.
+The final independent document review passed without remaining actionable
+findings. The five owned closure documents are committed together in this
+revision. All 11 recorded pre-existing user files retain their original
+closure-snapshot hashes; the production workflow remains unchanged.
+The final workflow generated the last 60 loci's 368 IS samples itself after
+the six earlier groups supplied 1484 samples. There was no seventh early IS
+run; the post-final acceptance must reflect the actual execution history.
+
+Current results, durations and limitations are in
+[the final report](2026-11-02-akita-final-results.md). The
+[completion audit](2026-11-02-akita-completion-audit.md) maps every original
+task and global constraint to evidence and remaining gates. Historical
+sections below retain their original dates and pending states; they do not
+override this latest status or accept the old support-losing results.
+
+## Historical scientific acceptance status — 2026-10-29 16:24 (+08)
 
 **Earlier numerical results below are historical and cannot be accepted as the
 final benchmark.** Whole-feature review and compute diagnostic **40748879**

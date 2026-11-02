@@ -5,184 +5,29 @@ In-silico test of SNAP-HiC-Diff against defined sequence perturbations. Akita
 1 Mb of DNA. We edit the DNA in defined ways, predict control and perturbed
 maps, and ask whether the pipeline recovers the edit.
 
-## Verified status (2026-10-30)
+## Verified status (2026-11-02)
 
-**Corrected inputs are accepted; the full benchmark rerun is in progress.** Donau diagnostic
-**40748879** confirmed that the legacy log2 writer lost prediction support:
-2048 unsupported pixels per arm became zero log2(O/E) and positive counts.
-Restoring support changed 62720 supported count pixels in each tested L00000
-CTCF-insertion arm, including 47476 within 125 bins. The receipt is
-[`prediction_support_diagnostic.json`](results/continuation_20261029/prediction_support_diagnostic.json).
-Old raw maps, counts, truth, backgrounds, KNN, scores and plots are retained
-as historical artifacts. Their numerical results below do not establish
-acceptance of the corrected benchmark. Full/report jobs 40747417/40747418
-were terminated after this finding. The corrected version uses
-`results/support_v2` throughout:
+**The corrected full 300-locus benchmark has passed scientific and supplemental
+acceptance.** The final results are in `results/support_v2`; earlier
+non-versioned results lost prediction support and are historical.
 
-- **40749020 succeeded:** all 2452 count files passed source/support/hash/grid
-  and hictk checks; all 300 identity pairs are equal. Unsupported pixels have
-  zero counts. The original named pilot passes raw Pearson 0.914186 against
-  the unchanged 0.85 gate, with detrended 0.938937 and paired delta 0.969267.
-- **40750154 succeeded:** 626 truth files contain 1572 regions and 21 empty
-  files, with unchanged cohort and truth thresholds. Acceptance
-  receipts are under `results/support_v2/reports/`.
-- **40749036 and 40751786 succeeded:** the corrected 20-locus pilot and its
-  independent audit cover 166 samples, 83 comparisons and all 415 metric
-  files across five scales. Source hashes, exact window coverage, finite
-  metrics and identity controls pass (`reports/pilot20_metrics_audit.json`).
-  The pilot took 2 h 49 min 10 s, including the shared 2452-sample conversion
-  and full-pair configuration overhead; this total must not be multiplied by
-  15 to estimate the full run. Per-rule timing is in
-  `reports/pilot20_throughput.tsv` under the corrected output root.
-- Remaining batches use validated, immutable comparison configs selected
-  from the same full cohort. Only the compare phase's `pairs_file` changes;
-  algorithms, scales, thresholds and input files are unchanged. The helper
-  passed 16 focused tests and an exact 1226-pair coverage audit; an independent
-  review approved its integration after the pilot finished.
-- Final acceptance checks now require every eligible Meltron interval in its
-  input, map, both directions and merged output, including legitimate NA-score
-  rows. Curve manifests bind the exact score CSVs and four PNG/PDF files by
-  content hashes. These safeguards passed 58 focused tests in **40753336**
-  and independent rereview at commit **00eccd6**; they have not yet accepted
-  the unfinished full300 outputs.
-- At 07:45:56 (+08), the pilot and upstream job **40751850** together completed
-  the first260 loci (5315 nonempty metric targets); only the first20 have independent numerical
-  acceptance so far. **40755980 succeeded**,00:44:55–01:02:21, calculating
-  insulation for the completed first80 loci (500 samples) in a separate
-  workdir. All ten-distance manifests, geometry, merged values/NA positions
-  and source hashes passed its scoped output audit. Read-only **40755996**
-  confirmed these outputs are reusable from a fresh workdir.
-- **40756364 succeeded**,02:01:32–02:16:53 (+08),15m21s, alongside
-  the unchanged upstream job. It computed insulation for the disjoint next60
-  loci, L00080–L00139 (366 samples), after their extraction writers finished.
-  Compute preflight40756319 and independent review passed: stable source
-  hashes/geometry, exact selector, private workdir and the733-step IS-only DAG.
-  Its output audit accepted366 ten-distance manifests,3660 bedGraphs and
-  936960 merged rows; all303780 NA values were preserved and source/code/config
-  hashes were unchanged. Together the two IS groups cover140 loci/866 samples
-  and2216960 rows. This is IS acceptance, not full upstream metric acceptance.
-- **40756662 succeeded**,02:52:03–02:57:33 (+08),5m30s, for the ready
-  L00140–L00159 group (61 comparisons/122 samples). Preflight40756595 and
-  independent review passed before launch. Its audit accepted122 ten-distance
-  manifests,1220 bedGraphs and312320 merged rows, preserving101260 NA values
-  and all source/config/code hashes. These three disjoint IS groups cover
-  160 loci/988 samples/2529280 rows. This scoped IS acceptance does not
-  substitute for full upstream source/metric acceptance.
-- **40756871 succeeded**,03:35:54–03:41:07 (+08),5m13s, for the ready
-  L00160–L00179 group (61 comparisons/122 samples). Preflight40756826 and
-  independent review passed; the exact245-step run produced122 ten-distance
-  manifests,1220 bedGraphs and312320 merged rows. All101260 NA values were
-  preserved; numeric alignment and source/config/code/selector hashes passed.
-  These four disjoint IS groups cover180 loci/1110 samples/2841600 rows.
-  At that milestone, main40751850 had finished batch8 comparison at04:06:42
-  and begun batch9; all3675 targets across batches0–8 were nonempty.
-- **40757138 succeeded**,04:26:47–04:30:56 (+08),4m09s, for the ready
-  L00180–L00199 group (63 comparisons/126 samples). Preflight40757115 and
-  independent review passed before launch. The253-step run produced126
-  ten-distance manifests,1260 distinct bedGraphs and322560 merged rows;
-  all104580 NA values, numeric alignment and provenance hashes passed audit.
-  Five disjoint IS groups now cover200 loci/1236 samples/3164160 rows.
-  Main40751850 subsequently finished batch9 comparison at05:03:00 and began
-  batch10 extraction. At that milestone all4090 targets across batches0–9
-  were nonempty, covering200 loci. Independent upstream numerical acceptance
-  remains pilot20 only. Batch9 took56m18s:
-  extraction1m33s, gap QC13m35s, windows20m37s and comparison20m33s.
-  Final job40751874 requires full300 audit40751856 and all five accepted IS
-  jobs40755980/40756364/40756662/40756871/40757138 to succeed. These scheduler dependencies were
-  verified before each new writer was released; queued-script headers are
-  historical.
-- Main40751850 finished batch10 comparison at05:59:36 and began batch11
-  extraction. All4510 targets across batches0–10 are nonempty, covering220
-  loci;80 remain. Batch10 took56m36s: extraction1m40s, gap QC13m56s,
-  windows20m56s and comparison20m04s (4m56s planning,15m08s execution).
-  This extends output presence, while independent upstream numerical/source
-  acceptance remains pilot20 pending the full300 audit. IS acceptance remains
-  200 loci/1236 samples until the next group's actual run and audit succeed.
-- The remaining IS work will use fewer explicit groups: L00200–L00239 after
-  both extraction batches finish, then L00240–L00299 after their extraction
-  writers finish. Each group still requires actual readiness, source/selector
-  checks, compute preflight, review and a verified final-job success dependency.
-  This changes scheduling only; scientific scope and thresholds are unchanged.
-- **40761095 succeeded**,06:22:26–06:30:32 (+08),8m06s, for L00200–L00239
-  (124 comparisons/248 samples). Preflight40761009 and independent review
-  passed before launch; the final job's seven success conditions were verified
-  before release. All497 steps completed. Its audit accepted248 ten-distance
-  manifests,2480 distinct bedGraphs and634880 merged rows, preserving205840
-  NA values and exact numeric alignment. Parent rechecked current output,
-  source and provenance hashes. Six disjoint IS groups now cover240 loci,
-  1484 samples and3799040 rows; only the final60-locus IS group remains.
-  Full upstream numerical/source acceptance is still pending.
-- Main40751850 finished batch12 comparison at07:45:56 and started batch13
-  extraction. All5315 targets across batches0–12 are nonempty, covering260
-  loci;40 remain. Batch12 took52m27s: extraction1m36s, gap QC13m04s,
-  windows18m11s and comparison19m36s (4m45s planning,14m51s execution).
-  Full300 audit40751856 and final40751874 remainedWAITING at07:46:55;
-  file presence does not substitute for their pending numerical acceptance.
-- A separate read-only background/source audit is prepared under
-  `results/continuation_20261029/background_source_acceptance/`. It checks
-  all300 null comparisons at each scale, exact20-column source equality,
-  production receipt geometry/counts and parsed-byte provenance. Revised
-  compute verification40761218 passed28 focused tests; independent review
-  approved the exact sealed files and checked real production tail-window
-  geometry. The real audit has not been submitted: it requires actual
-  full300/final outputs, so these tests do not accept any current background.
-- A fixed IS evidence collector is also prepared under
-  `results/continuation_20261029/is_full_acceptance/`. Verification40761331
-  succeeded (28 tests,47.78s); independent review approved the sealed sources.
-  After the final run it must bind all seven group receipts to the exact1852
-  eligible samples/926 comparisons, current manifests,18520 distinct bedGraphs,
-  merged outputs and balanced sources. Existing numerical audits are carried
-  forward only when their accepted bytes remain unchanged. The real collector
-  is unsubmitted; final60 and final-stage receipts are still absent. Actual
-  workflow reuse must also be checked in the final execution log.
-- Full 300-locus source/metric acceptance, background, downstream detectors,
-  six score tables and exported curves are still pending. Code completion
-  and pilot acceptance do not constitute completion of these outputs.
+- All 2452 corrected inputs passed support/geometry/hictk checks; the named
+  pilot raw Pearson is 0.914186 against the original 0.85 gate.
+- Main job 40751850 and full audit 40751856 succeeded on 2026-10-30: all 300 loci,
+  1226 comparisons and 6130 metric files are covered by the source/numerical audit.
+- Final job 40751874 succeeded 2026-10-31 21:48:17 (+08): 4630 KNN, 4630 Meltron,
+  926 candidate unions, six CSVs and two types of PNG/PDF are generated.
+- Current final 21 input/output hashes match. Both final PNGs were actually
+  inspected on 2026-11-02; the separate receipt is
+  `results/continuation_20261102/visual_review.json`.
+- Background/source supplemental job 40787096 passed on Nov 2: all five
+  backgrounds equal their 1500 source tables. Full IS job 40787146 also passed:
+  1852 samples, ten distances, 18,520 bedGraphs and 4,741,120 rows accepted.
 
-The following evidence describes the historical run and its implementation
-checks before support correction.
-
-The full 300-locus upstream run completed in Donau job **40709273**. Its
-`results/bench300/index.tsv` contains 2452 samples and 1226 comparisons:
-300 CTCF insertions, 26 CTCF motif masking experiments, 300 random deletions, 300 identity
-controls and 300 random insertions reserved for background. A fresh audit
-verified all **6130 window metric files** (1226 comparisons × five scales),
-including coordinates and absence of duplicate windows. Finite identity MSE
-values are exactly zero. Ground truth contains 626 files, 1551 regions and
-21 empty truth files; an empty truth file remains an eligible scored pair.
-
-The isolated downstream continuation has passed **185 tests** in compute-node
-job **40738657**, including rejection of conflicting configuration overrides.
-The L00000 pilot (job **40738750**) succeeded: 66 steps completed, including
-eight insulation tables, 20 KNN/Meltron scale-comparison pairs and four candidate
-unions. One CTCF-insertion window reached Meltron; no final region passed the
-candidate filters at this locus. Full downstream completion, cohort candidate
-union scores, sensitivity and false-positive rates have not yet been verified.
-The earlier audit job 40738598 validated the inputs but failed in its final
-test phase; it is not an overall successful verification job.
-
-The dated evidence and remaining work are recorded in
-[`2026-10-29-akita-continuation-progress.md`](../docs/superpowers/plans/2026-10-29-akita-continuation-progress.md).
-Audit JSON and the successful test report (`pytest_green.xml`) are under
-`akita_perturb/results/continuation_20261029/`.
-
-Additional plan acceptance checked **all 2452 source cool files** with hictk:
-integer, nonnegative counts, no empty rows, identical local 4096 bp bin grids,
-and 300 identical identity-arm pairs (`counts_geometry_audit.json`). Job
-40739167 completed this inventory but failed its subsequent fidelity check
-because an inherited temporary-directory path did not exist on the compute
-node. With `TMPDIR=/tmp`, job **40739280 succeeded**: 26 reconstruction tests
-(including the new cross-locus coordinate regression) passed; the original
-pilot's raw round-trip Pearson was **0.9191**, above the plan's 0.85 gate.
-The separately reported detrended correlation was 0.9443 and perturbation-delta
-correlation was 0.9763 (`roundtrip_acceptance.json`).
-
-Full-cohort **window-level** tables are already available in
-`results/scores300_window_only/`: 75 class/scale/detector rows, 560
-effect-stratified AUROC rows and 25 identity-control rows. All five TW
-operating-point identity FPRs are zero. Its table 3 explicitly remains
-`awaiting_knn_stage`; these tables do not establish final-union performance.
-The MSE effect curve has been rendered as PNG/PDF and visually inspected.
+Read the [final results and closure report](../docs/superpowers/plans/2026-11-02-akita-final-results.md)
+for exact counts, candidate performance, measured durations, current acceptance
+status and limitations. The [continuation ledger](../docs/superpowers/plans/2026-10-29-akita-continuation-progress.md)
+preserves earlier diagnostics, repair evidence and intermediate progress.
 
 ## Components
 
@@ -414,8 +259,8 @@ rates are measured without requiring favorable results. Final figure inspection
 is a separate acceptance step.
 
 The dated continuation ledger contains the exact job chain and audit commands.
-The final launcher passed compute precondition/path checks in 40751848 and
-independent review; its complete scientific execution remains pending.
+The final launcher passed compute precondition/path checks in40751848 and
+independent review; actual full execution40751874 succeeded2026-10-31.
 
 ### Historical non-versioned commands and measurements
 
@@ -498,7 +343,8 @@ chmod +x akita_perturb/jobs/finish_all.sh
 dsub -s akita_perturb/jobs/finish_all.sh
 ```
 
-This launcher is prepared; the full downstream run is not yet verified.
+This is a historical launcher. The completed corrected run used
+`jobs/support_v2_finish.sh`; use its versioned configuration for reproduction.
 For targeted diagnosis inside a compute job using the same environment and
 cache setup, the driver can be dry-run directly:
 
@@ -542,17 +388,18 @@ directly.
 
 ## Evaluation tables
 
-After all downstream outputs are complete, run this inside a compute job:
+The accepted tables are already complete in `results/support_v2/scores/`.
+To reproduce scoring from the corrected outputs, run this inside a compute job:
 
 ```bash
 akita_perturb/.venv/bin/python akita_perturb/scripts/evaluate.py \
-  --index akita_perturb/results/bench300/index.tsv \
-  --run akita_perturb/runs \
-  --truth akita_perturb/results/truth \
-  --knn-dir akita_perturb/runs/window_scales/r4096 \
+  --index akita_perturb/results/support_v2/index.tsv \
+  --run akita_perturb/results/support_v2/runs \
+  --truth akita_perturb/results/support_v2/truth \
+  --knn-dir akita_perturb/results/support_v2/runs/window_scales/r4096 \
   --scales w25 w50 w75 w100 w125 --detector all \
-  --candidate-dir akita_perturb/runs/multiscale/r4096 \
-  --out akita_perturb/results/scores300
+  --candidate-dir akita_perturb/results/support_v2/runs/multiscale/r4096 \
+  --out akita_perturb/results/support_v2/scores
 ```
 
 Always pass the full index explicitly: the evaluator's historical default
@@ -579,8 +426,8 @@ windows by a metric and takes the top k) from an **operating point**
 (`tw@0.05`, a fixed significance threshold). Earlier pilot measurements found
 that `tw@0.05` fired on every perturbed window; perfect recall in that setting alone does not show discrimination.
 Read the top-k rows for ranking and the `tw` row for the measured behavior of
-the fixed p-value threshold. Full-cohort window-level results are available
-in `results/scores300_window_only`; final-union results remain pending.
+the fixed p-value threshold. Current full-cohort window and final-union
+results are both available in `results/support_v2/scores/`.
 
 **`table2_effect_auroc.csv` -- does the metric rank effect size correctly?**
 AUROC of each metric against `row_effect_max`, binned by effect magnitude, with
@@ -613,102 +460,49 @@ to final multiscale unions, with class-specific expected locus denominators.
 **`candidate_union_null_fpr.csv` -- how many identity loci receive a union?**
 Reports the fraction of identity loci with at least one candidate, along with
 candidate counts. Its FPR unit is **locus**, so it is distinct from table 4's
-window FPR. These two tables are optional outputs of `--candidate-dir` and
-have not yet been measured for the full downstream run.
+window FPR. These two tables are outputs of `--candidate-dir`; the full corrected run
+generated both under `results/support_v2/scores/`.
 
-## Measured window-level results
+## Corrected measured results
 
-The existing [class/scale scores](results/scores300_window_only/table1_class_scale.csv)
-give the following w25 results (102400 bp windows, truth regions padded by
-50 kb on each side). Rates are rounded to three decimal places; precision
-counts candidate windows and recall counts truth regions.
+The [final candidate scores](results/support_v2/scores/candidate_union_scores.csv)
+show the following results. Precision counts candidate regions overlapping
+truth; recall counts truth regions recovered, so their numerators differ.
 
-| Class | Eligible loci | Top-1 MSE precision | Top-1 MSE recall | TW@0.05 precision | TW@0.05 recall | TW selected / total windows |
+| Class | Loci | Candidates | Truth regions found / total | Precision | Recall | F1 |
 |---|---:|---:|---:|---:|---:|---:|
-| CTCF motif masking | 26 | 1.000 | 0.895 | 0.352 | 1.000 | 1273 / 1274 |
-| CTCF insertion | 300 | 0.887 | 0.576 | 0.430 | 1.000 | 14622 / 14700 |
-| Random deletion | 300 | 0.663 | 0.328 | 0.548 | 0.992 | 13560 / 14700 |
+| CTCF motif masking |26|11|14/38|1.000|0.368|0.538|
+| CTCF insertion |300|181|282/638|0.989|0.442|0.611|
+| Random deletion |300|22|45/896|0.955|0.050|0.095|
 
-TW selects nearly all perturbed windows, giving high recall with limited
-localization precision. Top-1 MSE forces one ranked window per comparison;
-it is a ranking baseline, not the final pipeline operating point. All five
-TW identity FPRs are zero in the [identity-control table](results/scores300_window_only/table4_null_fpr.csv),
-but identical inputs to deterministic Akita make identity a diagnostic rather
-than independent evidence of experimental specificity. The [effect-stratified
-table](results/scores300_window_only/table2_effect_auroc.csv) gives w25 CTCF-masking
-MSE AUROC of 0.9504 for effects >=0.30 versus 0.7256 for [0.02,0.10).
-These are synthetic reconstructed-O/E truth results with overlapping loci and
-windows, not independent experimental validation.
-
-Final candidate-union scores and benchmark completion remain pending. Full
-downstream job **40738806** failed at 15:21 (+08) on 2026-10-29 after 22504
-seconds: CWorld attempted to summarize an empty boundary list before writing
-insulation output. Its dependent report job **40739299** did not run its
-acceptance checks. A benchmark-only compatibility repair passed its focused
-11-test suite, full ten-scale real-sample checks, and independent review;
-it preserves the insulation calculation, cohort and ten configured distances.
-The repaired full job **40747417** started at 15:48:43 (+08); at the 15:49
-check it was RUNNING, with final-report job **40747418** WAITING on its success.
-All 4630 KNN outputs are present and have passed input validation. Independent
-KNN scoring/curve job **40747401** succeeded in 290 seconds and writes to
-`results/scores300_knn_only/`. Its 390-row calibration table covers every
-scored window across all 75 class/scale/metric combinations; the enrichment
-curve has been visually inspected. At w25, MSE P<0.01 windows overlap padded
-truth in 32/32 cases for CTCF motif masking, 595/655 for CTCF insertion, and 74/102
-for random deletion. In the P>=0.5 bin, those observed hit fractions are
-0.238, 0.304 and 0.453, respectively. This supports enrichment of affected
-windows at low empirical P-values, especially for CTCF edits; it does not
-measure final candidate-union precision or prove posterior FDR calibration.
-Larger windows also have higher baseline overlap and must not be interpreted
-as better localization solely from their higher hit fractions.
-
-All 1500 identity KNN files (300 comparisons × five scales) have valid finite
-P-values; none of the five metrics has a P<0.05 identity window. MSE, Spearman
-and TW empirical P-values are all 1, while SSIM/NCC can be slightly below 1
-because their underlying identity metrics have floating-point deviations.
-The full input and score receipts are `results/continuation_20261029/knn_input_audit.json`
-and `knn_score_audit.json` in that directory.
-
-The expanded existing test suite had 140 passes and one pre-existing failure:
-`test/cworld_is/test_snakemake_conda_prefix.py` supplies a workflow fixture
-without the `runtime_paths` attribute required by the installed Snakemake API.
-That main-project test is unchanged; the complete expanded suite is not green.
+The final candidate set is precise but misses many truth regions, especially
+random deletions. Identity controls have0 candidate loci out of300. Identical
+inputs to deterministic Akita are a diagnostic; zero identity FPR does not
+establish independent experimental specificity. Top-k ranking and TW window
+results are separate from the final operating point; exact values and
+interpretation are in the [results report](../docs/superpowers/plans/2026-11-02-akita-final-results.md).
 
 ## Curves and final acceptance
 
-`scripts/plot_benchmark.py` reads the CSVs without rerunning scoring. It exports
-`effect_auroc_MSE.{png,pdf}` and `knn_MSE_enrichment.{png,pdf}`, with a
-`plot_manifest.json` recording inputs, cohort counts and rendering status.
-Effect and P-value bins are categorical; missing measurements remain gaps.
-The enrichment figure shows observed affected-window fractions, without a
-posterior-FDR interpretation or independence-based confidence intervals.
-The current protocol pads truth regions by 50 kb on each side.
+The actual figures are
+[effect-stratified MSE AUROC](results/support_v2/scores/figures/effect_auroc_MSE.png)
+and [KNN MSE enrichment](results/support_v2/scores/figures/knn_MSE_enrichment.png),
+with corresponding PDFs and a hash-bound `plot_manifest.json` in that directory.
+Both PNGs passed actual visual inspection. The automated final receipt's
+historical pending-visual marker is supplemented by
+`results/continuation_20261102/visual_review.json`, not edited retrospectively.
 
-Run inside a compute job after scoring:
+Effect/P-value bins are categorical, missing measurements remain gaps, and
+truth is padded50kb per side. Overlapping loci/windows are not independent;
+no confidence intervals are estimated. Low empirical P-values enrich for
+affected windows, but the figure does not prove posterior FDR calibration.
+Larger windows have higher baseline overlap and do not by themselves improve
+localization. The final results report records the passed supplemental checks and their limits.
 
-```bash
-python akita_perturb/scripts/plot_benchmark.py \
-  --scores akita_perturb/results/scores300
-```
-
-`jobs/finish_report.sh` checks all six tables, their class/scale denominators,
-all five KNN metrics' complete window coverage, identity statistics and the
-input/fidelity acceptance records, then renders both curves. The failed
-dependency `40738806=SUCCEEDED` must be replaced by the repaired workflow's
-successful job. The report must then succeed and its figures be inspected
-before declaring full benchmark completion.
-
-The continuation from commit `8aa34de` does not change the main `Snakefile`,
-`rules/` or `scripts/`. A read-only Git audit at `b576c02` also confirms no
-changes in these paths since `62b9bf9`, the commit that first added the plan
-and fixed generic sample-name parsing in `scripts/compute_oe_matrix.py`.
-The earlier `6b4bde0` integration contains legacy log2 passthrough/config
-support and inherited staged-TAD work predates it. Meanwhile, `master` has
-independent later boundary/heatmap changes: a comparison with its current tip
-is not the diff of this continuation. The recorded merge base is `a39b440`.
-Evidence: `results/continuation_20261029/source_containment_audit_20261030.json`.
-Benchmark samples use the ordinary integer-count path on this recorded feature
-snapshot; these results do not establish behavior on a later master snapshot.
+The continuation from8aa34de leaves production `Snakefile`, `rules/` and
+`scripts/` unchanged. Earlier generic parsing in62b9bf9 and legacy passthrough
+support in6b4bde0 remain disclosed in the source-containment audit. Results
+apply to the recorded feature snapshot, not automatically to later master.
 
 ## Known limits
 
@@ -738,8 +532,8 @@ snapshot; these results do not establish behavior on a later master snapshot.
   it does not test literal motif excision. PWM matches are not experimentally
   verified occupied sites or boundaries. `random_delete` actually excises
   100 bp, after which the predictor pads to its fixed input length.
-  Its confidence intervals are correspondingly wider and its cell must never be
-  pooled with the classes that have 300.
+  With only26 loci its estimates have limited stability; this benchmark does
+  not estimate confidence intervals or pool this class with the300-locus classes.
 * **`random_insert` is not a scored class.** It exists only to build the
   same-locus null background. It must not appear in tables 1-3, and the code
   asserts that rather than trusting the convention.
