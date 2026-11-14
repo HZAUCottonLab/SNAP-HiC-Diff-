@@ -195,6 +195,12 @@ def _read_tsv(path, columns):
         raise ISBoundaryError(
             "IS_BOUNDARY_INPUT_SCHEMA_INVALID", path=path, reason=type(error).__name__
         ) from error
+    # Older accepted sample caches lack only this explanatory provenance field.
+    # Preserve every coordinate and signal; do not invent a tie-breaking method.
+    if tuple(columns) in (UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_VIEW_COLUMNS):
+        legacy_columns = tuple(c for c in columns if c != "tie_resolution")
+        if tuple(frame.columns) == legacy_columns:
+            frame["tie_resolution"] = "legacy_unrecorded"
     if tuple(frame.columns) != tuple(columns):
         _invalid(path, reason="header")
     return frame

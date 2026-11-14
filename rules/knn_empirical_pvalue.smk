@@ -62,6 +62,7 @@ rule knn_empirical_pvalue:
             --resolution-bp {params.resolution} \
             --window-bins {params.window_bins} \
             --step-bins {params.step_bins} \
+            --n-jobs {threads} \
             --out "{output.enriched}" \
             --log "{log}" \
             > "{log}" 2>&1
