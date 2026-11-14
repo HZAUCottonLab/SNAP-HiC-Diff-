@@ -26,7 +26,6 @@ rule meltron_per_comparison:
         cutoff_na=config["meltron"]["cutoff_na"],
         score_threshold=config["meltron"]["score_threshold"],
         min_significant=config["meltron"]["min_significant"],
-        meltron_cores=config["meltron"]["cores"],
     conda:
         "../env/meltron.yaml"
     shell:
@@ -49,7 +48,7 @@ rule meltron_per_comparison:
             --outfile "{output.decond}" \
             --comparison-direction decondensation \
             --cutoff-na {params.cutoff_na} \
-            --cores {params.meltron_cores} \
+            --cores {threads} \
             --log-file "{log}" \
             >> "{log}" 2>&1
 
@@ -60,7 +59,7 @@ rule meltron_per_comparison:
             --outfile "{output.condens}" \
             --comparison-direction condensation \
             --cutoff-na {params.cutoff_na} \
-            --cores {params.meltron_cores} \
+            --cores {threads} \
             --log-file "{log}" \
             >> "{log}" 2>&1
 

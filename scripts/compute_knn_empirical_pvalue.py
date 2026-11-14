@@ -225,6 +225,7 @@ def main():
     parser.add_argument("--resolution-bp", required=True, type=int)
     parser.add_argument("--window-bins", required=True, type=int)
     parser.add_argument("--step-bins", required=True, type=int)
+    parser.add_argument("--n-jobs", type=int, help="Worker count; overrides configuration")
     args = parser.parse_args()
 
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
@@ -233,7 +234,9 @@ def main():
 
     knn_k = knn_cfg["knn_k"]
     score_cols = knn_cfg["score_columns"]
-    n_jobs = knn_cfg.get("n_jobs", 80)
+    n_jobs = args.n_jobs if args.n_jobs is not None else knn_cfg.get("n_jobs", 80)
+    if n_jobs < 1:
+        raise ValueError("n_jobs must be positive")
 
     query_df = pd.read_csv(args.input, sep="\t")
     query_df = derive_scores(query_df, knn_cfg.get("derive_scores", {}))
