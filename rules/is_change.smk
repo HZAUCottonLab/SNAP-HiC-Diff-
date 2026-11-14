@@ -115,6 +115,8 @@ rule plot_is_change_loci:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/plot.log",
     params:
         script=SCRIPT_DIR + "/scripts/plot_is_change_loci.py",
+        sample_a=lambda w: get_pair_samples(w.comparison)[0],
+        sample_b=lambda w: get_pair_samples(w.comparison)[1],
         boundary_events=lambda w: (
             "--boundary-events \"{}\"".format(boundary_event_path(w.comparison))
             if IS_BOUNDARY.enabled
@@ -128,6 +130,8 @@ rule plot_is_change_loci:
         mkdir -p "$(dirname "{output.manifest}")" "$(dirname "{log}")"
         python "{params.script}" \
             --primary "{input.primary}" \
+            --sample-a {params.sample_a:q} \
+            --sample-b {params.sample_b:q} \
             --candidate-regions "{input.regions}" \
             --is-a "{input.is_a}" \
             --is-b "{input.is_b}" \

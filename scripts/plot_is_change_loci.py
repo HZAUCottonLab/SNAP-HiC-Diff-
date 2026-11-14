@@ -32,6 +32,8 @@ def parse_args():
     parser.add_argument("--candidate-regions", required=True)
     parser.add_argument("--is-a", required=True)
     parser.add_argument("--is-b", required=True)
+    parser.add_argument("--sample-a", default="sample A")
+    parser.add_argument("--sample-b", default="sample B")
     parser.add_argument("--config", required=True)
     parser.add_argument("--cool-a", required=True, nargs="+")
     parser.add_argument("--cool-b", required=True, nargs="+")
@@ -247,6 +249,48 @@ def open_coolers_by_chrom(paths: Sequence[str], sample_label: str) -> dict[str, 
     return by_chrom
 
 
+def plan_plot_intervals(region, events, settings, coolers_a, coolers_b,
+                        sample_a, sample_b, boundary_events=None):
+    """Bound dense reads without treating a transitive union as one IS locus.
+
+    Ordinary region plots retain their extent. Oversized unions use the full
+    selected event(s) and matched boundary span plus the configured context.
+    If that extent is itself too large, overlapping pages cover it completely;
+    no event is discarded, rebinned, or shortened in the scientific tables.
+    """
+    resolution = settings.resolution_bp
+    max_span = MAX_CONTACT_MATRIX_BINS * resolution
+    start, end = common_plot_interval(
+        region, settings, coolers_a, coolers_b, sample_a, sample_b
+    )
+    if end - start <= max_span:
+        return "candidate_context", [(start, end)]
+    if events.empty:
+        raise ValueError("Oversized diagnostic region has no selected IS events")
+    focus = region.copy()
+    focus["region_start"] = int(events.event_start.min())
+    focus["region_end"] = int(events.event_end.max())
+    if boundary_events is not None and not boundary_events.empty:
+        focus["region_start"] = min(focus.region_start, int(boundary_events.event_span_start.min()))
+        focus["region_end"] = max(focus.region_end, int(boundary_events.event_span_end.max()))
+    start, end = common_plot_interval(
+        focus, settings, coolers_a, coolers_b, sample_a, sample_b
+    )
+    if end - start <= max_span:
+        return "locus_context", [(start, end)]
+    # At most a quarter-page overlap; a strictly positive step guarantees
+    # termination even for an unusually large configured context.
+    overlap = min((settings.context_bp // resolution) * resolution, max_span // 4 // resolution * resolution)
+    intervals = []
+    while start < end:
+        page_end = min(start + max_span, end)
+        intervals.append((start, page_end))
+        if page_end == end:
+            break
+        start = page_end - overlap
+    return "locus_context_tiled", intervals
+
+
 def load_log_contact_matrix(
     coolers_by_chrom: Mapping[str, cooler.Cooler],
     chrom: str,
@@ -358,8 +402,10 @@ def build_region_figure(
     sample_b: str,
     settings: ISChangeSettings,
     boundary_events: pd.DataFrame | None = None,
+    interval: tuple[int, int] | None = None,
+    plot_note: str = "",
 ) -> tuple[Figure, tuple[Axes, Axes], tuple[Axes, ...]]:
-    start, end = common_plot_interval(
+    start, end = interval if interval is not None else common_plot_interval(
         region, settings, coolers_a, coolers_b, sample_a, sample_b
     )
     matrix_a = load_log_contact_matrix(coolers_a, region.chrom, start, end, sample_a)
@@ -410,8 +456,9 @@ def build_region_figure(
     is_axes[-1].set_xlabel(f"{region.chrom} coordinate (bp)")
     for axis in (heatmap_a, heatmap_b, *is_axes[:-1]):
         axis.tick_params(axis="x", labelbottom=False)
-    if boundary_events is not None:
-        figure.suptitle(annotation_title(events.iloc[0]), fontsize=10)
+    title = annotation_title(events.iloc[0]) if boundary_events is not None else ""
+    if title or plot_note:
+        figure.suptitle("\n".join(part for part in (title, plot_note) if part), fontsize=10)
     return figure, (heatmap_a, heatmap_b), is_axes
 
 
@@ -429,6 +476,8 @@ def plot_region(
     settings,
     output,
     boundary_events=None,
+    interval=None,
+    plot_note="",
 ):
     output = Path(output)
     figure = None
@@ -437,6 +486,7 @@ def plot_region(
         figure, _, _ = build_region_figure(
             region, events, track_a, track_b, bins_a, bins_b,
             coolers_a, coolers_b, sample_a, sample_b, settings, boundary_events,
+            interval, plot_note,
         )
         output.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(
@@ -538,13 +588,38 @@ def main():
     track_a, track_b = read_track(args.is_a, settings), read_track(args.is_b, settings)
     bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
     bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
-    sample_a, sample_b = "H1398", "L134"
+    sample_a, sample_b = args.sample_a, args.sample_b
     coolers_a = open_coolers_by_chrom(args.cool_a, sample_a)
     coolers_b = open_coolers_by_chrom(args.cool_b, sample_b)
     top = select_plot_loci(primary, settings.diagnostic_plot_top_n)
     output_dir = Path(args.outdir)
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
+    plot_columns = ["plot_path", "plot_start", "plot_end", "plot_part", "plot_parts",
+                    "plot_scope", "candidate_start", "candidate_end", "sample_a", "sample_b"]
+
+    def render(region, events, output, overlays=None):
+        scope, intervals = plan_plot_intervals(
+            region, events, settings, coolers_a, coolers_b, sample_a, sample_b, overlays
+        )
+        rows = []
+        for part, interval in enumerate(intervals, start=1):
+            page_output = output if len(intervals) == 1 else output.with_name(f"{output.stem}_part_{part}.png")
+            note = "" if scope == "candidate_context" else (
+                f"Locus detail within candidate {region.chrom}:{region.region_start}-{region.region_end}; "
+                f"page {part}/{len(intervals)}: {interval[0]}-{interval[1]} bp"
+            )
+            plot_region(
+                region, events, track_a, track_b, bins_a, bins_b,
+                coolers_a, coolers_b, sample_a, sample_b, settings, page_output, overlays,
+                interval=interval, plot_note=note,
+            )
+            rows.append(dict(plot_path=str(page_output.resolve()), plot_start=interval[0], plot_end=interval[1],
+                             plot_part=part, plot_parts=len(intervals), plot_scope=scope,
+                             candidate_start=int(region.region_start), candidate_end=int(region.region_end),
+                             sample_a=sample_a, sample_b=sample_b))
+        return rows
+
     if boundary_events is not None:
         for locus_number, (_, locus) in enumerate(top.iterrows(), start=1):
             region = regions.loc[regions.region_id == locus.region_id]
@@ -552,19 +627,14 @@ def main():
                 raise ValueError(f"primary locus references unknown or duplicate region_id {locus.region_id}")
             comparison = str(locus.get("comparison", "comparison"))
             output = output_dir / f"{comparison}_region_{locus.region_id}_locus_{locus_number}.png"
-            plot_region(
-                region.iloc[0], locus.to_frame().T, track_a, track_b, bins_a, bins_b,
-                coolers_a, coolers_b, sample_a, sample_b, settings, output,
-                boundary_events_for_locus(locus, boundary_events),
-            )
-            manifest.append({
-                "region_id": locus.region_id, "chrom": locus.chrom,
-                "locus_id": locus_manifest_id(locus),
-                "boundary_event_id": manifest_boundary_event_id(locus),
-                "plot_path": str(output.resolve()),
-            })
+            for page in render(region.iloc[0], locus.to_frame().T, output, boundary_events_for_locus(locus, boundary_events)):
+                manifest.append({
+                    "region_id": locus.region_id, "chrom": locus.chrom,
+                    "locus_id": locus_manifest_id(locus),
+                    "boundary_event_id": manifest_boundary_event_id(locus), **page,
+                })
         atomic_manifest(pd.DataFrame(manifest, columns=[
-            "region_id", "chrom", "locus_id", "boundary_event_id", "plot_path",
+            "region_id", "chrom", "locus_id", "boundary_event_id", *plot_columns,
         ]), args.manifest)
         return
     for region_id in top.region_id.drop_duplicates():
@@ -575,12 +645,9 @@ def main():
         events = primary[primary.region_id == region_id]
         comparison = str(events.iloc[0].get("comparison", "comparison"))
         output = output_dir / f"{comparison}_region_{region_id}.png"
-        plot_region(
-            region, events, track_a, track_b, bins_a, bins_b,
-            coolers_a, coolers_b, sample_a, sample_b, settings, output,
-        )
-        manifest.append({"region_id": region_id, "chrom": region.chrom, "plot_path": str(output.resolve())})
-    atomic_manifest(pd.DataFrame(manifest, columns=["region_id", "chrom", "plot_path"]), args.manifest)
+        for page in render(region, events, output):
+            manifest.append({"region_id": region_id, "chrom": region.chrom, **page})
+    atomic_manifest(pd.DataFrame(manifest, columns=["region_id", "chrom", *plot_columns]), args.manifest)
 
 
 if __name__ == "__main__":
