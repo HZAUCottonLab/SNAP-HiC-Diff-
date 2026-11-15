@@ -45,17 +45,31 @@ classification are not changed by this adapter.
 4. Import each remaining worker's exact ID, pinned script, properties, CPU count,
    working directory, current state and resource counters into the guard journal.
    Preserve the original Snakemake temporary directories required by those scripts.
-5. Save the imported stable IDs in `legacy_jobs.json`. This run's batch `b0001`
-   waits for those workers while later batches can begin immediately.
+5. The controller captures inherited active/failed producers from the journal
+   for every comparison batch. A batch waits for its inherited producers;
+   unrelated batches can begin immediately. Exhausted producers block acceptance
+   of their batch's partial outputs and are reported for intervention.
 6. Launch the run-local `run_snakemake.sh` through `dsub -s`. It invokes
    `rolling.py --run-dir RUN --root GUARD_ROOT --slots 4` on a compute node.
 7. Monitor `status.json`, `events.jsonl`, per-batch logs and the scheduler. The
    journal is authoritative for retries; scheduler failure counts include old
    unsuccessful attempts and are not a count of unresolved scientific tasks.
 
-Run one controller per guard directory. After an unexpected controller death,
-reconcile any active Snakemake drivers and remote jobs before restarting; stale
-Snakemake locks must not be removed while their owner is still running.
+Run one controller per guard directory. Configure the production controller
+with Donau `-jr '3(exitCode=1-255)'`, `PYTHONFAULTHANDLER=1`, and an explicit node
+exclusion list for diagnosed problematic nodes. This provides up to three
+scheduler-managed requeues independently of the Python process. It applies to
+unexpected process exits, not a guarantee of recovery from every possible hang.
+
+On each controller start, use a fresh generation of per-batch working directories
+and locks. The `metadata` and `incomplete` stores are shared with the stable batch
+directory, so unfinished outputs remain eligible for `--rerun-incomplete`.
+Previous temporary directories and pinned commands remain available to surviving
+workers. The journal reconciles their actual scheduler status, and a recovery
+barrier prevents starting a second writer or accepting their partial outputs.
+Already audited completed batches are carried forward from `status.json`; the
+final cohort audit is still required. Never delete old locks while their owner
+may still be running. Make DSUB entry scripts executable before submission.
 
 ## Validation
 
@@ -76,6 +90,13 @@ that stalls on its first attempt. It verifies real scheduler termination,
 replacement identities, bounded retries, and recovered file contents. Its short
 idle thresholds apply only to its isolated test directory, never production.
 
+Test controller failure recovery on a compute node by submitting
+`integration_controller_requeue.py FRESH_DIRECTORY` with the native `-jr`
+policy above. The first attempt intentionally sends SIGBUS to itself after
+submitting and recording a remote worker. The scheduler requeues the controller;
+the next attempt verifies that the original worker succeeds and no duplicate
+worker was submitted. The first attempt's fatal traceback is intentional.
+
 ## 2026-11-14 incident evidence
 
 Three TW jobs on `agent-ARM-26` failed at 16:13:32, and a Gaussian job on the same
@@ -90,3 +111,28 @@ node and mitigates the observed failure mode. The orchestration cause of poor
 queue utilization was established: sequential 100-pair batches waited for their
 slow tail, and failures had no immediate automated recovery. Concurrent batches
 and persistent retries address those two control-flow weaknesses.
+
+## 2026-11-15 controller failure
+
+Controller 41018060 failed at 06:25:56 on `agent-ARM-04`, reporting command exit
+135 without a Python traceback. Its peak memory was 5,377 MiB against a 40,960
+MiB limit. Of 333 jobs left active in the journal, 319 had succeeded, 13 had
+failed on the same node, and one Gaussian job on that node was still listed as
+running with no recent CPU progress. The exact node/library trigger was not
+established; the production exclusion list now includes ARM-04 and ARM-26.
+
+The confirmed orchestration defect was that both submission and worker
+supervision died with the controller, and no scheduler requeue policy was set.
+Native requeue and restart-safe batch metadata address that defect. Real test
+41083751 reproduced exit 135 with SIGBUS, was requeued once by Donau, and
+succeeded with its single original worker intact. This validates recovery from
+the observed termination mode without claiming to reproduce the node fault.
+
+After recovery, Donau pending reason 20618 named allocation limit `limit02`.
+`dlimit -J -s limit02` exposed this user's ARM CPU usage as `1199/1200` and
+running jobs as `58/5000`. The global 1,000-job ceiling is an admission cap,
+not a promise of 1,000 simultaneously running jobs. With 32-core comparisons,
+the account's 1,200-core allocation cap can be reached by a few dozen jobs
+even when other nodes appear idle. Capacity/time estimates must use account
+limits as well as physical node capacity. Limit definitions require additional
+permissions; the resource-usage response provides the observed cap directly.

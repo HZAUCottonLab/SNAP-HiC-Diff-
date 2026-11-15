@@ -16,6 +16,53 @@ class StopTest(Exception):
 
 
 class RollingTests(unittest.TestCase):
+    def test_recovery_waits_for_previous_producer_before_accepting_partial_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guard.initialize(root, {})
+            script = root / "job.sh"
+            props = {"input": [], "output": [str(root / "partial.tsv")],
+                     "params": {}, "log": [], "wildcards": {"comparison": "A_vs_B"}}
+            script.write_text("# properties = " + json.dumps(props))
+            def submit(*args):
+                (root / "submission_unresolved.json").write_text("{}")
+                return "100", []
+            with patch.object(guard, "launch", side_effect=submit):
+                guard.submit(root, 1, "worker", script)
+            inherited = rolling.inherited_producers(root)
+            driver = rolling.Rolling.__new__(rolling.Rolling)
+            driver.root, driver.inherited = root, inherited
+            batch = root / "b0007.yaml"
+            batch.write_text(json.dumps({"comparisons": [{"name": "A_vs_B"}]}))
+            self.assertTrue(driver.legacy_busy(batch))
+            self.assertEqual(rolling.recovery_state(root, inherited, ["A_vs_B"]), "running")
+            self.assertEqual(rolling.recovery_state(root, inherited, ["C_vs_D"]), "ready")
+            with guard.transaction(root) as db:
+                db.execute("UPDATE jobs SET state='FAILED'")
+            self.assertEqual(rolling.recovery_state(root, inherited, ["A_vs_B"]), "failed")
+            with self.assertRaises(rolling.RecoveryBlocked):
+                driver.legacy_busy(batch)
+            with guard.transaction(root) as db:
+                db.execute("UPDATE jobs SET state='SUCCEEDED'")
+            self.assertEqual(rolling.recovery_state(root, inherited, ["A_vs_B"]), "ready")
+            self.assertFalse(driver.legacy_busy(batch))
+
+    def test_restart_preserves_incomplete_metadata_and_gives_driver_new_locks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "work/b0007/.snakemake"
+            for name in ("metadata", "incomplete", "locks", "tmp.existing"):
+                (original / name).mkdir(parents=True)
+                (original / name / "marker").touch()
+            first = rolling.batch_workspace(root, root, "b0007", "attempt_a")
+            second = rolling.batch_workspace(root, root, "b0007", "attempt_b")
+            self.assertNotEqual(first, second)
+            for cwd in (first, second):
+                self.assertTrue((cwd / ".snakemake/incomplete/marker").exists())
+                self.assertTrue((cwd / ".snakemake/metadata/marker").exists())
+                self.assertFalse((cwd / ".snakemake/locks/marker").exists())
+            self.assertTrue((original / "tmp.existing/marker").exists())
+
     def test_material_receipts_are_checked_for_presence_without_payload_reads(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "provenance/samples"

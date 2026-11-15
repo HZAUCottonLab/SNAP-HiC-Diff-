@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 import guard
 
@@ -51,6 +52,51 @@ def require_sample_receipts(run, samples):
         raise ValueError(f"Missing accepted sample records: {missing}")
 
 
+class RecoveryBlocked(RuntimeError):
+    """An inherited producer exhausted retries; its outputs cannot be accepted."""
+
+
+def inherited_producers(root):
+    inherited = {}
+    with closing(guard.connect(root)) as db:
+        for row in db.execute("SELECT id,props FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING','FAILED')"):
+            comparison = json.loads(row["props"]).get("wildcards", {}).get("comparison", "*")
+            inherited.setdefault(comparison, []).append(row["id"])
+    return inherited
+
+
+def recovery_state(root, inherited, comparisons):
+    ids = list(inherited.get("*", []))
+    for comparison in comparisons:
+        ids.extend(inherited.get(comparison, []))
+    if not ids:
+        return "ready"
+    with closing(guard.connect(root)) as db:
+        states = [db.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0] for job in ids]
+    if "FAILED" in states:
+        return "failed"
+    return "running" if any(state in guard.ACTIVE for state in states) else "ready"
+
+
+def batch_workspace(root, work, batch, generation):
+    """Fresh driver locks, shared durable metadata, preserved old worker paths."""
+    root, work = Path(root), Path(work)
+    cwd = root / "work" / generation / batch
+    (cwd / ".snakemake").mkdir(parents=True, exist_ok=True)
+    anchor = root / "work" / batch / ".snakemake"
+    for name in ("metadata", "incomplete"):
+        destination = anchor / name
+        destination.mkdir(parents=True, exist_ok=True)
+        link = cwd / ".snakemake" / name
+        if not link.exists():
+            link.symlink_to(destination, target_is_directory=True)
+    for folder in ("config", "data", "env", "scripts"):
+        destination = cwd / folder
+        if not destination.exists() and (work / folder).exists():
+            destination.symlink_to(work / folder, target_is_directory=True)
+    return cwd
+
+
 class Rolling:
     def __init__(self, run, root):
         self.run, self.root = Path(run).resolve(), Path(root).resolve()
@@ -63,8 +109,11 @@ class Rolling:
                     "XDG_CACHE_HOME": str(self.run / "cache"), "MPLCONFIGDIR": str(self.run / "matplotlib")}
         self.processes = {}
         self.attempts = {}
-        self.done = []
+        previous = self.root / "status.json"
+        self.done = json.loads(previous.read_text()).get("complete_batches", []) if previous.exists() else []
         self.failed = []
+        self.generation = uuid.uuid4().hex[:12]
+        self.inherited = inherited_producers(self.root)
         self.guard_stop = threading.Event()
         self.last_watch_success = time.time()
 
@@ -85,15 +134,10 @@ class Rolling:
             self.guard_stop.wait(20)
 
     def legacy_busy(self, batch):
-        receipt = self.root / "legacy_jobs.json"
-        if batch.stem != "b0001" or not receipt.is_file():
-            return False
-        identities = json.loads(receipt.read_text())
-        with closing(guard.connect(self.root)) as db:
-            states = [db.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0] for job in identities]
-            if "FAILED" in states:
-                raise RuntimeError("Imported legacy work exhausted retries; incomplete outputs require intervention")
-            return any(state in guard.ACTIVE for state in states)
+        state = recovery_state(self.root, self.inherited, [p["name"] for p in runner.load_pairs(batch)])
+        if state == "failed":
+            raise RecoveryBlocked(f"Inherited producers exhausted retries in {batch.stem}")
+        return state == "running"
 
     def launch(self, batch):
         label = "compare-" + batch.stem
@@ -108,14 +152,9 @@ class Rolling:
                              stat.f_bavail * stat.f_frsize, stat.f_favail if stat.f_files else None)
         self.attempts[batch.stem] = self.attempts.get(batch.stem, 0) + 1
         snapshot, cfg = self.controller.snapshot(label, batch)
-        cwd = self.root / "work" / batch.stem
-        cwd.mkdir(parents=True, exist_ok=True)
-        for folder in ("config", "data", "env", "scripts"):
-            destination = cwd / folder
-            if not destination.exists() and (WORK / folder).exists():
-                destination.symlink_to(WORK / folder, target_is_directory=True)
+        cwd = batch_workspace(self.root, WORK, batch.stem, self.generation)
         targets = stage_targets("compare", [], selected, cfg)
-        prefix = str(WORK.parents[1] / ".snakemake/conda")
+        prefix = os.environ.get("CONDA_PREFIX_DIR", str(WORK.parents[1] / ".snakemake/conda"))
         guard_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(WORK / 'orchestration/guard.py'))} --root {shlex.quote(str(self.root))}"
         cmd = ["snakemake", "--snakefile", str(WORK / "Snakefile"), "--directory", str(cwd),
                "--executor", "cluster-generic", "--use-conda", "--conda-prefix", prefix,
@@ -129,7 +168,7 @@ class Rolling:
         cpus = json.loads((self.run / "control/exists_only/comparison_cpu.json").read_text())
         cpus['compute_gap_qc'] = int((self.run / 'control/exists_only/gap_qc_cpu.txt').read_text())
         cmd += ["--set-threads", *[f"{name}={cpu}" for name, cpu in cpus.items()], "--", *targets]
-        log = self.root / "logs" / f"{label}.attempt{self.attempts[batch.stem]}.log"
+        log = self.root / "logs" / f"{label}.{self.generation}.attempt{self.attempts[batch.stem]}.log"
         write_json(self.root / "commands" / f"{label}.json", cmd)
         with log.open("w") as handle:
             process = subprocess.Popen(cmd, cwd=cwd, env=self.env, stdout=handle, stderr=subprocess.STDOUT)
@@ -138,7 +177,7 @@ class Rolling:
         return True
 
     def run_batches(self, batches, slots):
-        queue = deque(batches)
+        queue = deque(batch for batch in batches if batch.stem not in self.done)
         self.event("rolling-started", slots=slots, global_job_ceiling=guard.policy(self.root)["active_limit"], batches=len(queue))
         watcher = threading.Thread(target=self.watch, daemon=True)
         watcher.start()
@@ -150,6 +189,7 @@ class Rolling:
                         continue
                     del self.processes[name]
                     if code == 0:
+                        self.event("batch-audit-started", batch=name)
                         audit = audit_comparisons(batch, Path(self.config["outdir"]), self.config)
                         audit.to_csv(self.run / "status" / f"compare-{name}.tsv", sep="\t", index=False)
                         if audit.status.eq("ready").all() and audit.figures_status.eq("ready").all():
@@ -167,7 +207,13 @@ class Rolling:
                     blocked = []
                     while queue and len(self.processes) < slots:
                         batch = queue.popleft()
-                        if self.legacy_busy(batch):
+                        try:
+                            busy = self.legacy_busy(batch)
+                        except RecoveryBlocked as error:
+                            self.failed.append(batch.stem)
+                            self.event("batch-needs-intervention", batch=batch.stem, reason=str(error))
+                            continue
+                        if busy:
                             blocked.append(batch)
                             continue
                         self.launch(batch)
@@ -180,7 +226,8 @@ class Rolling:
                 write_json(self.root / "status.json", {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                     "running_batches": list(self.processes), "queued_batches": len(queue), "complete_batches": self.done,
                     "failed_batches": self.failed, "jobs": counts, "terminal_failures": failures,
-                    "last_watch_success": self.last_watch_success})
+                    "last_watch_success": self.last_watch_success,
+                    "generation": getattr(self, "generation", "test")})
                 time.sleep(10)
         finally:
             self.guard_stop.set()
@@ -220,6 +267,9 @@ def main():
         require_sample_receipts(args.run_dir, rolling.controller.samples)
         rolling.event("sample-baselines-reused", samples=len(rolling.controller.samples),
                       input_validation="existing accepted records; no payload inventory rescan")
+        rolling.event("controller-recovery-ready", generation=rolling.generation,
+                      previously_complete=rolling.done,
+                      inherited_jobs=sum(len(v) for v in rolling.inherited.values()))
         batches = sorted((args.run_dir / "pairs/batches").glob("b*.yaml"))
         if args.batches:
             batches = [p for p in batches if p.stem in args.batches]
