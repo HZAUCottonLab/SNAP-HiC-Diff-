@@ -35,6 +35,35 @@ code and original input identities are still checked; comparison rules retain
 their existing input/provenance checks. CPU, statistical thresholds, IS algorithms, comparison methods and TAD
 classification are not changed by this adapter.
 
+## Numerical-only delivery (`--no-plots`)
+
+The 2026-11-16 user request removes further plotting from this production run.
+Launch `rolling.py` with `--no-plots`, and persist the disabled rules from
+`no_plots.PLOT_RULES` in the guard's `policy.json`. The submit adapter rejects
+these rules before contacting Donau. Use the run's current entrypoint, not an
+archived controller script which still requests figures.
+
+The selected targets retain primary/preliminary annotated IS-change loci,
+boundary events, point mapping, annotation summary and boundary strength tables.
+The existing numerical producers, scientific parameters and per-rule CPU
+allocations are used. Plot generation, track/provenance preparation solely for
+plots, plot pruning and image acceptance are excluded. Existing images are
+retained. Final source and material presence checks still apply.
+
+`no_plots.py` checks numerical schemas and complete rows without opening the
+plot directory. Final deliverables include `comparison_summary.tsv`,
+`boundary_class_counts.tsv` and a `completion_scope.json` explicitly recording
+`figures_required: false`. A missing or incomplete classification table still
+blocks numerical completion; missing images do not. Numerical-only completion
+must never be described as having passed figure acceptance.
+
+During handoff, stop only the old controller, reconcile its separately scheduled
+workers, and cancel any active plot-only jobs by exact identity. Preserve all
+numerical workers, cached successful results, metadata and incomplete markers.
+Ignore retired plot producers in the inherited-worker barrier. Previously
+accepted full batches can be reused under the narrower numerical scope; enabling
+figures later must not reuse a numerical-only completion receipt as figure proof.
+
 ## Deployment and controller handoff
 
 1. Create an empty run-local guard directory using `guard.initialize`, with a

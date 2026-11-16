@@ -16,6 +16,7 @@ import time
 import uuid
 
 import guard
+import no_plots
 
 WORK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORK / "scripts"))
@@ -33,10 +34,13 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def pending_pairs(batch, config):
+def pending_pairs(batch, config, without_plots=False):
     """Audit final comparison products; material caches remain presence-only."""
-    frame = audit_comparisons(batch, Path(config["outdir"]), config)
-    return list(frame.loc[~(frame.status.eq("ready") & frame.figures_status.eq("ready")), "comparison"])
+    frame = no_plots.audit_numerical(batch, config) if without_plots else audit_comparisons(batch, Path(config["outdir"]), config)
+    complete = frame.status.eq("ready")
+    if not without_plots:
+        complete &= frame.figures_status.eq("ready")
+    return list(frame.loc[~complete, "comparison"])
 
 
 def require_sample_receipts(run, samples):
@@ -56,10 +60,12 @@ class RecoveryBlocked(RuntimeError):
     """An inherited producer exhausted retries; its outputs cannot be accepted."""
 
 
-def inherited_producers(root):
+def inherited_producers(root, excluded_rules=()):
     inherited = {}
     with closing(guard.connect(root)) as db:
-        for row in db.execute("SELECT id,props FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING','FAILED')"):
+        for row in db.execute("SELECT id,props,rule FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING','FAILED')"):
+            if row["rule"] in excluded_rules:
+                continue
             comparison = json.loads(row["props"]).get("wildcards", {}).get("comparison", "*")
             inherited.setdefault(comparison, []).append(row["id"])
     return inherited
@@ -98,10 +104,12 @@ def batch_workspace(root, work, batch, generation):
 
 
 class Rolling:
-    def __init__(self, run, root):
+    def __init__(self, run, root, without_plots=False):
         self.run, self.root = Path(run).resolve(), Path(root).resolve()
         self.controller = runner.Controller(run)
         self.config = self.controller.config
+        self.without_plots = without_plots
+        self.completion_scope = no_plots.SCOPE if without_plots else "numerical_and_figures"
         self.env = {**os.environ, "COHORT_RUN_DIR": str(self.run), "CONDA_OFFLINE": "true",
                     "COHORT_INPUT_CHECK_MODE": "exists", "OMP_NUM_THREADS": "1",
                     "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
@@ -110,10 +118,13 @@ class Rolling:
         self.processes = {}
         self.attempts = {}
         previous = self.root / "status.json"
-        self.done = json.loads(previous.read_text()).get("complete_batches", []) if previous.exists() else []
+        saved = json.loads(previous.read_text()) if previous.exists() else {}
+        self.done = saved.get("complete_batches", [])
+        if not without_plots and saved.get("completion_scope") == no_plots.SCOPE:
+            self.done = []
         self.failed = []
         self.generation = uuid.uuid4().hex[:12]
-        self.inherited = inherited_producers(self.root)
+        self.inherited = inherited_producers(self.root, no_plots.PLOT_RULES if without_plots else ())
         self.guard_stop = threading.Event()
         self.last_watch_success = time.time()
 
@@ -141,7 +152,7 @@ class Rolling:
 
     def launch(self, batch):
         label = "compare-" + batch.stem
-        selected = pending_pairs(batch, self.config)
+        selected = pending_pairs(batch, self.config, self.without_plots)
         if not selected:
             self.done.append(batch.stem)
             self.event("batch-cached", batch=batch.stem)
@@ -153,7 +164,7 @@ class Rolling:
         self.attempts[batch.stem] = self.attempts.get(batch.stem, 0) + 1
         snapshot, cfg = self.controller.snapshot(label, batch)
         cwd = batch_workspace(self.root, WORK, batch.stem, self.generation)
-        targets = stage_targets("compare", [], selected, cfg)
+        targets = no_plots.numerical_targets(selected, cfg) if self.without_plots else stage_targets("compare", [], selected, cfg)
         prefix = os.environ.get("CONDA_PREFIX_DIR", str(WORK.parents[1] / ".snakemake/conda"))
         guard_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(WORK / 'orchestration/guard.py'))} --root {shlex.quote(str(self.root))}"
         cmd = ["snakemake", "--snakefile", str(WORK / "Snakefile"), "--directory", str(cwd),
@@ -190,9 +201,9 @@ class Rolling:
                     del self.processes[name]
                     if code == 0:
                         self.event("batch-audit-started", batch=name)
-                        audit = audit_comparisons(batch, Path(self.config["outdir"]), self.config)
+                        audit = no_plots.audit_numerical(batch, self.config) if getattr(self, "without_plots", False) else audit_comparisons(batch, Path(self.config["outdir"]), self.config)
                         audit.to_csv(self.run / "status" / f"compare-{name}.tsv", sep="\t", index=False)
-                        if audit.status.eq("ready").all() and audit.figures_status.eq("ready").all():
+                        if audit.status.eq("ready").all() and (getattr(self, "without_plots", False) or audit.figures_status.eq("ready").all()):
                             self.done.append(name)
                             self.event("batch-complete", batch=name, pairs=len(audit))
                             continue
@@ -227,7 +238,8 @@ class Rolling:
                     "running_batches": list(self.processes), "queued_batches": len(queue), "complete_batches": self.done,
                     "failed_batches": self.failed, "jobs": counts, "terminal_failures": failures,
                     "last_watch_success": self.last_watch_success,
-                    "generation": getattr(self, "generation", "test")})
+                    "generation": getattr(self, "generation", "test"),
+                    "completion_scope": getattr(self, "completion_scope", "numerical_and_figures")})
                 time.sleep(10)
         finally:
             self.guard_stop.set()
@@ -241,6 +253,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--slots", type=int, default=4)
     parser.add_argument("--batches", nargs="*")
+    parser.add_argument("--no-plots", action="store_true", help="Complete numerical IS/TAD tables without generating or auditing figures")
     args = parser.parse_args()
     if not 1 <= args.slots <= 4:
         raise ValueError("At most four 250-job lanes fit the 1000-job ceiling")
@@ -255,7 +268,7 @@ def main():
         sys.path.insert(0, str(args.run_dir / "control/exists_only"))
         import policy as cache_policy
         cache_policy.install(None)
-        rolling = Rolling(args.run_dir, root)
+        rolling = Rolling(args.run_dir, root, args.no_plots)
         science_lock = stack.enter_context((Path(rolling.config["outdir"]) / ".cohort301.lock").open("a"))
         fcntl.flock(science_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert json.loads((args.run_dir / "pilot_report.json").read_text())["complete"]
@@ -263,18 +276,37 @@ def main():
         for name, expected in hashes.items():
             if hashlib.sha256((WORK / "orchestration" / name).read_bytes()).hexdigest() != expected:
                 raise ValueError(f"Changed orchestration source: {name}")
+        if args.no_plots and not no_plots.PLOT_RULES.issubset(set(guard.policy(root).get("disabled_rules", []))):
+            raise ValueError("No-plots mode requires the submission policy to disable all plot rules")
         bind_sources(args.run_dir, rolling.config)
         require_sample_receipts(args.run_dir, rolling.controller.samples)
         rolling.event("sample-baselines-reused", samples=len(rolling.controller.samples),
                       input_validation="existing accepted records; no payload inventory rescan")
         rolling.event("controller-recovery-ready", generation=rolling.generation,
                       previously_complete=rolling.done,
-                      inherited_jobs=sum(len(v) for v in rolling.inherited.values()))
+                      inherited_jobs=sum(len(v) for v in rolling.inherited.values()),
+                      completion_scope=rolling.completion_scope)
         batches = sorted((args.run_dir / "pairs/batches").glob("b*.yaml"))
         if args.batches:
             batches = [p for p in batches if p.stem in args.batches]
         rolling.run_batches(batches, args.slots)
         if not args.batches:
+            if args.no_plots:
+                # Keep the original final source/material gates. The installed
+                # run-local policy makes material checks presence-only.
+                from audit_cohort import audit_samples
+                bind_sources(args.run_dir, rolling.config)
+                require_sample_receipts(args.run_dir, rolling.controller.samples)
+                samples = audit_samples(args.run_dir / "manifest.tsv", Path(rolling.config["outdir"]),
+                                        "inventory", rolling.config, False)
+                samples.to_csv(args.run_dir / "status/samples-final.tsv", sep="\t", index=False)
+                if not samples.status.eq("ready").all():
+                    raise RuntimeError("Final material presence checks incomplete")
+                result = no_plots.audit_numerical(args.run_dir / "pairs/all.yaml", rolling.config)
+                result.to_csv(args.run_dir / "status/comparisons-numerical.tsv", sep="\t", index=False)
+                no_plots.publish_numerical(args.run_dir, rolling.config, result)
+                rolling.event("complete", completion_scope=rolling.completion_scope, figures_required=False)
+                return
             import audit_cohort
             sys.argv = ["audit_cohort.py", "--run-dir", str(args.run_dir), "--stage", "final", "--deep"]
             if audit_cohort.main():

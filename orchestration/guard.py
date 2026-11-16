@@ -112,6 +112,8 @@ def progress_marker(props):
 def launch(root, rule, cpu, script, cwd, excluded):
     check_submission_latch(root)
     settings = policy(root)
+    if rule in settings.get("disabled_rules", []):
+        raise ValueError(f"Rule disabled by user-selected completion scope: {rule}")
     excluded = sorted(set(settings.get("excluded_nodes", [])).union(excluded))
     cmd = ["dsub", "--cwd", cwd, "-n", rule, "-q", "arm", "-aa", "-R", f"cpu={cpu}",
            "-T", str(settings.get("wall_timeout_seconds", 21600)),
@@ -151,6 +153,8 @@ def acknowledge_submission(root):
 def submit(root, cpu, rule, script):
     if not 1 <= cpu <= 128 or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", rule):
         raise ValueError("Invalid rule or CPU allocation")
+    if rule in policy(root).get("disabled_rules", []):
+        raise ValueError(f"Rule disabled by user-selected completion scope: {rule}")
     props = properties(script)
     outputs = props.get("output", [])
     if not outputs:
