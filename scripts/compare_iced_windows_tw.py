@@ -30,6 +30,8 @@ import numpy as np
 import pandas as pd
 from TracyWidom import TracyWidom
 from joblib import Parallel, delayed
+from window_io_cache import ice_window
+from window_parallel import window_workers
 
 # Initialize Tracy-Widom distribution (beta=1 for real symmetric matrices)
 TW_DIST = TracyWidom(beta=1)
@@ -118,8 +120,7 @@ def fetch_ice_matrix(sample, chrom, win_start, win_end, resolution, outdir):
     """
     cool_path = f"{outdir}/balanced/{sample}/{sample}__{chrom}_iced.cool"
 
-    clr = cooler.Cooler(cool_path)
-    mat = clr.matrix(balance=True, sparse=False).fetch(f"{chrom}:{win_start}-{win_end}")
+    mat = ice_window(cool_path, chrom, win_start, win_end)
 
     mat = np.asarray(mat, dtype=np.float64)
     mat = (mat + mat.T) / 2.0
@@ -208,6 +209,7 @@ def process_single_window(row, chrom, sample_a, sample_b, resolution, outdir, mi
     }
 
 
+@window_workers()
 def compare_iced_windows_tw(
     comparison, sample_a, sample_b, chroms, covariates_path,
     output, outdir, resolution, min_nbin, na_fraction, n_jobs, log_file
@@ -225,7 +227,7 @@ def compare_iced_windows_tw(
 
         log(f"[INFO] Processing {len(cov_df)} windows with {n_jobs} jobs...", log_file)
 
-        results = Parallel(n_jobs=n_jobs, backend="loky", verbose=10)(
+        results = Parallel(n_jobs=n_jobs, verbose=10)(
             delayed(process_single_window)(
                 row=row,
                 chrom=row["chrom"],

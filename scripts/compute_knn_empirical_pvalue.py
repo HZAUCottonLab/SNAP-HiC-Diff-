@@ -22,6 +22,8 @@ import pandas as pd
 import yaml
 from joblib import Parallel, delayed
 from sklearn.neighbors import BallTree
+from knn_streaming import score_chunks
+from window_parallel import window_workers
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
@@ -148,6 +150,7 @@ def _one_window(i, all_indices, all_dists, bg_scores, query_scores, score_cols):
     return row
 
 
+@window_workers()
 def compute_knn_pvalues(query_df, bg_df, knn_k, n_jobs, score_cols, log_file):
     """Compute KNN-based empirical P-values, parallelised by window."""
     ec_med, ec_iqr = robust_scaler_fit(bg_df["EC"].values)
@@ -172,44 +175,13 @@ def compute_knn_pvalues(query_df, bg_df, knn_k, n_jobs, score_cols, log_file):
     query_sp = robust_scaler_transform(query_df["SP"].values, sp_med, sp_iqr)
     query_features = np.column_stack([query_ec, query_ib, query_sp])
 
-    # Parallel KNN query: chunk windows and dispatch to loky workers
-    n_windows = len(query_df)
-    chunk_size = max(1, n_windows // n_jobs)
-    n_chunks = max(1, (n_windows + chunk_size - 1) // chunk_size)
-
-    log(
-        f"[INFO] Parallel KNN query: {n_windows} windows in {n_chunks} chunks "
-        f"(~{chunk_size}/chunk) with {n_jobs} loky workers...",
-        log_file,
-    )
-
-    # Build chunks of query feature arrays (views are fine, loky copies on fork)
-    chunk_results = Parallel(n_jobs=n_jobs, backend="loky", max_nbytes="1G")(
-        delayed(_knn_query_chunk)(
-            query_features[i : i + chunk_size],
-            bg_knn_features,
-            knn_k,
-        )
-        for i in range(0, n_windows, chunk_size)
-    )
-
-    # Concatenate per-chunk results
-    all_dists = np.vstack([r[0] for r in chunk_results])
-    all_indices = np.vstack([r[1] for r in chunk_results])
-    log(f"[INFO] KNN query done. result shape: dists={all_dists.shape}, indices={all_indices.shape}", log_file)
-
-    # Prepare shared numpy arrays for thread workers
     bg_scores = {col: bg_df[col].values for col in score_cols}
     query_scores = {col: query_df[col].values for col in score_cols}
-
-    log(f"[INFO] Computing per-window p-values with {n_jobs} threads...", log_file)
-    rows = Parallel(n_jobs=n_jobs, backend="threading")(
-        delayed(_one_window)(
-            i, all_indices, all_dists, bg_scores, query_scores, score_cols
-        )
-        for i in range(n_windows)
-    )
-    log(f"[INFO] Parallel p-value computation done.", log_file)
+    log(f"[INFO] Streaming KNN query and scoring: {len(query_df)} windows, "
+        f"at most 256 windows/chunk, with {n_jobs} loky workers", log_file)
+    rows = score_chunks(query_features, bg_knn_features, bg_scores, query_scores,
+                        score_cols, knn_k, n_jobs, _one_window)
+    log('[INFO] Streaming p-value computation done.', log_file)
 
     return pd.DataFrame(rows)
 

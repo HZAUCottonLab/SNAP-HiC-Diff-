@@ -28,6 +28,15 @@ class StrengthObservation:
     valid_fraction: float
 
 
+class _StrengthTrack:
+    """The identical pandas reindex operation, with its index built once."""
+
+    def __init__(self, frame):
+        self.empty = frame.empty
+        self.maximum_start = frame.start.max()
+        self.series = frame.set_index("start").IS
+
+
 def _finite_runs(mask):
     indices = np.flatnonzero(mask)
     if not len(indices):
@@ -70,10 +79,12 @@ def local_valley_strength(
         return _missing_observation()
     lower = max(0, int(start) - radius)
     first = ((lower + resolution_bp - 1) // resolution_bp) * resolution_bp
-    upper = min(int(end) + radius, int(track.start.max()) + resolution_bp)
+    maximum_start = track.maximum_start if isinstance(track, _StrengthTrack) else track.start.max()
+    upper = min(int(end) + radius, int(maximum_start) + resolution_bp)
     starts = np.arange(first, upper, resolution_bp, dtype=int)
     values = (
-        track.set_index("start").IS.reindex(starts).to_numpy(dtype=float)
+        (track.series if isinstance(track, _StrengthTrack) else track.set_index("start").IS)
+        .reindex(starts).to_numpy(dtype=float)
         if len(starts) else np.array([], dtype=float)
     )
     finite = np.isfinite(values)
@@ -118,12 +129,13 @@ def _intervals(event, role):
 
 
 def _track_index(track):
-    if isinstance(track, dict):
-        return track
-    return {
-        (chrom, int(scale)): group[["start", "IS"]].sort_values("start", kind="stable")
-        for (chrom, scale), group in track.groupby(["chrom", "IS_distance"], sort=False, observed=True)
-    }
+    if not isinstance(track, dict):
+        track = {
+            (chrom, int(scale)): group[["start", "IS"]].sort_values("start", kind="stable")
+            for (chrom, scale), group in track.groupby(["chrom", "IS_distance"], sort=False, observed=True)
+        }
+    return {key: value if isinstance(value, _StrengthTrack) else _StrengthTrack(value)
+            for key, value in track.items()}
 
 
 def _observation(track, interval, radius, is_settings):
@@ -300,9 +312,10 @@ def _is_consistency(position_state, scores_by_role, threshold):
 def summarize_strength(strength_long, events, boundary_settings, is_settings):
     """Classify strength at conserved boundaries and directionality at rearrangements."""
     strength_long = _standardize_strength_long(strength_long, boundary_settings)
+    event_indices = strength_long.groupby("boundary_event_id", sort=False).indices
     rows = []
     for event in events.itertuples(index=False):
-        event_rows = strength_long[strength_long.boundary_event_id == event.boundary_event_id]
+        event_rows = strength_long.iloc[event_indices.get(event.boundary_event_id, [])]
         scores_by_role = {
             role: _band_scores(event_rows, role, boundary_settings)
             for role in ROLE_BY_STATE[event.position_state]

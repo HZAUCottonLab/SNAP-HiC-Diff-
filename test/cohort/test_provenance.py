@@ -4,6 +4,18 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 
+def test_science_binding_includes_vendored_r_source(tmp_path, monkeypatch):
+    import cohort_provenance as module
+    (tmp_path/'scripts').mkdir()
+    (tmp_path/'rules').mkdir()
+    monkeypatch.setattr(module, '__file__', str(tmp_path/'scripts/cohort_provenance.py'))
+    script = tmp_path/'scripts/meltron_indexed.R'
+    script.write_text('original\n')
+    before = module.science_binding({})
+    script.write_text('changed\n')
+    assert module.science_binding({}) != before
+
+
 def test_sample_baseline_reuses_large_hash_and_rejects_changes(tmp_path, monkeypatch):
     import cohort_provenance as module
     source = tmp_path / "S.mcool"

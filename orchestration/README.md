@@ -84,6 +84,38 @@ must be reported separately; this policy cannot guarantee 100% CPU occupancy.
 
 ## Numerical-only delivery (`--no-plots`)
 
+### Validated equivalent execution
+
+The optional run-local `cache_equivalence.json` permits moving to a separately
+frozen checkout after old/new numerical validation. `equivalent_cache.py` checks
+the old and new execution receipts, identical scientific configuration (only
+run metadata paths may differ), original source/background identities, immutable
+validation evidence and preserved source timestamps. The controller then uses
+Snakemake's `mtime` rerun trigger; missing outputs, newer data inputs and incomplete
+producers still trigger work. Already accepted output files are never touched.
+Without this receipt, the normal complete rerun-trigger set remains in effect.
+
+The optimized checkout reuses process-local HDF5/Cooler handles, CSR offsets,
+weight vectors and dataset handles. It uses the same Cooler range-query engine
+and balancing multiplication. KNN retains K=10000, its scaler, BallTree,
+neighbors and scoring, while scoring bounded chunks inside each worker instead
+of returning a whole-genome neighbor matrix. Meltron range positions, caller
+joins and boundary/mask lookups are indexed without changing intervals, KS tests,
+missing-value rules, FDR, candidate calling or boundary classification.
+
+`window_parallel.window_workers` explicitly limits BLAS to one thread in both
+the parent and each loky process. Snakemake otherwise sets BLAS environment
+variables to the rule's CPU count, causing nested parallelism even when the
+controller exports thread limits. Joblib still assigns different windows to
+multiple worker processes. BLAS thread-count comparisons use tight numerical
+tolerances and check unchanged decisions; identical-thread real-input old/new
+outputs are also compared byte for byte.
+
+Preserve the old checkout, execution receipts, worker scripts and metadata during
+handoff. Stop only the old controller after preparing and validating the new one.
+Existing queued/running workers keep their commands, resources and producer
+barrier. New submissions use the new frozen checkout and the existing guard.
+
 The 2026-11-16 user request removes further plotting from this production run.
 Launch `rolling.py` with `--no-plots`, and persist the disabled rules from
 `no_plots.PLOT_RULES` in the guard's `policy.json`. The submit adapter rejects

@@ -50,7 +50,7 @@ def science_binding(config):
         return value
     repo = Path(__file__).resolve().parents[1]
     code = {str(p.relative_to(repo)): sha256(p) for folder in ['scripts', 'rules']
-            for p in sorted((repo / folder).glob('*')) if p.suffix in {'.py', '.smk'}}
+            for p in sorted((repo / folder).glob('*')) if p.suffix in {'.py', '.smk', '.R'}}
     return _json_hash(dict(config=clean(science), code=code))
 
 

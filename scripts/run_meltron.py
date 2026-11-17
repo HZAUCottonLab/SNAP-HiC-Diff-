@@ -20,6 +20,7 @@ Usage:
 import argparse
 import subprocess
 import sys
+from pathlib import Path
 
 
 def run():
@@ -61,7 +62,7 @@ def run():
     )
     args = parser.parse_args()
 
-    meltron_r = "env/Meltron/command_line_apps/Meltron.R"
+    meltron_r = str(Path(__file__).with_name('meltron_indexed.R'))
 
     cmd = [
         "Rscript",

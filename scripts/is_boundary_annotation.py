@@ -1,8 +1,11 @@
 """Associate IS-change loci with endpoint-supported TAD-boundary events."""
 
+from collections import OrderedDict
+
 import pandas as pd
 
 from is_boundary_io import ANNOTATION_COLUMNS
+from interval_lookup import OrderedIntervalIndex
 
 
 SIMPLE_POSITION_STATES = {"conserved", "gained_in_B", "lost_in_B", "shifted"}
@@ -38,9 +41,37 @@ def _interval_overlap(start_a, end_a, start_b, end_b):
     return max(start_a, start_b) < min(end_a, end_b)
 
 
-def associated_event_ids(locus, events, base_bin_bp):
+class _ChromIntervalLookup:
+    def __init__(self, frame, endpoints=(('start', 'end'),), skip_missing=False):
+        self.frame, self.endpoints, self.skip_missing = frame, endpoints, skip_missing
+        self.by_chrom = OrderedDict()
+
+    def rows(self, chrom, start, end):
+        if self.frame is None or self.frame.empty:
+            return []
+        key = chrom if pd.notna(chrom) else None
+        if key not in self.by_chrom:
+            records = tuple(self.frame[self.frame['chrom'].eq(chrom)].itertuples(index=False))
+            intervals = []
+            for position, row in enumerate(records):
+                for first, last in self.endpoints:
+                    low, high = getattr(row, first), getattr(row, last)
+                    if self.skip_missing and (pd.isna(low) or pd.isna(high)):
+                        continue
+                    intervals.append((int(low), int(high), position))
+            self.by_chrom[key] = (records, OrderedIntervalIndex(intervals))
+            while len(self.by_chrom) > 2:
+                self.by_chrom.popitem(last=False)
+        self.by_chrom.move_to_end(key)
+        records, index = self.by_chrom[key]
+        return [records[position] for position in index.query(start, end)]
+
+
+def associated_event_ids(locus, events, base_bin_bp, *, index=None):
     """Return event IDs whose A or B endpoint overlaps the locus anchor."""
     anchor_start, anchor_end = locus_anchor(locus, base_bin_bp)
+    if index is not None:
+        return [event.boundary_event_id for event in index.rows(locus.chrom, anchor_start, anchor_end)]
     identifiers = []
     for event in events.itertuples(index=False):
         supports = []
@@ -151,7 +182,7 @@ def _locus_scales(locus):
     return tuple(sorted({int(item) for item in str(value).split(",") if item.strip()}))
 
 
-def _evaluable_scale_bands(locus, masked, base_bin_bp, is_change_settings):
+def _evaluable_scale_bands(locus, masked, base_bin_bp, is_change_settings, *, overlapping=None):
     """Bands whose scales are not masked at the locus anchor.
 
     A mask row applies only to its own ``scale_bp``.  Rows without a scale
@@ -162,11 +193,12 @@ def _evaluable_scale_bands(locus, masked, base_bin_bp, is_change_settings):
     if not scales or is_change_settings is None:
         return None
     start, end = locus_anchor(locus, base_bin_bp)
-    rows = masked[masked["chrom"].eq(locus.chrom)]
-    overlapping = [
-        row for row in rows.itertuples(index=False)
-        if _interval_overlap(start, end, int(row.start), int(row.end))
-    ]
+    if overlapping is None:
+        rows = masked[masked["chrom"].eq(locus.chrom)]
+        overlapping = [
+            row for row in rows.itertuples(index=False)
+            if _interval_overlap(start, end, int(row.start), int(row.end))
+        ]
     if not overlapping:
         return None
     masked_scales = set()
@@ -188,20 +220,21 @@ def _evaluable_scale_bands(locus, masked, base_bin_bp, is_change_settings):
     return bands, tuple(sorted({str(row.reason) for row in overlapping}))
 
 
-def _mask_reasons(locus, masked, base_bin_bp, is_change_settings=None):
+def _mask_reasons(locus, masked, base_bin_bp, is_change_settings=None, *, overlapping=None):
     if masked.empty:
         return ()
     start, end = locus_anchor(locus, base_bin_bp)
-    rows = masked[masked["chrom"].eq(locus.chrom)]
-    overlapping = [
-        row for row in rows.itertuples(index=False)
-        if _interval_overlap(start, end, int(row.start), int(row.end))
-    ]
+    if overlapping is None:
+        rows = masked[masked["chrom"].eq(locus.chrom)]
+        overlapping = [
+            row for row in rows.itertuples(index=False)
+            if _interval_overlap(start, end, int(row.start), int(row.end))
+        ]
     if not overlapping:
         return ()
     if is_change_settings is not None:
         evaluable = _evaluable_scale_bands(
-            locus, masked, base_bin_bp, is_change_settings
+            locus, masked, base_bin_bp, is_change_settings, overlapping=overlapping
         )
         if evaluable is not None:
             bands, reasons = evaluable
@@ -212,14 +245,16 @@ def _mask_reasons(locus, masked, base_bin_bp, is_change_settings=None):
     return tuple(sorted({str(row.reason) for row in overlapping}))
 
 
-def _tad_coverage_reasons(locus, tad_unevaluable, base_bin_bp):
+def _tad_coverage_reasons(locus, tad_unevaluable, base_bin_bp, *, overlapping=None):
     if tad_unevaluable is None or tad_unevaluable.empty:
         return ()
     start, end = locus_anchor(locus, base_bin_bp)
-    rows = tad_unevaluable[tad_unevaluable["chrom"].eq(locus.chrom)]
+    if overlapping is None:
+        rows = tad_unevaluable[tad_unevaluable["chrom"].eq(locus.chrom)]
+        overlapping = [row for row in rows.itertuples(index=False)
+                       if _interval_overlap(start, end, int(row.start), int(row.end))]
     return tuple(sorted({
-        f"{row.sample}:{row.reason}" for row in rows.itertuples(index=False)
-        if _interval_overlap(start, end, int(row.start), int(row.end))
+        f"{row.sample}:{row.reason}" for row in overlapping
     }))
 
 
@@ -265,16 +300,21 @@ def annotate_loci(loci, events, strength_summary, masked, settings, tad_unevalua
         row.boundary_event_id: row
         for row in strength_summary.itertuples(index=False)
     }
+    event_index = _ChromIntervalLookup(ordered, (('a_start', 'a_end'), ('b_start', 'b_end')), skip_missing=True)
+    mask_index = _ChromIntervalLookup(masked)
+    coverage_index = _ChromIntervalLookup(tad_unevaluable)
     rows = []
     for locus in loci.itertuples(index=False):
-        local_events = ordered[ordered["chrom"].eq(locus.chrom)]
-        ids = associated_event_ids(locus, local_events, settings.base_bin_bp)
-        raw_mask_reasons = _mask_reasons(locus, masked, settings.base_bin_bp)
+        start, end = locus_anchor(locus, settings.base_bin_bp)
+        overlapping = mask_index.rows(locus.chrom, start, end)
+        ids = associated_event_ids(locus, ordered, settings.base_bin_bp, index=event_index)
+        raw_mask_reasons = _mask_reasons(locus, masked, settings.base_bin_bp, overlapping=overlapping)
         mask_reasons = _mask_reasons(
-            locus, masked, settings.base_bin_bp, is_change_settings
+            locus, masked, settings.base_bin_bp, is_change_settings, overlapping=overlapping
         )
         tad_coverage_reasons = _tad_coverage_reasons(
-            locus, tad_unevaluable, settings.base_bin_bp
+            locus, tad_unevaluable, settings.base_bin_bp,
+            overlapping=coverage_index.rows(locus.chrom, start, end)
         )
         coverage_selection = _colocated_coverage_ambiguity(ids, event_by_id) if ids else None
         coverage_event, coverage_reason = coverage_selection or (None, "")

@@ -43,6 +43,37 @@ MASK_COLUMNS = ["chrom", "start", "end", "reason", "scale_bp"]
 TRACK_VALUE_COLUMNS = ["start", "IS"]
 
 
+class _StartRanges:
+    """Binary-search only rows that can match a region's left-join grid."""
+
+    def __init__(self, frame):
+        self.frame = frame.sort_values("start", kind="stable")
+        self.starts = self.frame["start"].to_numpy()
+
+    def between(self, start, end):
+        left, right = np.searchsorted(self.starts, [start, end], side="left")
+        return self.frame.iloc[left:right]
+
+
+class _ChromStartRanges:
+    def __init__(self, frame):
+        self.empty = frame.iloc[:0]
+        self.chroms = {
+            chrom: _StartRanges(group)
+            for chrom, group in frame.groupby("chrom", sort=False, observed=True)
+        }
+
+    def between(self, chrom, start, end):
+        index = self.chroms.get(chrom)
+        return self.empty if index is None else index.between(start, end)
+
+
+def _bounded_bins(bins, chrom, start, end):
+    if isinstance(bins, _ChromStartRanges):
+        return bins.between(chrom, start, end)
+    return bins.loc[bins["chrom"].eq(chrom) & bins["start"].ge(start) & bins["start"].lt(end)]
+
+
 def index_is_track(track):
     return {
         (chrom, int(scale)): group[TRACK_VALUE_COLUMNS].copy().reset_index(drop=True)
@@ -52,10 +83,15 @@ def index_is_track(track):
     }
 
 
-def track_values(track_index, chrom, scale):
-    return track_index.get(
+def track_values(track_index, chrom, scale, start=None, end=None):
+    values = track_index.get(
         (chrom, scale), pd.DataFrame(columns=TRACK_VALUE_COLUMNS)
     )
+    if isinstance(values, _StartRanges):
+        return values.frame if start is None else values.between(start, end)
+    if start is not None:
+        values = values.loc[values["start"].ge(start) & values["start"].lt(end)]
+    return values
 
 
 def parse_args():
@@ -179,8 +215,10 @@ def context_frame(chrom, core_start, core_end, settings, track_a, track_b, bins_
     start = max(0, ((core_start - settings.context_bp) // settings.resolution_bp) * settings.resolution_bp)
     end = ((core_end + settings.context_bp + settings.resolution_bp - 1) // settings.resolution_bp) * settings.resolution_bp
     grid = pd.DataFrame({"chrom": chrom, "start": np.arange(start, end, settings.resolution_bp)})
-    base = grid.merge(bins_a.rename(columns={"available": "balanced_a"}), on=["chrom", "start"], how="left")
-    base = base.merge(bins_b.rename(columns={"available": "balanced_b"}), on=["chrom", "start"], how="left")
+    local_a = _bounded_bins(bins_a, chrom, start, end)
+    local_b = _bounded_bins(bins_b, chrom, start, end)
+    base = grid.merge(local_a.rename(columns={"available": "balanced_a"}), on=["chrom", "start"], how="left")
+    base = base.merge(local_b.rename(columns={"available": "balanced_b"}), on=["chrom", "start"], how="left")
     base[["balanced_a", "balanced_b"]] = base[["balanced_a", "balanced_b"]].fillna(False).astype(bool)
     return base
 
@@ -188,11 +226,13 @@ def context_frame(chrom, core_start, core_end, settings, track_a, track_b, bins_
 def _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b):
     chrom, core_start, core_end = region[["chrom", "region_start", "region_end"]]
     base = context_frame(chrom, core_start, core_end, settings, track_a, track_b, bins_a, bins_b)
+    context_start = int(base["start"].iloc[0])
+    context_end = int(base["start"].iloc[-1]) + settings.resolution_bp
     events, masks, core_score_tracks = [], [], {}
     for scale in settings.scales_bp:
         frame = base.copy()
         for track_index, column in ((track_a, "is_a"), (track_b, "is_b")):
-            values = track_values(track_index, chrom, scale)
+            values = track_values(track_index, chrom, scale, context_start, context_end)
             frame = frame.merge(
                 values.rename(columns={"IS": column}), on="start", how="left"
             )
@@ -240,6 +280,18 @@ def _coverage_summary(region, mask_rows):
 
 
 def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison):
+    # Input readers already reject duplicate join keys. Sorting the lookup side
+    # therefore preserves the original left-grid row order and every value.
+    if isinstance(track_a, dict):
+        track_a = {key: _StartRanges(value) if isinstance(value, pd.DataFrame) else value
+                   for key, value in track_a.items()}
+    if isinstance(track_b, dict):
+        track_b = {key: _StartRanges(value) if isinstance(value, pd.DataFrame) else value
+                   for key, value in track_b.items()}
+    if isinstance(bins_a, pd.DataFrame):
+        bins_a = _ChromStartRanges(bins_a)
+    if isinstance(bins_b, pd.DataFrame):
+        bins_b = _ChromStartRanges(bins_b)
     primary, preliminary, masks, analyses = [], [], [], []
     for _, region in regions.iterrows():
         clusters, region_masks, core_score_tracks = _event_rows_for_region(

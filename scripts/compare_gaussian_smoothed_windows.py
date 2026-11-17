@@ -26,6 +26,8 @@ import pandas as pd
 from scipy.stats import spearmanr
 from skimage.metrics import structural_similarity as ssim
 from joblib import Parallel, delayed
+from window_io_cache import gaussian_window
+from window_parallel import window_workers
 
 
 def log(msg, log_file):
@@ -37,10 +39,7 @@ def log(msg, log_file):
 
 def load_window_matrix(h5_path: str, window_id: int) -> np.ndarray:
     """Load a window matrix from gaussian.h5 file."""
-    with h5py.File(h5_path, 'r') as f:
-        key = f"w{window_id:06d}"
-        matrix = f[key]['matrix'][:]
-    return matrix
+    return gaussian_window(h5_path, window_id)
 
 
 def compute_window_metrics(matrix_a: np.ndarray, matrix_b: np.ndarray) -> dict:
@@ -170,6 +169,7 @@ def process_single_window(
     }
 
 
+@window_workers()
 def compare_gaussian_smoothed_windows(comparison, sample_a, sample_b, chroms, covariates_path,
                                      output, outdir, n_jobs, log_file,
                                      h5_a_files=None, h5_b_files=None):

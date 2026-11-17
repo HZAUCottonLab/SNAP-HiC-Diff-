@@ -17,6 +17,7 @@ import uuid
 
 import guard
 import no_plots
+from equivalent_cache import rerun_arguments
 
 WORK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORK / "scripts"))
@@ -107,6 +108,7 @@ class Rolling:
     def __init__(self, run, root, without_plots=False, jobs_per_batch=250):
         self.run, self.root = Path(run).resolve(), Path(root).resolve()
         self.controller = runner.Controller(run)
+        self.cache_arguments = rerun_arguments(self.run, WORK)
         self.config = self.controller.config
         self.without_plots = without_plots
         self.jobs_per_batch = jobs_per_batch
@@ -177,6 +179,7 @@ class Rolling:
                "--cluster-generic-status-cmd", guard_cmd + " status",
                "--cluster-generic-cancel-cmd", guard_cmd + " cancel",
                "--cluster-generic-cancel-nargs", "100"]
+        cmd += self.cache_arguments
         cpus = json.loads((self.run / "control/exists_only/comparison_cpu.json").read_text())
         cpus['compute_gap_qc'] = int((self.run / 'control/exists_only/gap_qc_cpu.txt').read_text())
         cmd += ["--set-threads", *[f"{name}={cpu}" for name, cpu in cpus.items()], "--", *targets]
