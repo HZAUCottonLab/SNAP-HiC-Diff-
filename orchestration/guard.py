@@ -3,7 +3,7 @@
 
 Only the submission identity is returned to Snakemake. Retry identities remain
 in the journal, so a failed attempt cannot unblock downstream computations.
-Scientific commands and CPU requests are copied without modification.
+An explicit resource policy changes only CPU/thread arguments in new workers.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +19,8 @@ import sqlite3
 import subprocess
 import time
 import uuid
+
+from resources import worker_cpu
 
 ACTIVE = ("PENDING", "RUNNING", "TERMINATING")
 TERMINAL_FAILURE = {"FAILED", "ENDED", "CANCELLED", "CANCELED"}
@@ -98,6 +100,17 @@ def properties(script):
     raise ValueError("A Snakemake properties header is required")
 
 
+def pin_worker(root, cpu, rule, script, settings):
+    pinned = Path(root) / "scripts" / (uuid.uuid4().hex + ".sh")
+    shutil.copy2(script, pinned)
+    effective_cpu = settings.get("cpu_by_rule", {}).get(rule, cpu)
+    props = properties(pinned)
+    if rule in settings.get("cpu_by_rule", {}):
+        resized, props = worker_cpu(pinned.read_text(), rule, effective_cpu)
+        pinned.write_text(resized)
+    return effective_cpu, pinned, props
+
+
 def progress_marker(props):
     markers = []
     for name in [*props.get("log", []), *props.get("output", [])]:
@@ -175,15 +188,14 @@ def submit(root, cpu, rule, script):
                 return existing["id"]
             active = db.execute("SELECT count(*) FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING')").fetchone()[0]
             if active < settings.get("active_limit", 1000):
-                pinned = Path(root) / "scripts" / (uuid.uuid4().hex + ".sh")
-                shutil.copy2(script, pinned)
+                effective_cpu, pinned, props = pin_worker(root, cpu, rule, script, settings)
                 excluded = settings.get("excluded_nodes", [])
-                job, cmd = launch(root, rule, cpu, str(pinned), cwd, excluded)
+                job, cmd = launch(root, rule, effective_cpu, str(pinned), cwd, excluded)
                 now = time.time()
                 db.execute("""INSERT INTO jobs(id,current_id,output_key,rule,cpu,script,props,cwd,
                     state,attempt,created,last_activity,cpu_ticks,progress,excluded)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (job, job, key, rule, cpu, str(pinned), json.dumps(props), cwd,
+                    (job, job, key, rule, effective_cpu, str(pinned), json.dumps(props), cwd,
                      "PENDING", 1, now, now, 0, progress_marker(props), json.dumps(excluded)))
                 event(db, job, "submitted", {"attempt": 1, "actual_id": job, "cmd": cmd})
                 db.commit()
@@ -242,10 +254,11 @@ def update(root, record, detail):
             nodes = detail.get("taskExecNodes") or detail.get("execNodes") or ""
             excluded.update(n for n in re.split(r"[,\s]+", nodes) if re.fullmatch(r"agent-ARM-\d+", n))
             # The preceding attempt is terminal before another producer starts.
-            new, cmd = launch(root, record["rule"], record["cpu"], record["script"], record["cwd"], excluded)
+            cpu, script, props = pin_worker(root, record["cpu"], record["rule"], record["script"], settings)
+            new, cmd = launch(root, record["rule"], cpu, str(script), record["cwd"], excluded)
             db.execute("""UPDATE jobs SET current_id=?,state='PENDING',attempt=attempt+1,
-                last_activity=?,cpu_ticks=0,progress=?,excluded=?,reason=? WHERE id=?""",
-                (new, now, marker, json.dumps(sorted(excluded)), reason, record["id"]))
+                last_activity=?,cpu_ticks=0,progress=?,excluded=?,reason=?,cpu=?,script=?,props=? WHERE id=?""",
+                (new, now, marker, json.dumps(sorted(excluded)), reason, cpu, str(script), json.dumps(props), record["id"]))
             event(db, record["id"], "retried", {"actual_id": new, "previous_id": detail["jobId"], "cmd": cmd})
             db.commit()
             acknowledge_submission(root)

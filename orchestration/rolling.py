@@ -104,11 +104,12 @@ def batch_workspace(root, work, batch, generation):
 
 
 class Rolling:
-    def __init__(self, run, root, without_plots=False):
+    def __init__(self, run, root, without_plots=False, jobs_per_batch=250):
         self.run, self.root = Path(run).resolve(), Path(root).resolve()
         self.controller = runner.Controller(run)
         self.config = self.controller.config
         self.without_plots = without_plots
+        self.jobs_per_batch = jobs_per_batch
         self.completion_scope = no_plots.SCOPE if without_plots else "numerical_and_figures"
         self.env = {**os.environ, "COHORT_RUN_DIR": str(self.run), "CONDA_OFFLINE": "true",
                     "COHORT_INPUT_CHECK_MODE": "exists", "OMP_NUM_THREADS": "1",
@@ -169,9 +170,9 @@ class Rolling:
         guard_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(WORK / 'orchestration/guard.py'))} --root {shlex.quote(str(self.root))}"
         cmd = ["snakemake", "--snakefile", str(WORK / "Snakefile"), "--directory", str(cwd),
                "--executor", "cluster-generic", "--use-conda", "--conda-prefix", prefix,
-               "--jobs", "250", "--local-cores", "1", "--configfile", str(snapshot),
+               "--jobs", str(getattr(self, "jobs_per_batch", 250)), "--local-cores", "1", "--configfile", str(snapshot),
                "--rerun-incomplete", "--keep-going", "--latency-wait", "180",
-               "--max-jobs-per-second", "5", "--max-status-checks-per-second", "20",
+               "--max-jobs-per-second", "2", "--max-status-checks-per-second", "10",
                "--cluster-generic-submit-cmd", guard_cmd + " submit {threads} {rulename}",
                "--cluster-generic-status-cmd", guard_cmd + " status",
                "--cluster-generic-cancel-cmd", guard_cmd + " cancel",
@@ -252,11 +253,12 @@ def main():
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--slots", type=int, default=4)
+    parser.add_argument("--jobs-per-batch", type=int, default=250)
     parser.add_argument("--batches", nargs="*")
     parser.add_argument("--no-plots", action="store_true", help="Complete numerical IS/TAD tables without generating or auditing figures")
     args = parser.parse_args()
-    if not 1 <= args.slots <= 4:
-        raise ValueError("At most four 250-job lanes fit the 1000-job ceiling")
+    if not 1 <= args.slots <= 16 or not 1 <= args.jobs_per_batch <= 1600:
+        raise ValueError("Use 1-16 independent batches and 1-1600 jobs per batch; the shared guard enforces the global ceiling")
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
@@ -268,7 +270,7 @@ def main():
         sys.path.insert(0, str(args.run_dir / "control/exists_only"))
         import policy as cache_policy
         cache_policy.install(None)
-        rolling = Rolling(args.run_dir, root, args.no_plots)
+        rolling = Rolling(args.run_dir, root, args.no_plots, args.jobs_per_batch)
         science_lock = stack.enter_context((Path(rolling.config["outdir"]) / ".cohort301.lock").open("a"))
         fcntl.flock(science_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert json.loads((args.run_dir / "pilot_report.json").read_text())["complete"]

@@ -1,7 +1,7 @@
 # Supervised cohort comparisons
 
-`rolling.py` runs four independent comparison DAGs, with 250 outstanding jobs
-per DAG and a shared ceiling of 1,000 active jobs. Each DAG has its own working
+`rolling.py` defaults to four independent comparison DAGs, with 250 outstanding jobs
+per DAG and a shared ceiling enforced by `guard.py`. Each DAG has its own working
 directory and Snakemake metadata. The scientific configuration and commands
 come from the frozen cohort checkout; per-rule CPU allocations come from the
 run's existing `control/exists_only/comparison_cpu.json`.
@@ -9,7 +9,7 @@ run's existing `control/exists_only/comparison_cpu.json`.
 `guard.py` is the cluster submit/status/cancel adapter. Its SQLite journal keeps
 the first scheduler ID as a stable identity for Snakemake, while recording all
 replacement job IDs. A failed attempt is never reported as a successful job.
-The original command and CPU request are reused, with a maximum of three total
+The scientific command is reused, with a maximum of three total
 attempts, excluding nodes used by failed attempts. Memory remains scheduler
 defined by CPU count; the adapter does not request a separate memory limit.
 
@@ -32,8 +32,37 @@ The cohort's existing presence-only policy still applies to single-material
 caches. Startup reuses accepted sample provenance records after checking their
 presence, without repeatedly walking every cached product directory. Frozen
 code and original input identities are still checked; comparison rules retain
-their existing input/provenance checks. CPU, statistical thresholds, IS algorithms, comparison methods and TAD
+their existing input/provenance checks. Statistical thresholds, IS algorithms, comparison methods and TAD
 classification are not changed by this adapter.
+
+## CPU utilization policy
+
+Use `--slots 12 --jobs-per-batch 150` and guard `active_limit: 1600` to keep
+more independent comparisons available during single-core stages. The shared
+SQLite admission check still bounds all batches together; this is not an
+increase in the account's 1200-core allocation limit. Submission/status rates
+are limited per driver to avoid multiplying the previous scheduler query load.
+
+An optional `cpu_by_rule` in the guard policy overrides stale driver requests.
+`resources.py` updates the worker's actual `--cores`, its rule's encoded or
+plain `--set-threads` argument, and its properties header together. It rejects
+unknown worker layouts. Original temporary scripts and unrelated arguments are
+preserved. Retries use a new pinned script under the current CPU policy after
+the previous attempt is terminal. Existing running jobs are never rewritten.
+
+The 2026-11-17 production allocation is: covariates 1, Gaussian 8, TW 24,
+KNN 16, Meltron 1, and single-core locus/boundary steps 1. KNN retains memory
+headroom for its observed approximately 31 GiB peak under ARM's 5 GiB/core
+limit. Configure no separate memory request or memory limit.
+
+For queued jobs, first use Donau's native stop, confirm they have never
+started, then update CPU, the pinned worker and journal together before
+resuming the job. Donau's `dmod -S` only supports WAITING jobs and must not
+be used as a hold for PENDING jobs. Check modification errors even when the
+CLI returns exit code zero. If the resource contract cannot be reconciled,
+retain the hold for intervention. A job that has already started keeps its
+original resources and command. Allocation utilization and actual CPU usage
+must be reported separately; this policy cannot guarantee 100% CPU occupancy.
 
 ## Numerical-only delivery (`--no-plots`)
 

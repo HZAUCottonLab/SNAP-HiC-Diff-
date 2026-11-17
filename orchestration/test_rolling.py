@@ -16,6 +16,31 @@ class StopTest(Exception):
 
 
 class RollingTests(unittest.TestCase):
+    def test_twelve_batches_are_admitted_under_one_shared_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guard.initialize(root, {"active_limit": 1600})
+            (root / "status").mkdir()
+            job = rolling.Rolling.__new__(rolling.Rolling)
+            job.root = job.run = root
+            job.processes, job.done, job.failed = {}, [], []
+            job.guard_stop = threading.Event()
+            job.last_watch_success = time.time()
+            job.event = Mock()
+            job.legacy_busy = lambda batch: False
+
+            def launch(batch):
+                process = Mock()
+                process.poll.return_value = None
+                job.processes[batch.stem] = (process, batch, [], root / "log")
+
+            job.launch = launch
+            with patch.object(rolling.threading, "Thread"), patch.object(rolling.time, "sleep", side_effect=StopTest):
+                with self.assertRaises(StopTest):
+                    job.run_batches([Path(f"b{i:04d}.yaml") for i in range(1, 21)], 12)
+            self.assertEqual(len(job.processes), 12)
+            job.event.assert_any_call("rolling-started", slots=12, global_job_ceiling=1600, batches=20)
+
     def test_recovery_waits_for_previous_producer_before_accepting_partial_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
