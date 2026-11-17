@@ -157,6 +157,15 @@ figures later must not reuse a numerical-only completion receipt as figure proof
    for every comparison batch. A batch waits for its inherited producers;
    unrelated batches can begin immediately. Exhausted producers block acceptance
    of their batch's partial outputs and are reported for intervention.
+
+Normal progress/completion observations are committed in one short transaction
+per watcher sweep. Scheduler queries and parallel file metadata checks happen
+before acquiring that write lock. Retry/termination paths retain their own
+identity check and native-action transaction, so a stale observation cannot
+replace a newer producer. Per-batch status polling is capped at four checks per
+second. This bounds contention between 16 drivers and the watcher on the shared
+SQLite journal. `watch_metrics.json` records query/stat/update durations;
+submission events record the native scheduler response time.
 6. Launch the run-local `run_snakemake.sh` through `dsub -s`. It invokes
    `rolling.py --run-dir RUN --root GUARD_ROOT --slots 4` on a compute node.
 7. Monitor `status.json`, `events.jsonl`, per-batch logs and the scheduler. The

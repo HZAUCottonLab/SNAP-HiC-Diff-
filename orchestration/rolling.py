@@ -174,7 +174,7 @@ class Rolling:
                "--executor", "cluster-generic", "--use-conda", "--conda-prefix", prefix,
                "--jobs", str(getattr(self, "jobs_per_batch", 250)), "--local-cores", "1", "--configfile", str(snapshot),
                "--rerun-incomplete", "--keep-going", "--latency-wait", "180",
-               "--max-jobs-per-second", "2", "--max-status-checks-per-second", "10",
+               "--max-jobs-per-second", "2", "--max-status-checks-per-second", "4",
                "--cluster-generic-submit-cmd", guard_cmd + " submit {threads} {rulename}",
                "--cluster-generic-status-cmd", guard_cmd + " status",
                "--cluster-generic-cancel-cmd", guard_cmd + " cancel",

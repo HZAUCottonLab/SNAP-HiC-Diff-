@@ -190,14 +190,17 @@ def submit(root, cpu, rule, script):
             if active < settings.get("active_limit", 1000):
                 effective_cpu, pinned, props = pin_worker(root, cpu, rule, script, settings)
                 excluded = settings.get("excluded_nodes", [])
+                submitted_at = time.monotonic()
                 job, cmd = launch(root, rule, effective_cpu, str(pinned), cwd, excluded)
+                scheduler_seconds = time.monotonic() - submitted_at
                 now = time.time()
                 db.execute("""INSERT INTO jobs(id,current_id,output_key,rule,cpu,script,props,cwd,
                     state,attempt,created,last_activity,cpu_ticks,progress,excluded)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (job, job, key, rule, effective_cpu, str(pinned), json.dumps(props), cwd,
                      "PENDING", 1, now, now, 0, progress_marker(props), json.dumps(excluded)))
-                event(db, job, "submitted", {"attempt": 1, "actual_id": job, "cmd": cmd})
+                event(db, job, "submitted", {"attempt": 1, "actual_id": job, "cmd": cmd,
+                                            "scheduler_submit_seconds": scheduler_seconds})
                 db.commit()
                 acknowledge_submission(root)
                 return job
@@ -277,7 +280,29 @@ def update(root, record, detail):
                 event(db, record["id"], "idle-termination-requested", {"actual_id": detail["jobId"], "idle_since": activity})
 
 
+def _normal_update(db, record, detail, marker, now, settings):
+    """Apply observed progress/normal completion; leave native actions to update."""
+    current = db.execute("SELECT * FROM jobs WHERE id=?", (record["id"],)).fetchone()
+    if not current or current['current_id'] != detail['jobId'] or current['state'] not in ACTIVE:
+        return True
+    current = dict(current)
+    state = detail['state']
+    if state == 'SUCCEEDED' and not current['cancel_requested']:
+        db.execute("UPDATE jobs SET state='SUCCEEDED' WHERE id=?", (current['id'],))
+        event(db, current['id'], 'succeeded', {'actual_id':detail['jobId'], 'attempt':current['attempt']})
+        return True
+    if state in TERMINAL_FAILURE or state == 'SUCCEEDED' or current['state'] == 'TERMINATING':
+        return False
+    stalled, activity, ticks = idle_decision(current, detail, marker, now, settings)
+    if stalled:
+        return False
+    db.execute('UPDATE jobs SET state=?,last_activity=?,cpu_ticks=?,progress=? WHERE id=?',
+               ('RUNNING' if state=='RUNNING' else 'PENDING', activity, ticks, marker, current['id']))
+    return True
+
+
 def watch_once(root):
+    started = time.monotonic()
     with closing(connect(root)) as db:
         records = [dict(row) for row in db.execute("SELECT * FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING')")]
     ids = [row["current_id"] for row in records]
@@ -286,12 +311,32 @@ def watch_once(root):
     with ThreadPoolExecutor(max_workers=2) as pool:
         groups = pool.map(lambda chunk: scheduler_rows(["-l", *chunk]), [ids[i:i+100] for i in range(0, len(ids), 100)])
         details = {row["jobId"]: row for group in groups for row in group}
-    for record in records:
-        if record["current_id"] in details:
-            update(root, record, details[record["current_id"]])
-        else:
-            with transaction(root) as db:
+    queried = time.monotonic()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        markers = list(pool.map(lambda row: progress_marker(json.loads(row['props'])), records))
+    marked = time.monotonic()
+    actions = []
+    settings = policy(root)
+    # One durable commit for ordinary progress updates avoids thousands of
+    # NFS journal/lock operations per scan. Network queries and file stats are
+    # outside this short write transaction. Action paths recheck identity again.
+    with transaction(root) as db:
+        for record, marker in zip(records, markers):
+            detail = details.get(record['current_id'])
+            if detail is None:
                 event(db, record["id"], "unresolved-status-retained", {"actual_id": record["current_id"]})
+            elif not _normal_update(db, record, detail, marker, time.time(), settings):
+                actions.append((record, detail))
+    applied = time.monotonic()
+    for record, detail in actions:
+        update(root, record, detail)
+    metrics = dict(time=time.time(), jobs=len(records), action_updates=len(actions),
+                   query_seconds=queried-started, marker_seconds=marked-queried,
+                   batch_update_seconds=applied-marked,
+                   total_seconds=time.monotonic()-started)
+    temporary = Path(root)/('.watch-metrics-'+uuid.uuid4().hex+'.tmp')
+    temporary.write_text(json.dumps(metrics)+'\n')
+    temporary.replace(Path(root)/'watch_metrics.json')
 
 
 def status(root, job):
