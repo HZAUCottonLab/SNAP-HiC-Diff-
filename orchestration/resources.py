@@ -4,6 +4,20 @@ import json
 import shlex
 
 
+def resource_cpu(settings, rule, props, requested):
+    scales = settings.get("cpu_by_rule_scale", {}).get(rule)
+    if scales is not None:
+        scale = props.get("wildcards", {}).get("scale")
+        if scale not in scales:
+            raise ValueError(f"No CPU allocation configured for {rule} scale {scale}")
+        cpu = scales[scale]
+    else:
+        cpu = settings.get("cpu_by_rule", {}).get(rule, requested)
+    if isinstance(cpu, bool) or not isinstance(cpu, int) or not 1 <= cpu <= 128:
+        raise ValueError("CPU allocation must be an integer between 1 and 128")
+    return cpu
+
+
 def worker_cpu(text, rule, cpu):
     """Resize a generated, single-rule worker; reject unknown shell layouts.
 

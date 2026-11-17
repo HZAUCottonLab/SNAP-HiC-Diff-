@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import guard
-from resources import worker_cpu
+from resources import resource_cpu, worker_cpu
 
 
 def worker(encoded=True):
@@ -27,6 +27,46 @@ def worker(encoded=True):
 
 
 class ResourceTests(unittest.TestCase):
+    def test_scale_policy_selects_memory_aware_knn_allocation(self):
+        settings = {"cpu_by_rule": {"gaussian": 4}, "cpu_by_rule_scale": {
+            "knn_empirical_pvalue": {"w25": 12, "w50": 8, "w75": 6, "w100": 4, "w125": 4}}}
+        for scale, expected in settings["cpu_by_rule_scale"]["knn_empirical_pvalue"].items():
+            self.assertEqual(resource_cpu(settings, "knn_empirical_pvalue", {"wildcards": {"scale": scale}}, 32), expected)
+        self.assertEqual(resource_cpu(settings, "gaussian", {}, 8), 4)
+        self.assertEqual(resource_cpu(settings, "unconfigured", {}, 2), 2)
+
+    def test_unrecognized_scale_or_invalid_allocation_is_rejected(self):
+        settings = {"cpu_by_rule_scale": {"knn_empirical_pvalue": {"w25": 12}}}
+        with self.assertRaisesRegex(ValueError, "No CPU allocation"):
+            resource_cpu(settings, "knn_empirical_pvalue", {"wildcards": {"scale": "unknown"}}, 32)
+        for cpu in (True, 0, 129, "4"):
+            with self.assertRaises(ValueError):
+                resource_cpu({"cpu_by_rule": {"worker": cpu}}, "worker", {}, 32)
+
+    def test_scale_specific_worker_and_retry_keep_the_same_allocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            guard.initialize(root, {"cpu_by_rule_scale": {"knn_empirical_pvalue": {"w100": 4}}})
+            original, props = worker()
+            props["wildcards"] = {"scale": "w100"}
+            lines = original.splitlines(keepends=True)
+            lines[1] = "# properties = " + json.dumps(props) + "\n"
+            script = root / "worker.sh"
+            script.write_text("".join(lines))
+            allocations = []
+
+            def launch(root, rule, cpu, script, cwd, excluded):
+                allocations.append((cpu, guard.properties(script)["threads"]))
+                (root / "submission_unresolved.json").touch()
+                return str(100 + len(allocations)), []
+
+            with patch.object(guard, "launch", side_effect=launch):
+                identity = guard.submit(root, 32, props["rule"], script)
+                with guard.transaction(root) as db:
+                    row = dict(db.execute("SELECT * FROM jobs WHERE id=?", (identity,)).fetchone())
+                guard.update(root, row, {"jobId": identity, "state": "FAILED"})
+            self.assertEqual(allocations, [(4, 4), (4, 4)])
+
     def test_shared_ceiling_blocks_another_driver(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -4,7 +4,8 @@
 per DAG and a shared ceiling enforced by `guard.py`. Each DAG has its own working
 directory and Snakemake metadata. The scientific configuration and commands
 come from the frozen cohort checkout; per-rule CPU allocations come from the
-run's existing `control/exists_only/comparison_cpu.json`.
+run's existing `control/exists_only/comparison_cpu.json`, overridden by explicit
+guard CPU policy when an already-running driver has stale thread settings.
 
 `guard.py` is the cluster submit/status/cancel adapter. Its SQLite journal keeps
 the first scheduler ID as a stable identity for Snakemake, while recording all
@@ -50,10 +51,27 @@ unknown worker layouts. Original temporary scripts and unrelated arguments are
 preserved. Retries use a new pinned script under the current CPU policy after
 the previous attempt is terminal. Existing running jobs are never rewritten.
 
-The 2026-11-17 production allocation is: covariates 1, Gaussian 8, TW 24,
-KNN 16, Meltron 1, and single-core locus/boundary steps 1. KNN retains memory
-headroom for its observed approximately 31 GiB peak under ARM's 5 GiB/core
-limit. Configure no separate memory request or memory limit.
+The final 2026-11-17 production allocation uses completed-job accounting,
+without launching additional performance benchmarks:
+
+| Window | Scale | TW CPU | KNN CPU | Gaussian CPU |
+|---|---|---:|---:|---:|
+| 100 kb | w25 | 16 | 12 | 4 |
+| 200 kb | w50 | 16 | 8 | 4 |
+| 300 kb | w75 | 16 | 6 | 4 |
+| 400 kb | w100 | 24 | 4 | 4 |
+| 500 kb | w125 | 24 | 4 | 4 |
+
+Covariates, Meltron, and locus/boundary steps use one CPU. KNN retains at
+least approximately twice the observed memory peak in each scale under
+ARM's 5 GiB/core limit. Configure no separate memory request or memory limit.
+
+Use `cpu_by_rule_scale` for TW and KNN, and omit these rules from the flat
+`cpu_by_rule` map during the hot upgrade. Older in-memory watchers then retain
+a worker's recorded allocation on retries; fresh submitters and restarted
+watchers apply the explicit scale policy. An unknown scale fails closed.
+The current supervisor and its separately scheduled workers need not stop
+for a resource-policy update.
 
 For queued jobs, first use Donau's native stop, confirm they have never
 started, then update CPU, the pinned worker and journal together before

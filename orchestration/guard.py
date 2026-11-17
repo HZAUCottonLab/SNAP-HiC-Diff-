@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 
-from resources import worker_cpu
+from resources import resource_cpu, worker_cpu
 
 ACTIVE = ("PENDING", "RUNNING", "TERMINATING")
 TERMINAL_FAILURE = {"FAILED", "ENDED", "CANCELLED", "CANCELED"}
@@ -103,9 +103,9 @@ def properties(script):
 def pin_worker(root, cpu, rule, script, settings):
     pinned = Path(root) / "scripts" / (uuid.uuid4().hex + ".sh")
     shutil.copy2(script, pinned)
-    effective_cpu = settings.get("cpu_by_rule", {}).get(rule, cpu)
     props = properties(pinned)
-    if rule in settings.get("cpu_by_rule", {}):
+    effective_cpu = resource_cpu(settings, rule, props, cpu)
+    if rule in settings.get("cpu_by_rule", {}) or rule in settings.get("cpu_by_rule_scale", {}):
         resized, props = worker_cpu(pinned.read_text(), rule, effective_cpu)
         pinned.write_text(resized)
     return effective_cpu, pinned, props
