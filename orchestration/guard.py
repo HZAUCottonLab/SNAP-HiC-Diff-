@@ -151,10 +151,10 @@ def check_submission_latch(root):
     # identity commits and before its acknowledgement file is removed. Give
     # that acknowledgement a short grace period; never remove an unknown intent
     # here or submit another job while it remains unresolved.
-    for _ in range(6):
+    for _ in range(60):
         if not (Path(root) / "submission_unresolved.json").exists():
             return
-        time.sleep(0.2)
+        time.sleep(0.02)
     raise RuntimeError("Unreconciled submission intent; do not resubmit until scheduler identity is resolved")
 
 
@@ -174,9 +174,16 @@ def submit(root, cpu, rule, script):
         raise ValueError("Declared outputs are required for exclusive producer ownership")
     key = hashlib.sha256(json.dumps(sorted(map(str, outputs))).encode()).hexdigest()
     cwd = os.getcwd()
+    prepared = None
+    preparation_seconds = 0
+    initial_marker = None
+    encoded_props = None
     while True:
         settings = policy(root)
+        prepare = False
+        requested_lock = time.monotonic()
         with transaction(root) as db:
+            lock_wait_seconds = time.monotonic() - requested_lock
             check_submission_latch(root)
             existing = db.execute("SELECT * FROM jobs WHERE output_key=? AND state IN ('PENDING','RUNNING','TERMINATING')", (key,)).fetchone()
             if existing:
@@ -188,22 +195,39 @@ def submit(root, cpu, rule, script):
                 return existing["id"]
             active = db.execute("SELECT count(*) FROM jobs WHERE state IN ('PENDING','RUNNING','TERMINATING')").fetchone()[0]
             if active < settings.get("active_limit", 1000):
-                effective_cpu, pinned, props = pin_worker(root, cpu, rule, script, settings)
-                excluded = settings.get("excluded_nodes", [])
-                submitted_at = time.monotonic()
-                job, cmd = launch(root, rule, effective_cpu, str(pinned), cwd, excluded)
-                scheduler_seconds = time.monotonic() - submitted_at
-                now = time.time()
-                db.execute("""INSERT INTO jobs(id,current_id,output_key,rule,cpu,script,props,cwd,
-                    state,attempt,created,last_activity,cpu_ticks,progress,excluded)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (job, job, key, rule, effective_cpu, str(pinned), json.dumps(props), cwd,
-                     "PENDING", 1, now, now, 0, progress_marker(props), json.dumps(excluded)))
-                event(db, job, "submitted", {"attempt": 1, "actual_id": job, "cmd": cmd,
-                                            "scheduler_submit_seconds": scheduler_seconds})
-                db.commit()
-                acknowledge_submission(root)
-                return job
+                desired_cpu = resource_cpu(settings, rule, props, cpu)
+                if prepared is None or prepared[0] != desired_cpu:
+                    prepare = True
+                else:
+                    effective_cpu, pinned, pinned_props = prepared
+                    excluded = settings.get("excluded_nodes", [])
+                    submitted_at = time.monotonic()
+                    job, cmd = launch(root, rule, effective_cpu, str(pinned), cwd, excluded)
+                    scheduler_seconds = time.monotonic() - submitted_at
+                    now = time.time()
+                    db.execute("""INSERT INTO jobs(id,current_id,output_key,rule,cpu,script,props,cwd,
+                        state,attempt,created,last_activity,cpu_ticks,progress,excluded)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (job, job, key, rule, effective_cpu, str(pinned), encoded_props, cwd,
+                         "PENDING", 1, now, now, 0, initial_marker, json.dumps(excluded)))
+                    event(db, job, "submitted", {"attempt":1, "actual_id":job, "cmd":cmd,
+                        "scheduler_submit_seconds":scheduler_seconds,
+                        "preparation_seconds":preparation_seconds,
+                        "journal_wait_seconds":lock_wait_seconds,
+                        "active_jobs_before_submit":active})
+                    db.commit()
+                    acknowledge_submission(root)
+                    return job
+        if prepare:
+            # File copies, resource rewriting and output stats may be slow on
+            # the shared filesystem. A slot/output owner is rechecked under
+            # the writer lock before the native submission is allowed.
+            preparing = time.monotonic()
+            prepared = pin_worker(root, cpu, rule, script, settings)
+            initial_marker = progress_marker(prepared[2])
+            encoded_props = json.dumps(prepared[2])
+            preparation_seconds = time.monotonic() - preparing
+            continue
         time.sleep(2)
 
 

@@ -166,6 +166,14 @@ replace a newer producer. Per-batch status polling is capped at four checks per
 second. This bounds contention between 16 drivers and the watcher on the shared
 SQLite journal. `watch_metrics.json` records query/stat/update durations;
 submission events record the native scheduler response time.
+
+Worker copies, CPU argument rewriting, properties encoding and initial output
+metadata are prepared outside the admission write lock. The output owner,
+active-job ceiling and current CPU policy are rechecked inside that lock before
+submitting, including when two requests prepared the same outputs concurrently.
+The native intent, identity commit and acknowledgement ordering is retained.
+Submission events also record preparation and journal-wait durations. The
+acknowledgement polling interval is 20 ms with the same 1.2-second grace bound.
 6. Launch the run-local `run_snakemake.sh` through `dsub -s`. It invokes
    `rolling.py --run-dir RUN --root GUARD_ROOT --slots 4` on a compute node.
 7. Monitor `status.json`, `events.jsonl`, per-batch logs and the scheduler. The
