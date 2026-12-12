@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 校验绝缘变化分析阈值、距离带、有效数据要求及精修设置。
+
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -37,8 +43,8 @@ _POSITIVE_INTEGER_KEYS = (
     "max_missing_run_bins",
     "spatial_cluster_tolerance_bp",
     "min_primary_scale_bands",
-    "diagnostic_plot_top_n",
 )
+_NONNEGATIVE_INTEGER_KEYS = ("diagnostic_plot_top_n",)
 
 
 @dataclass(frozen=True)
@@ -91,6 +97,10 @@ def validate_is_change_config(
         value = raw[key]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ConfigError(f"{key} must be a positive integer")
+    for key in _NONNEGATIVE_INTEGER_KEYS:
+        value = raw[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ConfigError(f"{key} must be a non-negative integer")
     if raw["min_primary_scale_bands"] != 2:
         raise ConfigError("min_primary_scale_bands must equal exactly two")
     if raw["context_bp"] < max(cworld_settings.is_distances_bp):

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-03（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 读取格式检测记录，调用cooler zoomify转换单分辨率输入并记录完成状态。
+
 """Convert .cool files to .mcool via cooler zoomify.
 
 Reads detect_manifest.tsv, performs action per sample:

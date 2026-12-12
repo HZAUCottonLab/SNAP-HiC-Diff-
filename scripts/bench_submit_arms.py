@@ -70,10 +70,17 @@ def arm_env(manifest, arm, root, output):
     return env
 
 
-def collect(manifest, arm, root_job, logs):
-    """Read every allocation this arm held, including the dispatched N workers."""
+def collect(manifest, arm, root_job, logs, root, output_name):
+    """Read every allocation this arm held, including the dispatched N workers.
+
+    The worker ledger is written by `submit_tad_job.py` under
+    `TAD_CLUSTER_LOG_DIR`, which `arm_env` points at the project log tree, not
+    at the Donau stage-log directory this function also receives.
+    """
     rows = [dict(root_job, role="reference" if arm == "R" else "controller")]
-    ledger = Path(logs) / "submissions.tsv"
+    ledger = (cluster.owned_output(REPO / "logs/3dnetmod-snakemake-10mb" / root.name
+                                   / "cluster" / output_name / "submissions.tsv")
+              if arm == "N" else Path(logs) / "submissions.tsv")
     if arm == "N" and ledger.is_file():
         for line in ledger.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -104,18 +111,21 @@ def usage_row(job):
     }
 
 
-def run_arm(experiment, root, arm, repeat, *, interval, timeout):
+def run_arm(experiment, root, arm, repeat, *, interval, timeout, job_id=None, reuse=False):
     manifest, output = arm_manifest(experiment, root, arm, repeat)
     manifest_path = root / f"{arm}{repeat}.json"
     control = root / "control" / arm
     logs = root / "logs" / arm
     env = arm_env(manifest, arm, root, output)
     command = arm_command(manifest, arm, manifest_path, output)
-    job_id = cluster.submit_job(command, arm_cpus(arm), control, logs, env=env)
-    print(f"[{arm}{repeat}] submitted job {job_id} ({arm_cpus(arm)} cpus)", flush=True)
-    job = cluster.wait_for_job(job_id, interval=interval, timeout=timeout)
+    if job_id is None:
+        job_id = cluster.submit_job(command, arm_cpus(arm), control, logs, env=env)
+        print(f"[{arm}{repeat}] submitted job {job_id} ({arm_cpus(arm)} cpus)", flush=True)
+    else:
+        print(f"[{arm}{repeat}] reusing completed job {job_id}", flush=True)
+    job = cluster.query_job(job_id) if reuse else cluster.wait_for_job(job_id, interval=interval, timeout=timeout)
     print(f"[{arm}{repeat}] job {job_id} ended {job['state']}", flush=True)
-    rows = collect(manifest, arm, job, logs)
+    rows = collect(manifest, arm, job, logs, root, output.name)
     path = root / f"{arm}{repeat}-resources.jsonl"
     with path.open("w", encoding="utf-8") as handle:
         for row in rows:

@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 提取ln(O/E)窗口，处理短缺口和长缺口掩码，进行稳健标准化和平滑并保存HDF5。
+# 使用说明: 短缺口可插补，长缺口保留NaN；平滑结束后恢复原缺失位置。
+
 """
 Sliding window processing for Hi-C matrices: gap fill, z-score, and Gaussian smoothing.
 Reads from ln(O/E) matrix and pre-computed gap.tsv, produces per-window HDF5 files.

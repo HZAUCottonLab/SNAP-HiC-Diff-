@@ -655,6 +655,47 @@ def test_refinement_preserves_ambiguous_or_single_band_event_and_broad_shift(set
     assert pd.isna(observed_broad["original_summit"])
 
 
+def test_broad_shift_gets_direction_from_interval_median(settings):
+    """A broad interval has no summit, so its direction comes from the interval."""
+    settings.scales_bp = (32000, 60000, 120000)
+    # Interval [16000, 24000) carries positive z at every scale: B is less
+    # insulated there, i.e. the boundary is weaker -> direction "peak".
+    tracks = aligned_score_tracks(
+        settings,
+        {scale: [0.0, 0.0, 0.0, 2.0, 2.0] for scale in settings.scales_bp},
+    )
+    consensus, extrema = consensus_and_extrema(tracks, settings)
+    broad = point_cluster(16000)
+    broad.update({"event_type": "broad_shift", "summit": np.nan, "event_end": 24000})
+
+    refined = refine_point_clusters(
+        pd.DataFrame([broad]), consensus, extrema, tracks, settings
+    )
+
+    row = refined.iloc[0]
+    assert row["refinement_direction"] == "peak"
+    assert row["refinement_support_scale_bands"] == "small,medium"
+    assert np.isnan(row["original_summit"])
+
+
+def test_broad_shift_without_valid_interval_stays_undirected(settings):
+    settings.scales_bp = (32000, 60000, 120000)
+    tracks = aligned_score_tracks(
+        settings,
+        {scale: [np.nan, np.nan, np.nan, np.nan, np.nan] for scale in settings.scales_bp},
+        {scale: [False] * 5 for scale in settings.scales_bp},
+    )
+    consensus, extrema = consensus_and_extrema(tracks, settings)
+    broad = point_cluster(16000)
+    broad.update({"event_type": "broad_shift", "summit": np.nan, "event_end": 24000})
+
+    refined = refine_point_clusters(
+        pd.DataFrame([broad]), consensus, extrema, tracks, settings
+    )
+
+    assert pd.isna(refined.iloc[0]["refinement_direction"])
+
+
 def test_refinement_collision_keeps_stronger_multiband_event(settings):
     settings.scales_bp = (32000, 120000, 212000)
     tracks = aligned_score_tracks(

@@ -423,8 +423,9 @@ if TAD.method == "legacy" or TAD_STAGED_PHASE == "science":
                 --resolution "$RESOLUTION" \
                 --sample "$SAMPLE" --signal "$SIGNAL" \
                 --output "$BED_OUTPUT" > "$LOG_FILE" 2>&1
-            if [ -n {params.receipt:q} ]; then
-                {params.python:q} -B scripts/tad_staged_config.py record --receipt {params.receipt:q} \
+            RECEIPT={params.receipt:q}
+            if [ -n "$RECEIPT" ]; then
+                {params.python:q} -B scripts/tad_staged_config.py record --receipt "$RECEIPT" \
                     --outputs {output.bed:q} --inputs {input.tad:q}
             fi
             """
@@ -470,8 +471,9 @@ if TAD.method == "legacy" or TAD_STAGED_PHASE == "science":
                 --chrom-resolution "$CHROM_RESOLUTION" \
                 --sample "$SAMPLE" --signal "$SIGNAL" \
                 --output "$BED_OUTPUT" > "$LOG_FILE" 2>&1
-            if [ -n {params.receipt:q} ]; then
-                {params.python:q} -B scripts/tad_staged_config.py record --receipt {params.receipt:q} \
+            RECEIPT={params.receipt:q}
+            if [ -n "$RECEIPT" ]; then
+                {params.python:q} -B scripts/tad_staged_config.py record --receipt "$RECEIPT" \
                     --outputs {output.bed:q} --inputs {input.boundaries:q}
             fi
             """

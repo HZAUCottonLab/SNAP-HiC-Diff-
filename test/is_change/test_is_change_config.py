@@ -60,6 +60,14 @@ def test_parses_scales_and_bands(valid_config):
     assert settings.scale_bands["small"] == (32000, 60000, 92000)
 
 
+def test_zero_diagnostic_plot_limit_means_plot_all_regions(valid_config):
+    valid_config["is_change"]["diagnostic_plot_top_n"] = 0
+
+    settings = parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config))
+
+    assert settings.diagnostic_plot_top_n == 0
+
+
 def test_repository_config_uses_exact_two_of_three_local_fraction():
     with (REPO / "config" / "config.yaml").open() as handle:
         config = yaml.safe_load(handle)

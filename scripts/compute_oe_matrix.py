@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按距离期望计算平衡矩阵的自然对数ln(O/E)，保存为稀疏NPZ。
+# 使用说明: 输出值为ln(O/E)，不是未经对数变换的O/E；无有效期望的距离不写入稀疏结果。
+
 """
 Compute O/E matrix from a single balanced per-chromosome .cool.
 Accepts parameters via argparse to avoid pickle round-trip issues with

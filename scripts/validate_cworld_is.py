@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-07-26（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 检查CWorld矩阵、bedGraph和Meltron绝缘表格式，支持与cooltools结果核对。
+
 """
 Validate cworld-dekker IS computation pipeline.
 

@@ -354,6 +354,21 @@ def test_plot_manifest_contains_existing_pngs(tmp_path, recovered_primary_row):
     assert all(Path(path).is_file() for path in paths)
 
 
+def test_select_plot_regions_includes_all_primary_regions_when_limit_is_zero(recovered_primary_row):
+    second_row = {
+        **recovered_primary_row,
+        "region_id": 2,
+        "event_start": 400_000,
+        "event_end": 404_000,
+        "summit": 400_000,
+    }
+    primary = pd.DataFrame([recovered_primary_row, second_row])
+
+    selected = plotter.select_plot_regions(primary, diagnostic_plot_top_n=0)
+
+    assert selected["region_id"].drop_duplicates().tolist() == [1, 2]
+
+
 
 def test_plotter_keeps_legacy_primary_columns_required_with_audit_fields(tmp_path, recovered_primary_row):
     config = write_config(tmp_path)

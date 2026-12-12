@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-27（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 从bin宽度和步长比例派生五种窗口尺度，并匹配对应背景预设。
+
 """Validate bin-derived window scales and exact KNN background presets."""
 
 from math import ceil, isfinite

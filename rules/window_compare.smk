@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织两样本条件变量、平滑矩阵指标、谱差异计算及指标合并。
+
 # Window-pair comparison for each independent scale branch.
 
 rule compute_window_pair_covariates:

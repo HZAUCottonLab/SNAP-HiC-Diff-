@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 比较两样本的平滑窗口矩阵，计算MSE、结构相似性、秩相关和归一化相关。
+
 """
 Compute MSE, SSIM, Spearman correlation for Gaussian-smoothed window pairs.
 Compares smoothed Hi-C matrices between two samples.

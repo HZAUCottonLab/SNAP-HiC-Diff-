@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 将通过质量筛选的窗口按计算负载分组，供分批比较使用。
+
 """
 Split QC-pass windows into CPU-balanced chunks per sample pair.
 """

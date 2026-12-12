@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 识别窗口缺口与内部断点，计算覆盖代理、非零比例和缺失比例并进行质量筛选。
+# 使用说明: raw_sum_cpm是平衡矩阵上三角均值的历史字段名；动态分位阈值以配置值为准。
+
 """
 Compute gap detection and per-window QC for a single (sample, chrom) pair.
 - Gap detection: balanced coverage (ICE) gradient analysis

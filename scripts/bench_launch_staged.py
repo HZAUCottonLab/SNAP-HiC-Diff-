@@ -42,6 +42,22 @@ def resume_receipt(manifest, manifest_path, output, env):
     return receipt, resume
 
 
+def workflow_interpreter(manifest):
+    """Pick the interpreter that can actually run Snakemake.
+
+    The experiment config need not name a workflow interpreter; when it does
+    not, `prepare` records the science interpreter, which has no Snakemake.
+    Probing here keeps that config omission from stranding the controller.
+    """
+    configured = str(manifest.get("workflow_python") or "")
+    candidates = [path for path in (configured, str(cluster.WORKFLOW_PYTHON)) if path]
+    for path in candidates:
+        probe = subprocess.run([path, "-c", "import snakemake"], capture_output=True)
+        if probe.returncode == 0:
+            return path
+    raise RuntimeError("no configured interpreter can import snakemake: " + ", ".join(candidates))
+
+
 def snakemake_command(manifest, manifest_path, output, receipt, resume, threads):
     # The cluster-generic plugin appends its own quoted "{jobscript}" to the
     # submit command, and "{jobscript}" is not a formattable wildcard. Naming it
@@ -49,7 +65,7 @@ def snakemake_command(manifest, manifest_path, output, receipt, resume, threads)
     submit = "bash " + str(REPO / "config/dsub_submit_tad.sh") + " {threads} {rule}"
     status = "bash " + str(REPO / "config/dsub_status.sh")
     command = [
-        str(manifest.get("workflow_python", cluster.WORKFLOW_PYTHON)), "-m", "snakemake",
+        workflow_interpreter(manifest), "-m", "snakemake",
         "--snakefile", str(REPO / "rules/tad_staged.smk"),
         "--config", f"manifest={manifest_path}", f"output_dir={output}",
         f"science_python={manifest.get('science_python', cluster.SCIENCE_PYTHON)}",

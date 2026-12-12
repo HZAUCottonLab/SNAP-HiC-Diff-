@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-07-29（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 校验CWorld来源分辨率、十种绝缘距离及分染色体计算和合并任务参数。
+
 from dataclasses import dataclass
 from typing import Any, Mapping
 

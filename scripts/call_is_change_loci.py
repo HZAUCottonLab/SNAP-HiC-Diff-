@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 读取候选区域、绝缘曲线和有效bin，输出主要位点、初步位点及缺失掩码。
+
 """Call multiscale IS-change loci within already selected candidate regions."""
 
 import argparse
@@ -28,14 +34,18 @@ from is_change_detection import (
 REFINEMENT_COLUMNS = [
     "discovery_mode", "original_summit", "refinement_status",
     "refinement_direction", "refinement_support_scale_bands",
+    "insulation_direction",
 ]
+# lower IS means a stronger boundary, so a valley in B is a strengthened
+# boundary and a peak in B is a weakened one.
+INSULATION_DIRECTION = {"valley": "stronger_in_B", "peak": "weaker_in_B"}
 PRIMARY_COLUMNS = [
     "comparison", "region_id", "chrom", "event_start", "event_end", "summit",
     "is_change_type", "confidence_tier", "support_scale_bands", "support_scales",
     "max_amplitude_percentile", "max_transition_percentile", "max_pulse_percentile",
     "broad_shift_length_bp", "mask_status", "coverage_state_summary", "rank_within_region",
 ] + REFINEMENT_COLUMNS
-MASK_COLUMNS = ["chrom", "start", "end", "reason"]
+MASK_COLUMNS = ["chrom", "start", "end", "reason", "scale_bp"]
 TRACK_VALUE_COLUMNS = ["start", "IS"]
 
 
@@ -84,7 +94,16 @@ def _integer_column(frame, column, label):
     return values.astype(int)
 
 
-def read_regions(path, resolution_bp):
+def read_chrom_ends(paths):
+    ends = {}
+    for path in paths:
+        for chrom, size in cooler.Cooler(str(path)).chromsizes.items():
+            size = int(size)
+            ends[chrom] = min(ends[chrom], size) if chrom in ends else size
+    return ends
+
+
+def read_regions(path, resolution_bp, terminal_ends=None):
     regions = pd.read_csv(path, sep="\t")
     required = {"region_id", "chrom", "region_start", "region_end"}
     missing = required.difference(regions.columns)
@@ -97,7 +116,12 @@ def read_regions(path, resolution_bp):
         raise ValueError("candidate region_id values must be unique")
     if (regions["region_start"] < 0).any() or (regions["region_end"] <= regions["region_start"]).any():
         raise ValueError("candidate regions must have non-negative, non-empty intervals")
-    if ((regions["region_start"] % resolution_bp != 0) | (regions["region_end"] % resolution_bp != 0)).any():
+    bad_start = regions["region_start"] % resolution_bp != 0
+    bad_end = regions["region_end"] % resolution_bp != 0
+    if terminal_ends is not None:
+        chrom_ends = regions["chrom"].map(terminal_ends)
+        bad_end = bad_end & ~regions["region_end"].eq(chrom_ends)
+    if (bad_start | bad_end).any():
         raise ValueError(f"candidate regions must align to bin size {resolution_bp}")
     return regions.sort_values(["chrom", "region_start", "region_end"], kind="stable")
 
@@ -177,8 +201,8 @@ def _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b):
         frame["is_a"] = frame["is_a"].astype(float)
         frame["is_b"] = frame["is_b"].astype(float)
         scored = score_scale(chrom, frame["start"], frame["is_a"], frame["is_b"], frame["balanced_a"], frame["balanced_b"], scale, settings)
-        core = frame[frame["start"].between(core_start, core_end - settings.resolution_bp)].reset_index(drop=True)
-        core_scores = scored[scored["coordinate"].between(core_start, core_end - settings.resolution_bp)].reset_index(drop=True)
+        core = frame[(frame["start"] >= core_start) & (frame["start"] < core_end)].reset_index(drop=True)
+        core_scores = scored[(scored["coordinate"] >= core_start) & (scored["coordinate"] < core_end)].reset_index(drop=True)
         core_score_tracks[scale] = core_scores
         for index, row in core.iterrows():
             reasons = []
@@ -195,10 +219,13 @@ def _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b):
             score = core_scores.iloc[index]
             if not reasons and (not score["transition_evaluable"] or not score["pulse_evaluable"]):
                 reasons.append("FLANK_COVERAGE")
-            masks.extend((chrom, int(row["start"]), int(row["start"] + settings.resolution_bp), reason) for reason in reasons)
+            masks.extend(
+                (chrom, int(row["start"]), min(int(row["start"] + settings.resolution_bp), int(core_end)), reason, int(scale))
+                for reason in reasons
+            )
         scale_events = classify_scale_events(scored, settings)
         points = scale_events[scale_events["event_type"] != "broad_shift"]
-        points = points[points["summit"].between(core_start, core_end - settings.resolution_bp)]
+        points = points[(points["summit"] >= core_start) & (points["summit"] < core_end)]
         broad = scale_events[scale_events["event_type"] == "broad_shift"].copy()
         broad = broad[(broad["event_end"] > core_start) & (broad["event_start"] < core_end)]
         broad["event_start"] = broad["event_start"].clip(lower=core_start)
@@ -281,6 +308,9 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
                 "refinement_status": cluster["refinement_status"],
                 "refinement_direction": cluster["refinement_direction"],
                 "refinement_support_scale_bands": cluster["refinement_support_scale_bands"],
+                "insulation_direction": INSULATION_DIRECTION.get(
+                    cluster["refinement_direction"], ""
+                ),
             }
             (primary if row["confidence_tier"] == "primary" else preliminary).append(row)
     def finish(rows):
@@ -328,11 +358,12 @@ def main():
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
-    regions = read_regions(args.candidate_regions, settings.resolution_bp)
-    track_a = index_is_track(read_is_track(args.is_a, settings))
-    track_b = index_is_track(read_is_track(args.is_b, settings))
     bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
     bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
+    terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
+    regions = read_regions(args.candidate_regions, settings.resolution_bp, terminal_ends=terminal_ends)
+    track_a = index_is_track(read_is_track(args.is_a, settings))
+    track_b = index_is_track(read_is_track(args.is_b, settings))
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
     primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
     if list(primary.columns) != PRIMARY_COLUMNS or list(preliminary.columns) != PRIMARY_COLUMNS:

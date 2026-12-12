@@ -182,7 +182,7 @@ is_change:
     small: [32000, 60000, 92000]
     medium: [120000, 152000, 180000]
     large: [212000, 240000, 272000, 300000]
-  diagnostic_plot_top_n: 50
+  diagnostic_plot_top_n: 0  # 0 means generate figures for all primary IS-change regions
 
 # ============================================================================
 # TAD Parameters

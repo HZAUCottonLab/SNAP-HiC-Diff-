@@ -1,0 +1,9 @@
+# Repository-management and prior-analysis tooling, not pipeline source.
+.trellis/
+.understand-anything/
+.codegraph/
+graphify-out/
+
+# Vendored third-party implementations; the workflow rules and adapters remain indexed.
+env/Meltron/
+env/cworld-dekker/

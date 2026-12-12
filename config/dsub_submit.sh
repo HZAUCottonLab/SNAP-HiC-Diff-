@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 将Snakemake任务提交至Donau队列，传递线程数并抑制嵌套并行。
+
 # SNAP-HiC-Diff Background Build Pipeline
 # dsub submit wrapper for Snakemake --executor cluster-generic
 

@@ -1,0 +1,101 @@
+{
+  "matrix_raw_4_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/settings_H1394.raw.txt": "f66502a48eec36e248a0f0c45c6cab29c4182abf175eee6f8913a58555a11b45",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinal.bed": "ad4b6f88b31e39f8e7cbe9d77039b7824957015dfc4fc0aab05fc1cc093b2921",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinalpvalues.counts": "422aed162f30bb3e7bb04b607d3c4b5dbf071ba0e539b774b1dfb251540624cd"
+    }
+  },
+  "matrix_raw_4_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/settings_H1394.raw.txt": "f66502a48eec36e248a0f0c45c6cab29c4182abf175eee6f8913a58555a11b45",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinal.bed": "ad4b6f88b31e39f8e7cbe9d77039b7824957015dfc4fc0aab05fc1cc093b2921",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinalpvalues.counts": "422aed162f30bb3e7bb04b607d3c4b5dbf071ba0e539b774b1dfb251540624cd"
+    }
+  },
+  "matrix_raw_8_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/settings_H1394.raw.txt": "deb5deee400196f0733fb5c6151a6acb39f271d8bbf833ebcf44065b20ae023e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinal.bed": "921efe13f6f9812b448a04130ad74e3c8a6eb2ea60af6590f80f12d6b271655e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinalpvalues.counts": "8fafadeaa12ce53fe563bd411af082c26b29aef19648b624894e89ea8d8a44b8"
+    }
+  },
+  "matrix_raw_8_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/settings_H1394.raw.txt": "deb5deee400196f0733fb5c6151a6acb39f271d8bbf833ebcf44065b20ae023e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinal.bed": "921efe13f6f9812b448a04130ad74e3c8a6eb2ea60af6590f80f12d6b271655e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinalpvalues.counts": "8fafadeaa12ce53fe563bd411af082c26b29aef19648b624894e89ea8d8a44b8"
+    }
+  },
+  "matrix_raw_20_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/settings_H1394.raw.txt": "4ad67d4cebc095377abc8ce19359fbd85e593b66c8f0b42a2c6a4de4be5a9b9f",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinal.bed": "336b2da418adf0efbebb76bd686154275975200d9a6bdccfacea31b649623de0",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinalpvalues.counts": "374c63b539896ed0b306c755c109d4b83cfcf3f3bd63eb749e11fd79be07b82c"
+    }
+  },
+  "matrix_raw_20_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/settings_H1394.raw.txt": "4ad67d4cebc095377abc8ce19359fbd85e593b66c8f0b42a2c6a4de4be5a9b9f",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinal.bed": "336b2da418adf0efbebb76bd686154275975200d9a6bdccfacea31b649623de0",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/raw/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinalpvalues.counts": "374c63b539896ed0b306c755c109d4b83cfcf3f3bd63eb749e11fd79be07b82c"
+    }
+  },
+  "matrix_balanced_4_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/settings_H1394.balanced.txt": "050de917ba592cad0dbc866fe67c3873c354ae0a46d349ba7c81661e0f3b904c",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinal.bed": "ad4b6f88b31e39f8e7cbe9d77039b7824957015dfc4fc0aab05fc1cc093b2921",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinalpvalues.counts": "3d0723c3228d9544f91746609477689cf8f3f12bbc95a5c43588297aca6dabdd"
+    }
+  },
+  "matrix_balanced_4_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/settings_H1394.balanced.txt": "050de917ba592cad0dbc866fe67c3873c354ae0a46d349ba7c81661e0f3b904c",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinal.bed": "ad4b6f88b31e39f8e7cbe9d77039b7824957015dfc4fc0aab05fc1cc093b2921",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/4kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_10_400000_800000_1600000_3000000_12000000_20_20_30_20_20_32000_None_Falsefinalpvalues.counts": "3d0723c3228d9544f91746609477689cf8f3f12bbc95a5c43588297aca6dabdd"
+    }
+  },
+  "matrix_balanced_8_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/settings_H1394.balanced.txt": "d3b4f7c8d2b0422447c9558adb639e1bb50e0c0cf78c61232349f66899eafd20",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinal.bed": "921efe13f6f9812b448a04130ad74e3c8a6eb2ea60af6590f80f12d6b271655e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinalpvalues.counts": "2bd4025c063367e5644ea114910692b733e92f25c3f0e9f22e7ddffef6a5384d"
+    }
+  },
+  "matrix_balanced_8_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/settings_H1394.balanced.txt": "d3b4f7c8d2b0422447c9558adb639e1bb50e0c0cf78c61232349f66899eafd20",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinal.bed": "921efe13f6f9812b448a04130ad74e3c8a6eb2ea60af6590f80f12d6b271655e",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/8kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_800000_1600000_3200000_6000000_24000000_45_45_60_45_45_64000_None_Falsefinalpvalues.counts": "2bd4025c063367e5644ea114910692b733e92f25c3f0e9f22e7ddffef6a5384d"
+    }
+  },
+  "matrix_balanced_20_sparse": {
+    "region": "HiCHC04_A0600002",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/settings_H1394.balanced.txt": "a6ceee0731bac11d78849fac889034bec88f0488cdfc9ac930735b3a334ad4dc",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinal.bed": "336b2da418adf0efbebb76bd686154275975200d9a6bdccfacea31b649623de0",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinalpvalues.counts": "2b37d5f67920e81b513bccecd7d8c7ef0578b526b0f376746891d675bbffea95"
+    }
+  },
+  "matrix_balanced_20_dense": {
+    "region": "HiCHC04_A0600001",
+    "files": {
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/settings_H1394.balanced.txt": "a6ceee0731bac11d78849fac889034bec88f0488cdfc9ac930735b3a334ad4dc",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinal.bed": "336b2da418adf0efbebb76bd686154275975200d9a6bdccfacea31b649623de0",
+      "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/tad_runs/H1394/balanced/20kb/D/input/HC04_A06.1_H1394_150_100_True_genomewide_3_True_0.9_3.2_20_False_0_0_True_4_2000000_4000000_8000000_15000000_60000000_45_45_60_45_45_160000_None_Falsefinalpvalues.counts": "2b37d5f67920e81b513bccecd7d8c7ef0578b526b0f376746891d675bbffea95"
+    }
+  },
+  "seed_file": {
+    "/share/home/xhhuang24/.codex/worktrees/3dnetmod-exact-performance/SNAP-HiC-Diff/scripts/python3_3dnetmod/gen_louvain_100_seeds.txt": "6c0d307385df1c83452043b5c3f9d659cc40670d43473327a2f477c0a175a99d"
+  }
+}

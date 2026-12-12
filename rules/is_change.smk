@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织跨尺度候选整合、绝缘变化定位及诊断图绘制。
+
 # Aggregate all scale evidence once before calling and plotting IS-change loci.
 
 rule build_is_change_candidates:

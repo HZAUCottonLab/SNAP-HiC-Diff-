@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按原始经验概率筛选诊断窗口，绘制平衡、ln(O/E)和平滑矩阵对比图。
+
 """
 2x3 heatmap plotting for significant KNN windows (raw p-value based).
 
@@ -38,6 +44,7 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import numpy as np
 import pandas as pd
+import yaml
 from matplotlib.ticker import FuncFormatter
 
 os.environ["NUMEXPR_MAX_THREADS"] = "64"
@@ -188,7 +195,15 @@ def build_summary_table(df, pvalue_threshold=0.05, metrics=None):
 
 
 def get_pair_samples(comparison):
-    """Split 'A_vs_B' -> (control='A', treatment='B')."""
+    """Resolve (sample_a, sample_b) from window_compare_pairs.yaml or 'A_vs_B'."""
+    for base in (Path.cwd(), Path(PROJECT_ROOT)):
+        pairs_file = base / "data" / "window_compare_pairs.yaml"
+        if pairs_file.exists():
+            with pairs_file.open("r") as handle:
+                data = yaml.safe_load(handle) or {}
+            for pair in data.get("comparisons", []):
+                if pair.get("name") == comparison:
+                    return pair["sample_a"], pair["sample_b"]
     parts = comparison.split("_vs_")
     if len(parts) != 2:
         raise ValueError(f"Comparison '{comparison}' must be in format 'A_vs_B'")
@@ -436,9 +451,14 @@ def run_chrom(
     pvalue_threshold=0.05,
     pass_mode="all",
     metrics=None,
+    sample_a=None,
+    sample_b=None,
 ):
     """Plot all significant windows on one chromosome."""
-    control, treatment = get_pair_samples(comparison)
+    if sample_a and sample_b:
+        control, treatment = sample_a, sample_b
+    else:
+        control, treatment = get_pair_samples(comparison)
 
     if manifest_path is not None:
         chrom_df = pd.read_csv(manifest_path, sep="\t")
@@ -513,6 +533,8 @@ def main():
         help="Chrom mode: plot all significant windows on one chromosome",
     )
     parser.add_argument("--comparison", help="Comparison name (e.g. H1398_vs_L134)")
+    parser.add_argument("--sample-a", help="Control sample ID (overrides splitting --comparison)")
+    parser.add_argument("--sample-b", help="Treatment sample ID (overrides splitting --comparison)")
     parser.add_argument("--chrom", help="Chromosome identifier (e.g. HC04_A01)")
     parser.add_argument(
         "--manifest",
@@ -553,15 +575,15 @@ def main():
     if len(metrics) == 0:
         metrics = list(METRICS)
 
-    # Resolve enriched path relative to project root
-    if os.path.isabs(args.enriched):
+    # Resolve enriched path relative to cwd first, falling back to project root
+    if os.path.isabs(args.enriched) or os.path.exists(args.enriched):
         enriched_path = args.enriched
     else:
         enriched_path = os.path.join(PROJECT_ROOT, args.enriched)
 
     manifest_path = None
     if args.manifest:
-        if os.path.isabs(args.manifest):
+        if os.path.isabs(args.manifest) or os.path.exists(args.manifest):
             manifest_path = args.manifest
         else:
             manifest_path = os.path.join(PROJECT_ROOT, args.manifest)
@@ -588,6 +610,8 @@ def main():
             pvalue_threshold=args.pvalue_threshold,
             pass_mode=args.pass_mode,
             metrics=metrics,
+            sample_a=args.sample_a,
+            sample_b=args.sample_b,
         )
     else:
         parser.error("Specify --scan-only or --chrom-mode")

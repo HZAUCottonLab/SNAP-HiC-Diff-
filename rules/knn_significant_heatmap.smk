@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织经验概率筛选、诊断窗口清单和分染色体热图绘制。
+
 # Significant KNN heatmaps stay within the same scale branch.
 
 checkpoint plot_knn_significant_heatmap:
@@ -50,6 +56,8 @@ rule plot_knn_chrom:
     benchmark:
         SCALE_ROOT + "/{scale}/benchmark/knn_significant_heatmap/{comparison}/{chrom}.tsv",
     params:
+        sample_a=lambda w: get_pair_samples(w.comparison)[0],
+        sample_b=lambda w: get_pair_samples(w.comparison)[1],
         pvalue_threshold=config["knn_significant_heatmap"]["pvalue_threshold"],
         pass_mode=config["knn_significant_heatmap"]["pass_mode"],
         metrics=",".join(config["knn_significant_heatmap"]["metrics"]),
@@ -67,6 +75,8 @@ rule plot_knn_chrom:
         python {input.script} \
             --chrom-mode \
             --comparison "{wildcards.comparison}" \
+            --sample-a "{params.sample_a}" \
+            --sample-b "{params.sample_b}" \
             --chrom "{wildcards.chrom}" \
             --enriched "{input.enriched}" \
             --manifest "{input.manifest}" \

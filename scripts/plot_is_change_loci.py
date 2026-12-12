@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 绘制候选区域的双样本接触热图、绝缘曲线、变化位点及图件清单。
+
 """Render diagnostic multiscale IS plots for the highest-ranked primary loci."""
 
 import argparse
@@ -73,7 +79,7 @@ CONTACT_CMAP = "YlOrRd"
 HEATMAP_HEIGHT_RATIO = 2.8
 EVENT_COLOR = "red"
 EVENT_ALPHA = 0.22
-MAX_CONTACT_MATRIX_BINS = 2_000
+MAX_CONTACT_MATRIX_BINS = 4_000
 
 
 def plot_interval(region: pd.Series, settings: ISChangeSettings) -> tuple[int, int]:
@@ -155,6 +161,49 @@ def load_log_contact_matrix(
     transformed = np.zeros(raw.shape, dtype=float)
     transformed[finite] = np.log1p(raw[finite])
     return np.ma.masked_array(transformed, mask=~finite)
+
+
+def load_log_contact_matrix_for_plot(
+    coolers_by_chrom: Mapping[str, cooler.Cooler],
+    chrom: str,
+    start: int,
+    end: int,
+    sample_label: str,
+) -> np.ma.MaskedArray:
+    """Fetch balanced cis matrix for plotting, coarsening sparsely if over dense limit."""
+    if chrom not in coolers_by_chrom:
+        raise ValueError(f"{sample_label}: no iced cooler is available for {chrom}")
+    handle = coolers_by_chrom[chrom]
+    if start < 0 or end <= start or end > int(handle.chromsizes[chrom]):
+        raise ValueError(f"{sample_label}: invalid plotting interval {chrom}:{start}-{end}")
+    binsize = int(handle.binsize)
+    bin_count = (end + binsize - 1) // binsize - start // binsize
+    if bin_count <= MAX_CONTACT_MATRIX_BINS:
+        return load_log_contact_matrix(coolers_by_chrom, chrom, start, end, sample_label)
+
+    factor = (bin_count + MAX_CONTACT_MATRIX_BINS - 1) // MAX_CONTACT_MATRIX_BINS
+    coarse_n = (bin_count + factor - 1) // factor
+    bins_df = handle.bins().fetch(f"{chrom}:{start}-{end}")
+    bin_valid = np.isfinite(bins_df["weight"].to_numpy(dtype=float))
+    valid_counts = np.bincount(
+        np.arange(len(bin_valid)) // factor,
+        weights=bin_valid.astype(np.int64),
+        minlength=coarse_n,
+    )
+    pair_counts = np.outer(valid_counts, valid_counts)
+    raw_coo = handle.matrix(balance=True, sparse=True).fetch(f"{chrom}:{start}-{end}").tocoo()
+    finite = np.isfinite(raw_coo.data)
+    data = raw_coo.data[finite]
+    if np.any(data < 0):
+        raise ValueError(f"{sample_label}: balanced contacts contain finite negative values in {chrom}:{start}-{end}")
+    if not np.any(pair_counts > 0):
+        raise ValueError(f"{sample_label}: no finite balanced contacts in {chrom}:{start}-{end}")
+    sum_mat = np.zeros((coarse_n, coarse_n), dtype=float)
+    np.add.at(sum_mat, (raw_coo.row[finite] // factor, raw_coo.col[finite] // factor), data)
+    valid_mask = pair_counts > 0
+    transformed = np.zeros((coarse_n, coarse_n), dtype=float)
+    transformed[valid_mask] = np.log1p(sum_mat[valid_mask] / pair_counts[valid_mask])
+    return np.ma.masked_array(transformed, mask=~valid_mask)
 
 
 def shared_contact_norm(matrix_a: np.ma.MaskedArray, matrix_b: np.ma.MaskedArray) -> Normalize:
@@ -240,8 +289,8 @@ def build_region_figure(
     start, end = common_plot_interval(
         region, settings, coolers_a, coolers_b, sample_a, sample_b
     )
-    matrix_a = load_log_contact_matrix(coolers_a, region.chrom, start, end, sample_a)
-    matrix_b = load_log_contact_matrix(coolers_b, region.chrom, start, end, sample_b)
+    matrix_a = load_log_contact_matrix_for_plot(coolers_a, region.chrom, start, end, sample_a)
+    matrix_b = load_log_contact_matrix_for_plot(coolers_b, region.chrom, start, end, sample_b)
     norm = shared_contact_norm(matrix_a, matrix_b)
     figure = plt.figure(
         figsize=(13, 2.1 * len(settings.scales_bp) + 2 * HEATMAP_HEIGHT_RATIO),
@@ -335,6 +384,24 @@ def atomic_manifest(frame, path):
         raise
 
 
+def select_plot_regions(primary, diagnostic_plot_top_n):
+    ranked = primary.assign(
+        _support_band_count=primary["support_scale_bands"].fillna("").map(
+            lambda bands: len({band.strip() for band in str(bands).split(",") if band.strip()})
+        )
+    ).sort_values(
+        [
+            "_support_band_count", "max_transition_percentile", "max_pulse_percentile",
+            "max_amplitude_percentile", "region_id", "chrom", "event_start", "event_end",
+            "is_change_type",
+        ],
+        ascending=[False, False, False, False, True, True, True, True, True],
+        kind="stable",
+        na_position="last",
+    )
+    return ranked if diagnostic_plot_top_n == 0 else ranked.head(diagnostic_plot_top_n)
+
+
 def main():
     args = parse_args()
     with open(args.config) as handle:
@@ -362,20 +429,7 @@ def main():
     coolers_b = open_coolers_by_chrom(args.cool_b, "sample B")
     sample_a = Path(args.is_a).stem.removesuffix("_IS")
     sample_b = Path(args.is_b).stem.removesuffix("_IS")
-    top = primary.assign(
-        _support_band_count=primary["support_scale_bands"].fillna("").map(
-            lambda bands: len({band.strip() for band in str(bands).split(",") if band.strip()})
-        )
-    ).sort_values(
-        [
-            "_support_band_count", "max_transition_percentile", "max_pulse_percentile",
-            "max_amplitude_percentile", "region_id", "chrom", "event_start", "event_end",
-            "is_change_type",
-        ],
-        ascending=[False, False, False, False, True, True, True, True, True],
-        kind="stable",
-        na_position="last",
-    ).head(settings.diagnostic_plot_top_n)
+    top = select_plot_regions(primary, settings.diagnostic_plot_top_n)
     output_dir = Path(args.outdir)
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
