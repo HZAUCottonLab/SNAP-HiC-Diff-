@@ -65,10 +65,11 @@ def _prune_dry_run(tmp_path, batch_ids):
     config = yaml.safe_load((REPO / "config/config.yaml").read_text())
     config["locus_heatmap_pairs_file"] = str(pairs)
     locus_root = _seed_scan_checkpoint(workdir, batch_ids)
-    # Only prune is allowed in this test. Supply both outputs of the upstream summary.
+    # Only prune is allowed in this test. Supply both pairs of upstream summary outputs.
     summary = locus_root.parent / "locus_summary"
     summary.mkdir()
-    for output in ("point_state_counts.tsv", "point_state_donuts.pdf"):
+    for output in ("point_state_counts.tsv", "point_state_donuts.pdf",
+                   "split_fusion_aggregate.pdf", "split_fusion_aggregate_stats.tsv"):
         (summary / output).touch()
     (locus_root / "effective_config.json").write_text(
         json.dumps(effective_heatmap_config(config, COMPARISON, resolve_tracks=False)) + "\n")
@@ -111,6 +112,8 @@ def test_rules_file_declares_the_four_stages():
     assert "checkpoint scan_locus_heatmap:" in rules
     assert "rule plot_locus_heatmap_batch:" in rules
     assert "rule summarize_locus_states:" in rules
+    assert "rule aggregate_loci:" in rules
+    assert "aggregate=rules.aggregate_loci.output" in rules
     assert "rule prune_locus_heatmaps:" in rules
     assert rules.count("batch_{batch_id}") >= 3
 

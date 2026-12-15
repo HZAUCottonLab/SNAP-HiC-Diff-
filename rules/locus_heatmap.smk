@@ -21,7 +21,7 @@
 
 import json
 from pathlib import Path
-from locus_heatmap_workflow import effective_heatmap_config
+from locus_heatmap_workflow import effective_heatmap_config, aggregate_sources
 from locus_heatmap_common import write_json_if_changed
 from locus_heatmap_tracks import track_source_paths
 
@@ -288,9 +288,51 @@ rule summarize_locus_states:
         """
 
 
+def aggregate_inputs(w):
+    paths = aggregate_sources(HEATMAP_SOURCE_OUTDIR, heatmap_pair_samples(w.comparison),
+                              HEATMAP_CHROMS, LOCUS_HEATMAP.resolution, LOCUS_HEATMAP.gap_scale)
+    return [path for files in paths.values() for path in files]
+
+
+rule aggregate_loci:
+    input:
+        retained=rules.filter_locus_heatmap.output.retained,
+        annotated=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        matrices=aggregate_inputs,
+        tracks=lambda w: heatmap_track_inputs(w.comparison),
+        provenance=lambda w: heatmap_provenance_path(w.comparison),
+        boundaries_a=lambda w: heatmap_unified_boundary_path(w.comparison, 0),
+        boundaries_b=lambda w: heatmap_unified_boundary_path(w.comparison, 1),
+        events=lambda w: heatmap_boundary_event_path(w.comparison),
+        preliminary=lambda w: heatmap_annotated_locus_path(w.comparison, "preliminary"),
+        point_map=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.boundary_point_map.tsv".format(w.comparison),
+        matching_qc=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.matching_qc.tsv".format(w.comparison),
+        helpers=HEATMAP_HELPERS + [SCRIPT_DIR + "/scripts/" + name for name in (
+            "scan_locus_heatmap.py", "plot_locus_heatmap.py", "sliding_window.py",
+            "verify_locus_heatmap_provenance.py")],
+        script=SCRIPT_DIR + "/scripts/plot_aggregate_loci.py",
+    output:
+        chart=LOCUS_SUMMARY_ROOT + "/split_fusion_aggregate.pdf",
+        stats=LOCUS_SUMMARY_ROOT + "/split_fusion_aggregate_stats.tsv",
+    log:
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/aggregate.log",
+    threads: 1
+    conda:
+        "../env/SNAP-HiC-Diff.yaml"
+    shell:
+        r"""
+        mkdir -p "$(dirname {log:q})"
+        python {input.script:q} --config {input.config:q} --filtered {input.retained:q} \
+            --annotated {input.annotated:q} --chart {output.chart:q} --stats {output.stats:q} \
+            > {log:q} 2>&1
+        """
+
+
 rule prune_locus_heatmaps:
     input:
         summary=rules.summarize_locus_states.output,
+        aggregate=rules.aggregate_loci.output,
         manifests=locus_batch_manifests,
         batches=rules.scan_locus_heatmap.output.batches,
         config=rules.effective_locus_heatmap_config.output.snapshot,

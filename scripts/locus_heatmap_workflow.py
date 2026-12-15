@@ -20,6 +20,7 @@ def normalize_heatmap_cli(config, cli_overrides):
     heatmap = cli_overrides.get("locus_heatmap", {})
     if isinstance(heatmap, dict):
         for field in ("enabled", "loci_per_batch", "context_bp", "resolution", "dpi", "max_bins", "max_fill_gap_bins", "is_window_bp",
+                      "aggregate_half_width_bp",
                       "colour_percentiles", "delta_percentiles", "drop_lowest_delta_is_percent"):
             if field not in heatmap:
                 continue
@@ -101,6 +102,20 @@ def heatmap_context(config, repo_root):
         "PAIR_DEFINITIONS": definitions,
         "LABEL_MANIFEST": str(manifest),
         "LABEL_SOURCES": [str(p) for p in (pairs_path, manifest) if p.is_file()],
+    }
+
+
+def aggregate_sources(source, samples, chroms, resolution, gap_scale):
+    """Use the same path spelling for the cold DAG and the runtime reader."""
+    root = Path(source)
+    gaps = root / "window_scales" / f"r{resolution}" / gap_scale / "windows"
+    return {
+        (sample, chrom): (
+            str(root / "balanced" / sample / f"{sample}__{chrom}_iced.cool"),
+            str(root / "oe" / sample / f"{sample}__{chrom}_oe.npz"),
+            str(gaps / sample / f"{sample}__{chrom}_gaps.tsv"),
+        )
+        for sample in samples for chrom in chroms
     }
 
 

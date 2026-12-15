@@ -95,6 +95,11 @@ class LocusHeatmapSettings:
     is_window_bp: int = 32000
     layout_version: str = 'tracks_v2'
     drop_lowest_delta_is_percent: float = 20.0
+    aggregate_half_width_bp: int = 200000
+
+    @property
+    def aggregate_half_bins(self):
+        return self.aggregate_half_width_bp // self.resolution
 
 
 def parse_locus_heatmap_settings(
@@ -147,6 +152,9 @@ def parse_locus_heatmap_settings(
     is_window = _positive_int(raw.get('is_window_bp', 32000), 'is_window_bp')
     if is_window % configured_resolution:
         raise _invalid('is_window_bp must align to resolution')
+    half_width = _positive_int(raw.get('aggregate_half_width_bp', 200000), 'aggregate_half_width_bp')
+    if half_width % configured_resolution:
+        raise _invalid('aggregate_half_width_bp must be divisible by resolution')
     layout_version = raw.get('layout_version', 'tracks_v2')
     if layout_version != 'tracks_v2':
         raise _invalid('unsupported layout_version')
@@ -169,6 +177,7 @@ def parse_locus_heatmap_settings(
         max_bins=_positive_int(_required(raw, "max_bins"), "max_bins"),
         max_fill_gap_bins=max_fill,
         is_window_bp=is_window,
+        aggregate_half_width_bp=half_width,
         layout_version=layout_version,
         drop_lowest_delta_is_percent=parse_drop_percent(raw.get('drop_lowest_delta_is_percent', 20.0)),
     )
