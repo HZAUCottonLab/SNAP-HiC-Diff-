@@ -77,10 +77,19 @@ def heatmap_context(config, repo_root):
     if not pairs_path.is_absolute() and not pairs_path.exists():
         pairs_path = Path(repo_root) / pairs_path
     pairs = {}
+    definitions = {}
     if pairs_path.exists():
         with pairs_path.open() as handle:
             rows = (yaml.safe_load(handle) or {}).get("comparisons") or []
-        pairs = {row["name"]: (row["sample_a"], row["sample_b"]) for row in rows}
+        for row in rows:
+            name = row["name"]
+            if name in pairs:
+                raise ValueError(f"duplicate comparison {name} in {pairs_path}")
+            pairs[name] = (row["sample_a"], row["sample_b"])
+            definitions[name] = row
+    manifest = Path(config.get("manifest") or "data/manifest.tsv")
+    if not manifest.is_absolute() and not manifest.exists():
+        manifest = Path(repo_root) / manifest
     return {
         "OUTDIR": outdir,
         "SOURCE_OUTDIR": source,
@@ -89,6 +98,9 @@ def heatmap_context(config, repo_root):
         "SCALE_ROOT": f"{source}/window_scales/r{resolution}",
         "CHROMS": list(config.get("chroms", [])),
         "COMPARISON_SAMPLES": pairs,
+        "PAIR_DEFINITIONS": definitions,
+        "LABEL_MANIFEST": str(manifest),
+        "LABEL_SOURCES": [str(p) for p in (pairs_path, manifest) if p.is_file()],
     }
 
 
@@ -99,7 +111,7 @@ def effective_heatmap_config(config, comparison, *, resolve_tracks=True):
     relocating it must preserve the existing config/config.yaml-relative bad
     region path used by the upstream boundary workflow.
     """
-    from locus_heatmap_config import parse_locus_heatmap_settings
+    from locus_heatmap_config import parse_locus_heatmap_settings, display_labels
     from locus_heatmap_tracks import track_source_paths
 
     context = heatmap_context(config, Path(__file__).resolve().parents[1])
@@ -110,6 +122,10 @@ def effective_heatmap_config(config, comparison, *, resolve_tracks=True):
         raise ValueError("smoothing.sigma must be finite and nonnegative")
     result = deepcopy(config)
     result["locus_heatmap"] = asdict(settings)
+    result["display_labels"] = display_labels(
+        config, comparison, sample_a, sample_b,
+        pair=context["PAIR_DEFINITIONS"][comparison], manifest=context["LABEL_MANIFEST"],
+    )
     result["smoothing"]["sigma"] = float(sigma)
     result['track_source_paths'] = track_source_paths(
         context['SOURCE_OUTDIR'], sample_a, sample_b, context['CHROMS'], settings.is_window_bp,

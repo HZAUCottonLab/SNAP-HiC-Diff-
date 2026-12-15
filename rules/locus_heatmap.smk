@@ -90,6 +90,7 @@ def locus_batch_manifests(wildcards):
 rule effective_locus_heatmap_config:
     input:
         helpers=HEATMAP_HELPERS,
+        label_sources=LOCUS_HEATMAP_CONTEXT["LABEL_SOURCES"],
         tracks=lambda w: heatmap_track_inputs(w.comparison),
     output:
         snapshot=LOCUS_HEATMAP_ROOT + "/effective_config.json",
@@ -263,8 +264,33 @@ rule plot_locus_heatmap_batch:
 localrules: prune_locus_heatmaps, effective_locus_heatmap_config
 
 
+# Keep summary PDFs outside the tree managed by the image pruning rule.
+LOCUS_SUMMARY_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_summary"
+
+
+rule summarize_locus_states:
+    input:
+        annotated=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+        config=rules.effective_locus_heatmap_config.output.snapshot,
+        script=SCRIPT_DIR + "/scripts/summarize_locus_states.py",
+        loader=SCRIPT_DIR + "/scripts/scan_locus_heatmap.py",
+        helpers=HEATMAP_HELPERS,
+    output:
+        counts=LOCUS_SUMMARY_ROOT + "/point_state_counts.tsv",
+        chart=LOCUS_SUMMARY_ROOT + "/point_state_donuts.pdf",
+    threads: 1
+    conda:
+        "../env/SNAP-HiC-Diff.yaml"
+    shell:
+        r"""
+        python {input.script:q} --annotated {input.annotated:q} --config {input.config:q} \
+            --counts {output.counts:q} --chart {output.chart:q}
+        """
+
+
 rule prune_locus_heatmaps:
     input:
+        summary=rules.summarize_locus_states.output,
         manifests=locus_batch_manifests,
         batches=rules.scan_locus_heatmap.output.batches,
         config=rules.effective_locus_heatmap_config.output.snapshot,

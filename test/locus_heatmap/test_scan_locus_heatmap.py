@@ -7,7 +7,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
-from locus_heatmap_common import BATCH_COLUMNS
+from locus_heatmap_common import BATCH_COLUMNS, assign_batches, sort_loci
 from scan_locus_heatmap import build_batches, load_primary
 
 
@@ -166,12 +166,15 @@ def test_mixed_states_keep_ceil_batch_count(tmp_path):
             row["point_state"] = state
             rows.append(row)
             index += 1
-    batches = build_batches(load_primary(write_loci(tmp_path / "l.tsv", rows)),
-                            tmp_path / "out", ("png",), 50)
+    primary = load_primary(write_loci(tmp_path / "l.tsv", rows))
+    batches = assign_batches(sort_loci(primary), 50)
     assert len(batches) == 137
     assert batches["batch_id"].nunique() == 3
     assert batches["batch_id"].value_counts().sort_index().tolist() == [50, 50, 37]
     assert batches["batch_id"].drop_duplicates().tolist() == ["b0000", "b0001", "b0002"]
+    plots = build_batches(primary, tmp_path / "out", ("png",), 50)
+    assert plots["batch_id"].value_counts().sort_index().tolist() == [50, 50, 22]
+    assert not plots.point_state.isin(["not_at_boundary", "boundary_in_both"]).any()
 
 
 def test_batch_ids_stay_contiguous_when_states_are_unequal(tmp_path):
@@ -200,5 +203,6 @@ def test_batch_directories_are_relative_to_outdir(tmp_path):
     batches = build_batches(load_primary(path), tmp_path / "out", ("png", "pdf"), 50)
     png = Path(batches.loc[0, "png"])
     assert png.parent.name == "b0000"
+    assert png.parent.parent.name == "gained_in_B"
     assert png.suffix == ".png"
     assert batches.loc[0, "pdf"].endswith(".pdf")

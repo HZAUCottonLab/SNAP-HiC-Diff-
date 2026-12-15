@@ -88,14 +88,14 @@ def test_build_panels_uses_supplied_classification():
     assert all(np.isnan(panel[3, :]).all() for panel in (filled, zscore, smooth))
 
 def test_v2_layout_physical_geometry():
-    fig = plot.plt.figure(figsize=(15.10, 6.35))
+    fig = plot.plt.figure(figsize=plot.figure_size('H1398', 'L134'))
     try:
         axes = plot.layout_axes(fig)
         report = plot.geometry_report(fig, axes)
         assert len(report['heatmaps']) == 13
         assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
         assert all(abs(item['ratio'] - 8) < 1e-3 for item in report['boundaries'])
-        assert all(item['y1'] - item['y0'] == pytest.approx(.225 * fig.dpi) for item in report['boundaries'])
+        assert all(item['y1'] - item['y0'] == pytest.approx(plot.TRACK * fig.dpi) for item in report['boundaries'])
         assert axes['delta'].get_position().y0 > axes['is'].get_position().y1
         for row in range(2):
             for col in range(6):
@@ -124,18 +124,18 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
     plot.render_locus(*args, point_bp=6000, tracks=tracks)
     fig = captured['figure']
     try:
-        assert 'chr1:0-16000' in fig._suptitle.get_text()
-        assert 'filled Ln(O/E)' in fig._suptitle.get_text()
+        assert fig._suptitle is None
+        assert [ax.get_xlabel() for ax in fig.axes[20:26]] == ['Raw','Iced','Ln(O/E)','Fill gap','Z-score','Gaussian']
         axes = fig.axes
         assert axes[0].get_ylabel() == 'H1398' and axes[6].get_ylabel() == 'L134'
         assert axes[0].images[0].norm is axes[6].images[0].norm
         assert axes[2].images[0].norm.vmin == -axes[2].images[0].norm.vmax
         assert len(axes[0].lines) == 1 and list(axes[0].lines[0].get_xdata()) == [6000, 6000]
-        assert axes[12].get_title() == 'Diff: L134 − H1398'
-        assert axes[13].get_title() == 'IS (32 kb); span 16 kb'
+        assert axes[12].get_ylabel() == 'Differentiation'
+        assert axes[13].get_ylabel() == 'Insulation score'
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
-        np.testing.assert_allclose(fig.get_size_inches(), (15.10, 6.35))
+        np.testing.assert_allclose(fig.get_size_inches(), plot.figure_size('H1398', 'L134'))
         gaussian_box = axes[11].get_window_extent(renderer)
         is_box = axes[13].get_window_extent(renderer)
         canvas_box = fig.bbox
@@ -170,9 +170,10 @@ def test_v2_render_tracks_and_missing_tracks(monkeypatch, tmp_path):
                     assert not any(tick.tick1line.get_visible() or tick.tick2line.get_visible()
                                    for tick in axis.xaxis.get_major_ticks())
                     assert not any(label.get_visible() for label in axis.get_xticklabels())
-        for axis in [axes[13], *axes[20:26]]:
+        assert all(len(axis.get_xticks()) == 0 for axis in axes[20:26])
+        for axis in [axes[13]]:
             np.testing.assert_array_equal(axis.get_xticks(), [0, 8000, 16000])
-            assert [label.get_text() for label in axis.get_xticklabels()] == ['0', '8', '16']
+            assert [label.get_text() for label in axis.get_xticklabels()] == ['0', 'Chr1', '16 kb']
     finally:
         plot.plt.close(fig)
 
@@ -197,10 +198,10 @@ def test_v2_real_genomic_tick_labels_stay_within_each_track(monkeypatch, tmp_pat
     try:
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
-        for axis in [fig.axes[13], *fig.axes[20:26]]:
+        for axis in [fig.axes[13]]:
             np.testing.assert_array_equal(axis.get_xticks(), [71040000, 71190000, 71340000])
             labels = axis.get_xticklabels()
-            assert [label.get_text() for label in labels] == ['71040', '71190', '71340']
+            assert [label.get_text() for label in labels] == ['71,040', 'Chr1', '71,340 kb']
             assert [label.get_ha() for label in labels] == ['left', 'center', 'right']
             axis_box = axis.get_window_extent(renderer)
             boxes = [label.get_window_extent(renderer) for label in labels]

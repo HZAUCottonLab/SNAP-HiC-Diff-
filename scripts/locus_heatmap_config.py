@@ -1,9 +1,12 @@
 """Validate the locus_heatmap configuration block."""
 
 from collections.abc import Mapping, Sequence
+import csv
 from dataclasses import dataclass
 from math import isfinite
+from pathlib import Path
 from typing import Any
+import warnings
 
 
 def _invalid(message: str) -> ValueError:
@@ -169,3 +172,69 @@ def parse_locus_heatmap_settings(
         layout_version=layout_version,
         drop_lowest_delta_is_percent=parse_drop_percent(raw.get('drop_lowest_delta_is_percent', 20.0)),
     )
+
+
+def _label(value, key):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise _invalid(f"{key} must be a nonempty single-line string")
+    return value.strip()
+
+
+def _manifest_labels(path, samples):
+    """Read text IDs literally, including leading zeroes and names such as NA."""
+    if not path or not Path(path).is_file():
+        return {}
+    result = {}
+    seen = set()
+    with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        columns = reader.fieldnames or []
+        if not {"short_name", "name"}.intersection(columns):
+            return {}
+        if "sample_id" not in columns:
+            raise _invalid(f"missing sample_id in {path}")
+        for row in reader:
+            sid = row["sample_id"]
+            if sid not in samples:
+                continue
+            if sid in seen:
+                raise _invalid(f"duplicate sample_id {sid} in {path}")
+            seen.add(sid)
+            for field in ("short_name", "name"):
+                value = row.get(field)
+                if value and value.strip():
+                    result[sid] = _label(value, f"{path} {sid} {field}")
+                    break
+    return result
+
+
+def display_labels(config, comparison, sample_a, sample_b, *, pair=None, manifest=None):
+    """Resolve each side independently. Never use the comparison name as an ID."""
+    pair = pair or {}
+    samples = (sample_a, sample_b)
+    labels = {}
+    for i, field in enumerate(("short_name_a", "short_name_b")):
+        if field in pair:
+            labels[i] = _label(pair[field], f"{comparison}.{field}")
+    if len(labels) < 2:
+        aliases = _mapping(config["locus_heatmap"].get("labels", {}), "locus_heatmap.labels")
+        if comparison in aliases:
+            key = f"locus_heatmap.labels.{comparison}"
+            values = _sequence(aliases[comparison], key)
+            if len(values) != 2:
+                raise _invalid(f"{key} requires two labels in A, B order")
+            for i, value in enumerate(values):
+                if i not in labels:
+                    labels[i] = _label(value, key)
+    if len(labels) < 2:
+        missing = {sid for i, sid in enumerate(samples) if i not in labels}
+        names = _manifest_labels(manifest or config.get("manifest"), missing)
+        for i, sid in enumerate(samples):
+            if i not in labels:
+                if sid not in names:
+                    warnings.warn(f"No short label for {comparison}, using sample ID {sid}",
+                                  stacklevel=2)
+                labels[i] = _label(names.get(sid, sid), comparison)
+    if labels[0] == labels[1]:
+        raise _invalid(f"{comparison} needs distinct labels")
+    return labels[0], labels[1]

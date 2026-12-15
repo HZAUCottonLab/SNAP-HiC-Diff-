@@ -446,7 +446,7 @@ def _empty_gaps(root, chrom_sizes):
     return paths
 
 
-def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tmp_path):
+def test_render_locus_records_point_state_and_marks_the_point(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr(plotter, "_save", lambda figure, paths, dpi: captured.update(figure=figure))
     locus = {"comparison": "A__vs__B", "chrom": "chr1", "event_start": 4000, "event_end": 8000,
@@ -456,13 +456,14 @@ def test_render_locus_titles_the_point_state_and_marks_the_point(monkeypatch, tm
         {"png": str(tmp_path / "x.png")}, point_bp=6000, tracks=_synthetic_tracks(),
     )
     figure = captured["figure"]
-    assert "gained_in_B / summit / high" in figure._suptitle.get_text()
+    assert figure._suptitle is None
+    assert figure.locus_diagnostics["classification"] == "gained_in_B / summit / high"
+    assert [t.get_text() for t in figure.axes[13].get_xticklabels()] == ["0", "Chr1", "16 kb"]
     marked = [
         axis for axis in figure.axes
         if any(line.get_xdata()[0] == 6000 for line in axis.get_lines())
     ]
-    # Six columns, two sample rows each, plus the delta column, which carries
-    # the point crosshair but no boundary spans (it spans both rows).
+    # Six columns in two sample rows, plus the difference and insulation panels.
     assert len(marked) == 14
     plt.close(figure)
 
@@ -1084,7 +1085,15 @@ def test_rendered_asymmetric_signed_columns_share_zero_centred_norm(monkeypatch,
         norm = images[column].norm
         assert norm is images[column+6].norm
         if column >= 2:
-            assert (norm.vmin, norm.vmax) == pytest.approx((-5.0, 5.0))
+            # The accepted publication template keeps the empirical negative
+            # and positive tails for log ratios and fills. Zero stays neutral.
+            assert norm(0.0) == pytest.approx(0.5)
+            if column in (2, 3):
+                assert (norm.vmin, norm.vmax) == pytest.approx((-1.0, 5.0))
+                np.testing.assert_allclose(norm([-8.0, -1.0, 0.0, 5.0, 8.0]),
+                                           [0.0, 0.0, 0.5, 1.0, 1.0])
+            else:
+                assert (norm.vmin, norm.vmax) == pytest.approx((-5.0, 5.0))
         else:
             assert (norm.vmin, norm.vmax) == pytest.approx((1.0, 5.0))
     assert (images[-1].norm.vmin, images[-1].norm.vmax) == pytest.approx((-5.0, 5.0))

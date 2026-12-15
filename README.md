@@ -74,6 +74,10 @@ the percentage. Selection lists and counts are saved alongside the heatmaps;
 the original IS-change loci and boundary classifications are preserved.
 See [the heatmap workflow guide](docs/locus-heatmaps.md) for ranking details.
 
+Locus figures default to PDF. The five directional changes have separate
+directories. The two summary rings use primary loci before heatmap filtering.
+See [display labels, output paths and denominators](docs/locus_publication.md).
+
 Legacy KNN chromosome heatmaps are disabled by default with
 `knn_significant_heatmap.enabled: false`. This skips their scan and plotting jobs
 in `all`; KNN empirical p-values, Meltron, IS-change calls, boundary annotation,

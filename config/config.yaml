@@ -264,7 +264,18 @@ locus_heatmap:
   colour_percentiles: [2, 98]
   delta_percentiles: [1, 99]
   dpi: 300
-  formats: [png, pdf]
+  formats: [pdf]
+  # Each side: pair short_name_a/b > labels below > manifest short_name/name > sample ID.
+  # Values below follow [sample_a, sample_b]. Original IDs and B minus A stay unchanged.
+  labels:
+    Human_HCT116_RAD21_UT_vs_IAA: [UT, IAA]
+    Human_H1hESC_vs_HFFc6_MicroC: [H1hESC, HFFc6]
+    Human_H1hESC_vs_HFFc6_HiC: [H1hESC, HFFc6]
+    Mouse_mESC_CTCF_UT_vs_AID_MicroC: [UT, AID]
+    Mouse_mESC_CTCF_UT_vs_IAA_HiC: [UT, IAA]
+    Drosophila_WT1_vs_SF1del1_MicroC: [WT1, SF1del1]
+    Zebrafish_4hpf_vs_24hpf_HiC: [4 hpf, 24 hpf]
+    Zebrafish_sperm_vs_24hpf_HiC: [Sperm, 24 hpf]
   gap_scale: w100             # window scale supplying the gap mask
   max_bins: 2000              # refuse absurdly wide windows
   max_fill_gap_bins: 3

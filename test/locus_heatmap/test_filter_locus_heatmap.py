@@ -119,7 +119,8 @@ def test_all_boundary_states_other_than_none_survive_first_filter(tmp_path):
     kept,excluded=select(primary(tmp_path,rows),track(rows,range(6)),0)
     assert set(kept.point_state)==set(states) and excluded.empty
     batches=build_batches(kept,tmp_path/'plots',('png','pdf'),50)
-    assert set(batches.locus_id)==set(kept.locus_id)
+    assert set(batches.locus_id)==set(kept.loc[kept.point_state!='boundary_in_both','locus_id'])
+    assert len(batches)==5
 
 
 def test_empty_or_only_no_boundary_input_needs_no_is_data(tmp_path):

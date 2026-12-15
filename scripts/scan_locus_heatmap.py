@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from locus_heatmap_common import (
-    BATCH_COLUMNS,
+    BATCH_COLUMNS, require_known_states,
     assign_batches,
     figure_paths,
     frame_locus_ids,
@@ -44,14 +44,22 @@ def load_primary(path):
     return primary.reset_index(drop=True)
 
 
-def build_batches(primary, outdir, formats, loci_per_batch):
+def build_batches(primary, outdir, formats, loci_per_batch, *, single_example=False):
+    """Group workflow plots by state. Explicit examples keep their original batch path."""
+    if single_example and len(primary) != 1:
+        raise ValueError("a single example requires exactly one primary locus")
+    if not primary.empty:
+        require_known_states(primary)
+        if not single_example:
+            # These states are counted in summaries but have no directional plot class.
+            primary = primary.loc[~primary.point_state.isin(("not_at_boundary", "boundary_in_both"))]
     if primary.empty:
         return pd.DataFrame(columns=BATCH_COLUMNS)
     ordered = assign_batches(sort_loci(primary), loci_per_batch)
     outdir = Path(outdir)
     paths = [
         figure_paths(
-            outdir / row.batch_id,
+            outdir / row.batch_id if single_example else outdir / row.point_state / row.batch_id,
             row.comparison,
             row.region_id,
             row.rank_within_region,

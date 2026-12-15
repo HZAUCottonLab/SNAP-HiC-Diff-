@@ -16,7 +16,9 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, TwoSlopeNorm, LogNorm
+from matplotlib.font_manager import FontProperties
+from matplotlib.textpath import TextToPath
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -29,6 +31,11 @@ from locus_heatmap_tracks import TrackCache, track_inputs_sha256, track_source_p
 from locus_heatmap_common import write_json_if_changed
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
 from sliding_window import _build_2d_gap_masks, classify_gap_bins, global_robust_zscore
+
+plt.rcParams['ps.fonttype'] = 42
+plt.rcParams['pdf.fonttype'] = 42
+plt.rcParams['font.family'] = 'sans-serif'
+plt.rcParams['font.sans-serif'] = ['Arial', 'DejaVu Sans']
 
 SEQUENTIAL_CMAP = "YlOrRd"
 DIVERGING_CMAP = "RdBu_r"
@@ -343,13 +350,48 @@ def hard_gap_mask(gap_mask, n_bins):
 
 # ── colour handling ───────────────────────────────────────────────────────────
 
-def shared_norm(values_a, values_b, percentiles, signed):
+class ClippedTwoSlopeNorm(TwoSlopeNorm):
+    """TwoSlopeNorm ignores clip in Matplotlib 3.8. Saturate outside both limits."""
+
+    def __init__(self, vmin, vmax):
+        super().__init__(vmin=vmin, vcenter=0.0, vmax=vmax)
+        self.clip = True
+
+    def __call__(self, value, clip=None):
+        # Preserve the mask and leave the input matrix untouched.
+        return super().__call__(np.ma.clip(value, self.vmin, self.vmax))
+
+
+def display_values(matrix, *, signed):
+    """Preserve neutral log ratios. Only count-like panels require positive data."""
+    valid = np.isfinite(matrix)
+    if not signed:
+        valid &= matrix > 0
+    return np.where(valid, matrix, np.nan)
+
+
+def shared_norm(values_a, values_b, percentiles, signed, *, display_only=False):
     pooled = np.concatenate([
         array[np.isfinite(array)].ravel() for array in (values_a, values_b)
     ])
     if pooled.size == 0:
         return None
     low, high = np.percentile(pooled, percentiles)
+    if display_only:
+        # Inputs are the masked display copies. Pool both rows, independently
+        # for each column, and retain the two empirical tails.
+        if not signed:
+            if not np.isfinite(low) or low <= 0:
+                low = pooled[pooled > 0].min()
+            if high <= low:
+                low, high = low / 1.01, high * 1.01
+            return LogNorm(vmin=float(low), vmax=float(high), clip=True)
+        if low < 0 < high:
+            return ClippedTwoSlopeNorm(float(low), float(high))
+        if low == high:
+            pad = max(abs(float(low)) * 1e-6, 1e-12)
+            low, high = low - pad, high + pad
+        return Normalize(vmin=float(low), vmax=float(high), clip=True)
     if signed:
         limit = float(max(abs(low), abs(high)))
         if not np.isfinite(limit) or limit <= 0:
@@ -389,7 +431,7 @@ def _draw(axis, matrix, start, end, norm, cmap, boundaries, point_bp=None):
 
 
 def state_chip(locus):
-    """The suptitle chip: what the point was classified as, and where from.
+    """Validate point metadata and keep the classification in diagnostics.
 
     Indexed, not `.get(..., "")`: a table that still lacks `point_state` must
     fail visibly for that locus instead of rendering a blank chip that reads
@@ -424,16 +466,29 @@ def point_bp_for(locus):
 def _colourbar(figure, cax, image):
     bar = figure.colorbar(image, cax=cax, orientation="horizontal")
     bar.set_ticks([])
+    bar.minorticks_off()
     bar.outline.set_visible(False)
-    cax.text(0.0, 1.3, "L", ha="left", va="bottom", transform=cax.transAxes, fontsize=8)
-    cax.text(1.0, 1.3, "H", ha="right", va="bottom", transform=cax.transAxes, fontsize=8)
+    for x, text, align in ((0., "L", "left"), (1., "H", "right")):
+        cax.text(x, 1.12, text, ha=align, va="bottom", transform=cax.transAxes, fontsize=21)
 
 
-def _set_genomic_ticks(axis, start, end):
-    axis.set_xticks([start, (start + end) / 2, end])
-    axis.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda x, _: f'{x / 1000:g}'))
+def _set_genomic_ticks(axis, start, end, chrom):
+    # The chromosome label is not a coordinate. Keep the summit line at point_bp.
+    chrom = str(chrom)
+    if chrom[:3].lower() == 'chr':
+        chrom = 'Chr' + chrom[3:]
+    elif chrom.isdecimal() or chrom in {'X', 'Y', 'M', 'MT', '2L', '2R', '3L', '3R'}:
+        chrom = 'Chr' + chrom
+    def kb(bp):
+        return f'{bp / 1000:,.3f}'.rstrip('0').rstrip('.')
+    texts = [kb(start), chrom, kb(end) + ' kb']
+    axis.set_xticks([start, (start + end) / 2, end], labels=texts)
+    width = axis.get_position().width * axis.figure.get_figwidth() * 72
+    left, middle, right = [_text_width(s, 12) for s in texts]
+    fontsize = min(12, 12 * (width / 2 - 5) / max(1, max(left, right) + middle / 2))
     for label, alignment in zip(axis.get_xticklabels(), ('left', 'center', 'right')):
         label.set_ha(alignment)
+        label.set_fontsize(fontsize)
 
 
 def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boundaries_b,
@@ -444,16 +499,41 @@ def render_locus(panels, settings, locus, sample_a, sample_b, boundaries_a, boun
                           start, end, output_paths, point_bp, tracks)
 
 
+# Physical sizes in inches. Leave room for tick labels and the outside legend.
+PANEL, COLUMN_GAP, ROW_GAP = 2.45, 0.085, 0.060
+TRACK, TRACK_GAP = PANEL / 8, 0.060
+BOTTOM, TOP, RIGHT = 0.49, 0.60, 0.99
+TRACK_FONT = 15.5
+
+
+def _text_width(text, size):
+    return TextToPath().get_text_width_height_descent(text, FontProperties(size=size), False)[0]
+
+
+def _fit_size(text, max_points, preferred):
+    return preferred * min(1., max_points / max(_text_width(text, preferred), 1.))
+
+
+def figure_size(sample_a, sample_b):
+    margin = max(_text_width(name, TRACK_FONT) for name in (sample_a, sample_b)) / 72 + .22
+    return (margin + PANEL * 7 + COLUMN_GAP * 6 + RIGHT,
+            BOTTOM + 2 * (TRACK + TRACK_GAP) + 2 * PANEL + ROW_GAP + TOP)
+
+
 def layout_axes(figure):
     width, height = figure.get_size_inches()
-    panel, gutter = 1.8, 0.18
+    left = width - PANEL * 7 - COLUMN_GAP * 6 - RIGHT
+    lower = BOTTOM + 2 * (TRACK + TRACK_GAP)
+    upper = lower + PANEL + ROW_GAP
+
     def axis(column, y, h):
-        return figure.add_axes([(0.85 + column * (panel + gutter)) / width,
-                                y / height, panel / width, h / height])
-    return {'heatmaps': [[axis(c, y, panel) for c in range(6)] for y in (3.55, 1.45)],
-            'delta': axis(6, 3.55, panel), 'is': axis(6, 1.45, panel),
-            'boundaries': [[axis(c, y, panel / 8) for c in range(6)] for y in (0.91, 0.43)],
-            'colorbars': [axis(c, 5.52, 0.08) for c in range(7)]}
+        return figure.add_axes([(left + column * (PANEL + COLUMN_GAP)) / width,
+                                y / height, PANEL / width, h / height])
+    return {'heatmaps': [[axis(c, y, PANEL) for c in range(6)] for y in (upper, lower)],
+            'delta': axis(6, upper, PANEL), 'is': axis(6, lower, PANEL),
+            'boundaries': [[axis(c, y, TRACK) for c in range(6)]
+                           for y in (BOTTOM + TRACK + TRACK_GAP, BOTTOM)],
+            'colorbars': [axis(c, upper + PANEL + .080, .113) for c in range(7)]}
 
 
 def geometry_report(figure, axes):
@@ -469,7 +549,7 @@ def geometry_report(figure, axes):
 
 
 def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, paths, point_bp, tracks):
-    figure = plt.figure(figsize=(15.10, 6.35))
+    figure = plt.figure(figsize=figure_size(sample_a, sample_b))
     try:
         axes = layout_axes(figure)
         specs = [('Raw', 'raw', False, SEQUENTIAL_CMAP), ('Iced', 'iced', False, SEQUENTIAL_CMAP),
@@ -477,7 +557,9 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
                  ('Z-score', 'zscore', True, DIVERGING_CMAP), ('Gaussian', 'gaussian', True, DIVERGING_CMAP)]
         for col, (title, key, signed, cmap) in enumerate(specs):
             a, b = panels[key + '_a'], panels[key + '_b']
-            norm = shared_norm(a, b, settings.colour_percentiles, signed)
+            if col < 4:
+                a, b = display_values(a, signed=signed), display_values(b, signed=signed)
+            norm = shared_norm(a, b, settings.colour_percentiles, signed, display_only=col < 4)
             for row, values in enumerate((a, b)):
                 ax = axes['heatmaps'][row][col]
                 image = _draw(ax, values, start, end, norm, cmap, [], point_bp)
@@ -486,9 +568,10 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
                 elif row == 0:
                     _colourbar(figure, axes['colorbars'][col], image)
                 ax.set_box_aspect(1)
-            axes['heatmaps'][0][col].set_title(title, fontsize=9, pad=2)
+            axes['boundaries'][1][col].set_xlabel(title, fontsize=24, labelpad=4)
         for row, name in enumerate((sample_a, sample_b)):
-            axes['heatmaps'][row][0].set_ylabel(name)
+            axes['heatmaps'][row][0].set_ylabel(
+                name, rotation=90, fontsize=_fit_size(name, PANEL * 68, 21.5), labelpad=5)
         delta = panels['delta']
         norm = shared_norm(delta, delta, settings.delta_percentiles, True)
         image = _draw(axes['delta'], delta, start, end, norm, DIVERGING_CMAP, [], point_bp)
@@ -497,11 +580,15 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         else:
             axes['delta'].text(.5, .5, 'no data', ha='center', transform=axes['delta'].transAxes)
         axes['delta'].set_box_aspect(1)
-        axes['delta'].set_title(f'Diff: {sample_b} − {sample_a}', fontsize=9, pad=2)
+        difference = f'{sample_b} − {sample_a}'
+        delta_ax = axes['delta']
+        delta_ax.yaxis.set_label_position('right')
+        delta_ax.set_ylabel('Differentiation', rotation=90, labelpad=5,
+                            fontsize=20.5, va='top', ha='center')
         sample_colours = ('#66D3C0', '#3C4252')
         for row, side in enumerate(('a', 'b')):
             axes['boundaries'][row][0].set_ylabel(
-                (sample_a, sample_b)[row], fontsize=7,
+                (sample_a, sample_b)[row], fontsize=TRACK_FONT,
                 rotation=0, ha='right', va='center', labelpad=6)
             for ax in axes['boundaries'][row]:
                 for center in tracks['boundaries_' + side]['center_bp']:
@@ -509,12 +596,8 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
                 ax.set_xlim(start, end)
                 ax.set_ylim(0, 1)
                 ax.set_yticks([])
-                if row == 0:
-                    ax.set_xticks([])
-                    ax.tick_params(axis='x', bottom=False, top=False, labelbottom=False, labeltop=False)
-                else:
-                    ax.tick_params(axis='x', labelsize=6)
-                    _set_genomic_ticks(ax, start, end)
+                ax.set_xticks([])
+                ax.tick_params(axis='x', bottom=False, top=False, labelbottom=False, labeltop=False)
         is_ax = axes['is']
         data = tracks['is']
         for key, name, color, style in [('a', sample_a, sample_colours[0], '--'), ('b', sample_b, sample_colours[1], '--'), ('delta', f'{sample_b} − {sample_a}', '#fb8500', '-')]:
@@ -526,13 +609,20 @@ def _render_tracks(panels, settings, locus, sample_a, sample_b, start, end, path
         if figure.locus_diagnostics['no_finite_is']:
             is_ax.text(.5, .5, 'no finite IS', ha='center', transform=is_ax.transAxes)
         is_ax.set_xlim(start, end)
-        is_ax.set_title(f'IS ({settings.is_window_bp / 1000:g} kb); span {(end-start) / 1000:g} kb', fontsize=8)
-        is_ax.legend(fontsize=6, loc='best')
-        is_ax.tick_params(labelsize=6)
         is_ax.yaxis.tick_right()
-        is_ax.tick_params(axis='y', pad=2)
-        _set_genomic_ticks(is_ax, start, end)
-        figure.suptitle(f"{locus.get('comparison', '')}  {locus.get('chrom', '')}:{start}-{end}  ·  {state_chip(locus)}  ·  Diff: filled Ln(O/E)", fontsize=9)
+        is_ax.yaxis.set_label_position('right')
+        is_ax.set_ylabel('Insulation score', rotation=90, va='top', labelpad=5, fontsize=20)
+        is_ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(nbins=5, prune='both'))
+        is_ax.tick_params(axis='y', labelsize=14, length=6, pad=3)
+        is_ax.tick_params(axis='x', labelsize=12, length=6, pad=3)
+        _set_genomic_ticks(is_ax, start, end, locus['chrom'])
+        # Anchor in physical space below the genomic ticks. Keep the full B − A
+        # label, scaling the legend to fit the available right-hand margin.
+        legend_size = _fit_size(difference, (PANEL + RIGHT - .65) * 72, 13)
+        is_ax.legend(fontsize=legend_size, loc='upper left', bbox_to_anchor=(.018, -.171),
+                     borderaxespad=0, handlelength=1.55, handletextpad=.48,
+                     labelspacing=.29, borderpad=.38, framealpha=1., fancybox=False)
+        figure.locus_diagnostics['classification'] = state_chip(locus)
         report = geometry_report(figure, axes)
         assert all(abs(item['ratio'] - 1) < 1e-3 for item in report['heatmaps'])
         assert all(abs(item['ratio'] - 8) < 1e-3 for item in report['boundaries'])
@@ -780,6 +870,7 @@ def main(argv=None):
     if config["comparison"] != args.comparison:
         raise ValueError("effective configuration comparison does not match batch")
     sample_a, sample_b = config["sample_a"], config["sample_b"]
+    label_a, label_b = config.get("display_labels", (sample_a, sample_b))
     sigma = config["smoothing"]["sigma"]
     expected_sources = source_paths(config["source_outdir"], args.comparison, config["resolution"])
     if args.boundary_events:
@@ -886,7 +977,7 @@ def main(argv=None):
                     for side in ("a", "b")]
                 tracks = tracks_cache.for_locus(locus['chrom'], assembled['start'], assembled['end'])
                 geometry = render_locus(
-                    assembled["panels"], settings, locus, sample_a, sample_b,
+                    assembled["panels"], settings, locus, label_a, label_b,
                     boundaries_a, boundaries_b,
                     assembled["start"], assembled["end"], paths,
                     point_bp=point_bp_for(locus),

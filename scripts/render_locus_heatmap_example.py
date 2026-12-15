@@ -42,7 +42,7 @@ def main(argv=None):
     if len(selected) != 1:
         raise ValueError(f'example requires exactly one original primary row; found {len(selected)}')
     # Preserve the scientific event, point, identity, and all original columns.
-    batch = build_batches(selected, output, settings.formats, 1)
+    batch = build_batches(selected, output, settings.formats, 1, single_example=True)
     batch_path, snapshot = output / 'batches.tsv', output / 'effective_config.json'
     write_atomic(batch, batch_path, BATCH_COLUMNS)
     write_json_if_changed(snapshot, effective)
