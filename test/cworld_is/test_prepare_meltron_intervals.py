@@ -43,10 +43,10 @@ def run_preparer(enriched, output):
             str(enriched),
             "--out",
             str(output),
-            "--min-significant",
-            "1",
-            "--fdr-threshold",
+            "--pvalue-threshold",
             "0.05",
+            "--min-metrics",
+            "1",
         ],
         text=True,
         capture_output=True,
@@ -180,6 +180,9 @@ def test_preparer_writes_header_only_outputs_when_no_window_passes(tmp_path):
         "resolution_bp\twindow_bins\twindow_size_bp\tstep_bins\tstep_size_bp"
         "\tchrom\tinterval_start\tinterval_end\twindow_start\twindow_end"
         "\twindow_id\tID\tn_significant"
+        "\tMSE_window_BH_descriptive\td_SSIM_window_BH_descriptive"
+        "\td_Spearman_window_BH_descriptive\ttw_score_window_BH_descriptive"
+        "\td_NCC_window_BH_descriptive"
     ]
 
 

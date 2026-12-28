@@ -2,11 +2,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from cworld_is_config import ConfigError, CworldISSettings
+from knn_screen import reject_replaced_keys
 
 
 _BAND_NAMES = ("small", "medium", "large")
 _SCALAR_KEYS = (
-    "raw_knn_pvalue_threshold",
     "meltron_score_threshold",
     "merge_gap_bp",
     "context_bp",
@@ -22,7 +22,6 @@ _SCALAR_KEYS = (
     "min_primary_scale_bands",
 )
 _FRACTION_KEYS = (
-    "raw_knn_pvalue_threshold",
     "min_local_valid_fraction",
     "flank_fraction_of_scale",
     "min_flank_valid_fraction",
@@ -44,7 +43,6 @@ class ISChangeSettings:
     resolution_bp: int
     scales_bp: tuple
     scale_bands: dict[str, tuple]
-    raw_knn_pvalue_threshold: float
     meltron_score_threshold: float
     merge_gap_bp: int
     context_bp: int
@@ -129,6 +127,7 @@ def parse_is_change_settings(
         raw = config["is_change"]
     except (KeyError, TypeError) as exc:
         raise ConfigError("is_change is required") from exc
+    reject_replaced_keys(config)
     validate_is_change_config(raw, cworld_settings)
     return ISChangeSettings(
         resolution_bp=cworld_settings.source_resolution_bp,

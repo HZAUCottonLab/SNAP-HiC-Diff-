@@ -112,10 +112,21 @@ knn_empirical_pvalue:
   n_jobs: 80                        # joblib parallel threads for per-window p-value computation
 
 # ============================================================================
+# Candidate Screen Parameters
+# ============================================================================
+# The only place that decides which windows go on to Meltron and IS-change calling.
+# A window passes when at least min_metrics of its five raw KNN p-values are
+# strictly below pvalue_threshold. Missing p-values never count. This narrows the
+# search and is not a significance test.
+candidate_screen:
+  pvalue_threshold: 0.05
+  min_metrics: 1
+
+# ============================================================================
 # KNN Significant Heatmap Parameters
 # ============================================================================
 knn_significant_heatmap:
-  pvalue_threshold: 0.05          # raw empirical p-value threshold for significance
+  pvalue_threshold: 0.05          # plotting only; candidate_screen selects the windows for Meltron
   pass_mode: "all"                # all | any | subset
   metrics:
     - MSE
@@ -160,14 +171,11 @@ meltron:
   # Scoring
   score_threshold: 5.0    # descriptive filter on the Meltron score, not a significance level:
                           # the KS test treats nested scales and overlapping bins as independent
-  # Candidate selection (per Phase 03 FDR output)
-  min_significant: 1      # min metrics with FDR < 0.05 to enter Meltron (1 = any strong signal)
 
 # ============================================================================
 # IS-change Parameters
 # ============================================================================
 is_change:
-  raw_knn_pvalue_threshold: 0.05
   meltron_score_threshold: 5.0
   merge_gap_bp: 0
   context_bp: 300000

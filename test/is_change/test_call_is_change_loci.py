@@ -54,7 +54,7 @@ def write_config(root):
             "ids_divisor": 2, "chrom_job_threads": 1, "merge_job_threads": 1,
         }},
         "is_change": {
-            "raw_knn_pvalue_threshold": 0.05, "meltron_score_threshold": 5.0,
+            "meltron_score_threshold": 5.0,
             "merge_gap_bp": 0, "context_bp": 300000, "local_radius_bins": 1,
             "min_local_valid_fraction": 2 / 3, "flank_fraction_of_scale": 0.25,
             "min_flank_bins": 2, "min_flank_valid_fraction": 0.80,

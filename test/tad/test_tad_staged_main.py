@@ -119,6 +119,9 @@ def main_case(tmp_path):
     for name in ("tad_staged_core.smk", "tad_staged.smk"):
         shutil.copyfile(PROJECT / "rules" / name, fixture / "rules" / name)
     for name in ("cworld_is_config.py", "window_scale_config.py", "tad_config.py", "tad_d_config.py", "tad_errors.py",
+                 "is_boundary_config.py", "is_boundary_errors.py", "is_change_config.py",
+                 "knn_screen.py", "knn_background.py", "locus_heatmap_config.py", "locus_heatmap_workflow.py",
+                 "locus_heatmap_tracks.py", "locus_heatmap_common.py", "convert_cworld_IS_to_meltron_IS.py",
                  "tad_staged_config.py", "tad_from_mcool.py", "tad_window_inputs.py", "run_3dnetmod.py", "benchmark_3dnetmod_staged.py"):
         shutil.copyfile(PROJECT / "scripts" / name, fixture / "scripts" / name)
     shutil.copytree(PROJECT / "scripts/staged_backend", fixture / "scripts/staged_backend")

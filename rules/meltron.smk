@@ -12,6 +12,7 @@ rule meltron_per_comparison:
         is_b=lambda w: get_comparison_is_file(w.comparison, 1),
         knn_enriched=SCALE_ROOT + "/{scale}/knn_empirical_pvalue/{comparison}/{comparison}_knn_enriched.tsv",
         script_prepare=SCRIPT_DIR + "/scripts/prepare_meltron_intervals.py",
+        knn_screen=SCRIPT_DIR + "/scripts/knn_screen.py",
         script_run=SCRIPT_DIR + "/scripts/run_meltron.py",
         meltron_r=SCRIPT_DIR + "/scripts/vendor/meltron/Meltron.R",
         script_merge=SCRIPT_DIR + "/scripts/merge_meltron_scores.py",
@@ -33,7 +34,8 @@ rule meltron_per_comparison:
         scale_outdir=get_scale_outdir,
         cutoff_na=config["meltron"]["cutoff_na"],
         score_threshold=config["meltron"]["score_threshold"],
-        min_significant=config["meltron"]["min_significant"],
+        pvalue_threshold=CANDIDATE_SCREEN.pvalue_threshold,
+        min_metrics=CANDIDATE_SCREEN.min_metrics,
     conda:
         "../env/meltron.yaml"
     shell:
@@ -44,8 +46,8 @@ rule meltron_per_comparison:
         python {input.script_prepare} \
             --enriched "{input.knn_enriched}" \
             --out "{output.intervals}" \
-            --min-significant {params.min_significant} \
-            --fdr-threshold 0.05 \
+            --pvalue-threshold {params.pvalue_threshold} \
+            --min-metrics {params.min_metrics} \
             --log-file "{log}" \
             >> "{log}" 2>&1
 
