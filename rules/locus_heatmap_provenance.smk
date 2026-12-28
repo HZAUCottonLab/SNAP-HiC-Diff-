@@ -35,7 +35,7 @@ def provenance_mcool_path(comparison, side):
     return get_sample_mcool(heatmap_pair_samples(comparison)[side])
 
 
-def provenance_bad_region_path():
+def provenance_bad_region_path(wildcards=None):
     tad = config.get("tad", {})
     if not tad.get("badregionfilter") or not tad.get("bad_region_bed"):
         return []
