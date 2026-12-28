@@ -35,6 +35,8 @@ def parse_args():
     parser.add_argument("--sample-a", default="sample A")
     parser.add_argument("--sample-b", default="sample B")
     parser.add_argument("--config", required=True)
+    parser.add_argument("--diagnostic-plot-top-n", type=int,
+                        help="Effective is_change.diagnostic_plot_top_n (0 groups all regions)")
     parser.add_argument("--cool-a", required=True, nargs="+")
     parser.add_argument("--cool-b", required=True, nargs="+")
     parser.add_argument("--outdir", required=True)
@@ -542,20 +544,7 @@ def select_plot_loci(primary, diagnostic_plot_top_n):
 
 def select_plot_regions(primary):
     """Return all primary rows for explicit one-figure-per-region rendering."""
-    return primary.assign(
-        _support_band_count=primary["support_scale_bands"].fillna("").map(
-            lambda bands: len({band.strip() for band in str(bands).split(",") if band.strip()})
-        )
-    ).sort_values(
-        [
-            "_support_band_count", "max_transition_percentile", "max_pulse_percentile",
-            "max_amplitude_percentile", "region_id", "chrom", "event_start", "event_end",
-            "is_change_type",
-        ],
-        ascending=[False, False, False, False, True, True, True, True, True],
-        kind="stable",
-        na_position="last",
-    )
+    return select_plot_loci(primary, 0)
 
 
 def locus_manifest_id(locus):
@@ -578,6 +567,8 @@ def main():
     args = parse_args()
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
+    if args.diagnostic_plot_top_n is not None:
+        config["is_change"]["diagnostic_plot_top_n"] = args.diagnostic_plot_top_n
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
     primary = pd.read_csv(args.primary, sep="\t")
     regions = pd.read_csv(args.candidate_regions, sep="\t")

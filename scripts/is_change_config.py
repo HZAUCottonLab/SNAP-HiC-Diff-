@@ -65,6 +65,15 @@ def _is_number(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
 
 
+def diagnostic_plot_limit(raw: Mapping[str, Any]) -> int:
+    diagnostic_limit = raw.get("diagnostic_plot_top_n", 50)
+    if (isinstance(diagnostic_limit, bool)
+            or not isinstance(diagnostic_limit, int)
+            or diagnostic_limit < 0):
+        raise ConfigError("diagnostic_plot_top_n must be a non-negative integer")
+    return diagnostic_limit
+
+
 def validate_is_change_config(
     raw: Mapping[str, Any], cworld_settings: CworldISSettings
 ) -> None:
@@ -89,11 +98,7 @@ def validate_is_change_config(
         value = raw[key]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ConfigError(f"{key} must be a positive integer")
-    diagnostic_limit = raw["diagnostic_plot_top_n"]
-    if (isinstance(diagnostic_limit, bool)
-            or not isinstance(diagnostic_limit, int)
-            or diagnostic_limit < 0):
-        raise ConfigError("diagnostic_plot_top_n must be a non-negative integer")
+    diagnostic_plot_limit(raw)
     if raw["min_primary_scale_bands"] != 2:
         raise ConfigError("min_primary_scale_bands must equal exactly two")
     if raw["context_bp"] < max(cworld_settings.is_distances_bp):
@@ -129,6 +134,6 @@ def parse_is_change_settings(
         resolution_bp=cworld_settings.source_resolution_bp,
         scales_bp=tuple(cworld_settings.is_distances_bp),
         scale_bands={name: tuple(scales) for name, scales in raw["scale_bands"].items()},
-        diagnostic_plot_top_n=raw["diagnostic_plot_top_n"],
+        diagnostic_plot_top_n=diagnostic_plot_limit(raw),
         **{key: raw[key] for key in _SCALAR_KEYS},
     )

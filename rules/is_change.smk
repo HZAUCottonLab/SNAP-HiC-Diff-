@@ -6,6 +6,9 @@
 
 # Aggregate all scale evidence once before calling and plotting IS-change loci.
 
+from is_change_config import diagnostic_plot_limit
+
+
 rule build_is_change_candidates:
     input:
         knn_enriched=lambda w: expand(
@@ -121,6 +124,7 @@ rule plot_is_change_loci:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/plot.log",
     params:
         script=SCRIPT_DIR + "/scripts/plot_is_change_loci.py",
+        diagnostic_plot_top_n=diagnostic_plot_limit(config["is_change"]),
         sample_a=lambda w: get_pair_samples(w.comparison)[0],
         sample_b=lambda w: get_pair_samples(w.comparison)[1],
         boundary_events=lambda w: (
@@ -142,6 +146,7 @@ rule plot_is_change_loci:
             --is-a "{input.is_a}" \
             --is-b "{input.is_b}" \
             --config config/config.yaml \
+            --diagnostic-plot-top-n {params.diagnostic_plot_top_n} \
             --outdir "$(dirname "{output.manifest}")" \
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \

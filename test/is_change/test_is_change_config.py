@@ -60,6 +60,11 @@ def test_parses_scales_and_bands(valid_config):
     assert settings.scale_bands["small"] == (32000, 60000, 92000)
 
 
+def test_omitted_diagnostic_plot_limit_defaults_to_fifty(valid_config):
+    del valid_config["is_change"]["diagnostic_plot_top_n"]
+    assert parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config)).diagnostic_plot_top_n == 50
+
+
 def test_zero_diagnostic_plot_limit_means_plot_all_regions(valid_config):
     valid_config["is_change"]["diagnostic_plot_top_n"] = 0
 

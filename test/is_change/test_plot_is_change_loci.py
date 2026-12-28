@@ -513,10 +513,11 @@ def test_plot_manifest_contains_existing_pngs(tmp_path, recovered_primary_row):
     assert all(Path(path).is_file() for path in paths)
 
 
-def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, recovered_primary_row):
+@pytest.mark.parametrize("limit", [2, 0])
+def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, recovered_primary_row, limit):
     config = write_config(tmp_path)
     config_data = yaml.safe_load(config.read_text())
-    config_data["is_change"]["diagnostic_plot_top_n"] = 2
+    config_data["is_change"]["diagnostic_plot_top_n"] = limit
     config.write_text(yaml.safe_dump(config_data))
     write_tracks(tmp_path)
     annotation = {column: "" for column in plotter.ANNOTATION_COLUMNS}
@@ -559,6 +560,11 @@ def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, reco
 
     assert result.returncode == 0, result.stderr
     manifest = pd.read_csv(tmp_path / "plots" / "manifest.tsv", sep="\t")
+    if limit == 0:
+        assert manifest.region_id.tolist() == [1]
+        assert sorted((tmp_path / "plots").glob("*.png")) == [Path(manifest.plot_path.iloc[0])]
+        assert Path(manifest.plot_path.iloc[0]).name == f"{first['comparison']}_region_1.png"
+        return
     assert len(manifest) == 2
     assert manifest.plot_path.nunique() == 2
     assert manifest.locus_id.nunique() == 2
