@@ -172,7 +172,7 @@ def test_pilot_fills_every_cell_and_keeps_provenance(runs):
     assert outcomes.loc[("CHESS", "unified_20kb"), "reason"].startswith("the 8000000 bp window")
     assert not list((folder / "calls").glob("CHESS*boundary.tsv"))  # a failure is not zero calls
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["provenance"]["contract_version"] == "1.1.2" and len(manifest["provenance"]["commit"]) == 40
+    assert manifest["provenance"]["contract_version"] == "1.1.3" and len(manifest["provenance"]["commit"]) == 40
     assert manifest["matched_depth"]["depth_unit"] == "cis contacts"
     assert manifest["matched_depth"]["matched_ratio_on_chroms"] <= 1.10
     assert manifest["started"] < manifest["finished"]
@@ -192,7 +192,23 @@ def test_dry_run_prints_the_plan_and_writes_nothing(raw_pair, tmp_path, capsys):
     assert {cell[0] for cell in plan["expected_cells"]} == set(TOOLS)
     assert plan["depth"]["target_cis_contacts"] == 1000
     assert [text.split()[0] for text in plan["will_be_recorded_as_error"]] == ["CHESS:", "SNAP-HiC-Diff"]
+    assert plan["depth"]["depth_match_scope"] == "genome_wide"  # the synthetic genome has one chromosome
     assert not list(tmp_path.iterdir())
+
+
+def test_one_chromosome_of_a_genome_is_matched_on_itself(tmp_path, capsys):
+    from synthetic_maps import write_cool
+    from benchmark.run_pilot import main
+    pair = [write_cool(tmp_path / f"{name}.cool", {"chr1": 400_000, "chr2": 400_000}, {"chr1": [], "chr2": []},
+                       seed=seed) for name, seed in (("a", 1), ("b", 2))]
+    seen = {}
+    for name, extra in (("one", []), ("all", ["--chrom", "chr2"]), ("forced", ["--depth-match-scope", "genome_wide"])):
+        assert main(pilot_arguments(pair, tmp_path / "x", "--dry-run", *extra)) == 0
+        depth = json.loads(capsys.readouterr().out)["depth"]
+        seen[name] = depth["depth_match_scope"], depth["max_ratio"]
+    assert seen == {"one": ("per_chrom", 1.05), "all": ("genome_wide", 1.10), "forced": ("genome_wide", 1.10)}
+    with pytest.raises(ValueError, match="exactly one chromosome"):
+        main(pilot_arguments(pair, tmp_path / "x", "--chrom", "chr2", "--depth-match-scope", "per_chrom"))
 
 
 def test_unsafe_plans_are_refused(raw_pair, tmp_path):

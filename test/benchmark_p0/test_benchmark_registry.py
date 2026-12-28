@@ -79,10 +79,10 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_2():
+def test_the_contract_and_the_specification_are_both_v1_1_3():
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.2"
-    assert "- 版本：1.1.2" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.3"
+    assert "- 版本：1.1.3" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -94,12 +94,25 @@ def test_v1_1_2_locks():
     chess = tools["CHESS"]["thresholds"]
     assert chess["never"].startswith("the comparison itself") and "median" in chess["aggregation"]
     assert "HCT116_RAD21_UT_bio1_bio2" in chess["human_hct116"]["applies_to"]
-    assert "GM12878_bio3_bio5" in chess["human_hct116"]["reference"]
+    assert chess["human_hct116"]["reference_pairs"] == ["HFFc6_bio1_bio2"]
     assert "statistic" in tools["DiffDomain"]["ties"]
     assert "DS_B(calling) - DS_A(calling)" in rules["domain_direction_rule"]["rule"]
     domain = CONTRACT["ata"]["matched_background"]["domain"]
     assert domain["never_match_on"] == "any scoring matrix" and len(domain["match_on"]) == 3
     assert domain["window_step_bp"] == 20000
+
+
+def test_v1_1_3_locks():
+    depth, chess = CONTRACT["samples"]["depth_matching"], CONTRACT["tools"]["CHESS"]["thresholds"]
+    assert depth["scopes"]["per_chrom"]["max_ratio"] == 1.05
+    assert depth["scopes"]["genome_wide"]["max_ratio"] == depth["max_cis_depth_ratio"] == 1.10
+    targets = depth["pilot_common_targets"]
+    assert targets["human_chr19"] == {"scope": "per_chrom", "cis_contacts": 12047421, "set_by": "HCT116_RAD21_UT_bio2"}
+    assert targets["drosophila_genome"]["scope"] == "genome_wide"
+    # Only null pairs that reach the common depth can set the Drosophila thresholds.
+    needed = targets["drosophila_genome"]["cis_contacts"] / 1.10 / 1e6
+    deep = [pair["exclusion_unit"] for pair in FLY["registered_pairs"] if min(pair["cis_contacts_m"]) >= needed]
+    assert chess["drosophila_wt_vs_sf1"]["reference_pairs"] == deep == ["Dfd_3Ins", "Scr_DTE", "AntpDTE1"]
 
 
 def test_the_contract_screen_matches_the_configuration():

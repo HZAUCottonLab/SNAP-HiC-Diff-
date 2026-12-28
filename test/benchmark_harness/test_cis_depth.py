@@ -1,5 +1,6 @@
 import cooler
 import numpy as np
+import pandas as pd
 import pytest
 
 from benchmark import cis_depth
@@ -63,3 +64,57 @@ def test_equal_inputs_get_independent_streams(genome, tmp_path):
     assert report["probability"]["A"] == pytest.approx(0.5, abs=1e-4)
     a, b = (pixels(f"{tmp_path}/{label}.mcool::resolutions/4000") for label in "AB")
     assert not a.equals(b)
+
+
+# ── depth_match_scope ────────────────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def uneven(tmp_path_factory):
+    """Equal genome-wide depth, but B holds far more of its contacts on chr2."""
+    folder = tmp_path_factory.mktemp("uneven")
+    a = write_cool(folder / "a.cool", SIZES, BORDERS, seed=4)
+    b = write_cool(folder / "b.cool", SIZES, BORDERS, seed=5)
+    parts = [cis_depth.downsample_cis(b, folder / f"{chrom}.cool", keep, 3, [chrom])
+             for chrom, keep in (("chr1", 0.5), ("chr2", 1.0))]
+    merged = [pixels(part) for part in parts]
+    offset = cooler.Cooler(str(parts[0])).info["nbins"]
+    merged[1][["bin1_id", "bin2_id"]] += offset
+    out = folder / "uneven.cool"
+    cooler.create_cooler(str(out), cooler.Cooler(b).bins()[["chrom", "start", "end"]][:],
+                         pd.concat(merged, ignore_index=True), dtypes={"count": "int32"})
+    return a, str(out)
+
+
+def test_scope_follows_the_requested_chromosomes():
+    assert cis_depth.default_scope(["chr19"], ["chr19", "chr20"]) == "per_chrom"
+    assert cis_depth.default_scope(["chr19", "chr20"], ["chr19", "chr20", "chrY"]) == "genome_wide"
+    assert cis_depth.default_scope(["only"], ["only"]) == "genome_wide"
+    assert cis_depth.scope_limit("per_chrom") == 1.05 and cis_depth.scope_limit("genome_wide") == 1.10
+
+
+def test_per_chrom_scope_equalises_the_one_chromosome(uneven, tmp_path):
+    wide = cis_depth.prepare_pair(*uneven, tmp_path / "wide", chroms=["chr2"], scope="genome_wide")
+    narrow = cis_depth.prepare_pair(*uneven, tmp_path / "narrow", chroms=["chr2"], scope="per_chrom")
+    assert wide["matched_ratio_on_chroms"] > 1.10
+    assert narrow["matched_ratio_on_chroms"] <= 1.05
+    assert narrow["depth_match_scope"] == "per_chrom" and narrow["max_ratio"] == 1.05
+    assert narrow["scope_cis_contacts"] == {
+        label: cis_depth.cis_contacts(uri, ["chr2"]) for label, uri in zip("AB", uneven)}
+
+
+def test_per_chrom_scope_needs_exactly_one_chromosome(uneven, tmp_path):
+    for chroms in (None, ["chr1", "chr2"]):
+        with pytest.raises(ValueError, match="exactly one chromosome"):
+            cis_depth.prepare_pair(*uneven, tmp_path / "x", chroms=chroms, scope="per_chrom")
+    with pytest.raises(ValueError, match="unknown depth_match_scope"):
+        cis_depth.prepare_pair(*uneven, tmp_path / "x", chroms=["chr1"], scope="per_genome")
+
+
+def test_a_library_is_thinned_identically_in_every_comparison(uneven, tmp_path):
+    """WT2 is A in one comparison and B in another; its matched matrix must not change."""
+    a, b = uneven
+    target = cis_depth.cis_contacts(a, ["chr1"]) // 3
+    for name, pair in (("ab", (a, b)), ("ba", (b, a))):
+        cis_depth.prepare_pair(*pair, tmp_path / name, chroms=["chr1"], target=target, scope="per_chrom")
+    first, second = (pixels(f"{tmp_path}/{path}.mcool::resolutions/4000") for path in ("ab/A", "ba/B"))
+    assert first.equals(second)

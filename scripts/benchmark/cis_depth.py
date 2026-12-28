@@ -4,6 +4,10 @@
 Depth is the sum of raw upper-triangle counts, diagonal included, over pixels with
 chrom(bin1) == chrom(bin2). The total stored in the file attributes is never used: on a
 genome-wide file it also counts trans contacts.
+
+Two scopes, limits in samples.depth_matching.scopes of the contract:
+  genome_wide  one keep probability from genome-wide depth; full-genome runs
+  per_chrom    depth, target and probability of the one chromosome that is run
 """
 import argparse
 import json
@@ -21,6 +25,7 @@ from benchmark.contract import load_contract
 from benchmark.runner import Limits, run_command
 
 CHUNK_PIXELS = 10_000_000
+SCOPE_HELP = "default: per_chrom for one chromosome of a larger genome, genome_wide otherwise"
 
 
 def iter_cis_pixels(clr, chrom, chunk=CHUNK_PIXELS):
@@ -46,15 +51,35 @@ def _integer_counts(counts):
     return counts
 
 
-def cis_contacts(uri):
-    """Genome-wide cis contacts of a raw matrix."""
+def cis_contacts(uri, chroms=None):
+    """Cis contacts of a raw matrix, genome-wide or on the named chromosomes."""
     clr = cooler.Cooler(str(uri))
-    return int(sum(int(_integer_counts(count).sum()) for chrom in clr.chromnames
+    return int(sum(int(_integer_counts(count).sum()) for chrom in chroms or clr.chromnames
                    for _, _, count in iter_cis_pixels(clr, chrom)))
 
 
+def scope_limit(scope):
+    scopes = load_contract()["samples"]["depth_matching"]["scopes"]
+    if scope not in scopes:
+        raise ValueError(f"unknown depth_match_scope: {scope}")
+    return scopes[scope]["max_ratio"]
+
+
+def default_scope(chroms, all_chroms):
+    """per_chrom for a run on one chromosome of a larger genome, genome_wide otherwise."""
+    return "per_chrom" if len(set(chroms or [])) == 1 and len(all_chroms) > 1 else "genome_wide"
+
+
+def library_streams(uris, seed):
+    """Random stream per library, from its file name, so it is thinned alike in every comparison."""
+    names = [Path(str(uri).split("::")[0]).name for uri in uris]
+    streams = [[seed, zlib.crc32(name.encode())] for name in names]
+    # Files with one name could be the same data, which must not lose the same contacts twice.
+    return [streams[0], [*streams[1], 1]] if names[0] == names[1] else streams
+
+
 def matching_probabilities(depth_a, depth_b, target=None, max_ratio=None):
-    """One genome-wide keep probability per sample. Only a deeper matrix is thinned."""
+    """One keep probability per sample. Only a deeper matrix is thinned."""
     if max_ratio is None:
         max_ratio = load_contract()["samples"]["depth_matching"]["max_cis_depth_ratio"]
     if min(depth_a, depth_b) <= 0:
@@ -72,8 +97,8 @@ def matching_probabilities(depth_a, depth_b, target=None, max_ratio=None):
 def downsample_cis(uri, output, probability, seed, chroms=None):
     """Binomially thin raw cis counts and write a raw cooler with the requested chromosomes.
 
-    The random stream depends on (seed, chromosome name) only, so one chromosome gives the
-    same pixels alone or within the genome.
+    ``seed`` is an integer or a list of them. The random stream depends on (seed, chromosome
+    name) only, so one chromosome gives the same pixels alone or within the genome.
     """
     if not 0 < probability <= 1:
         raise ValueError("probability must be in (0, 1]")
@@ -90,7 +115,7 @@ def downsample_cis(uri, output, probability, seed, chroms=None):
         offset = 0
         for chrom in chroms:
             first, last = clr.extent(chrom)
-            rng = np.random.default_rng([seed, zlib.crc32(chrom.encode())])
+            rng = np.random.default_rng([*np.atleast_1d(seed), zlib.crc32(chrom.encode())])
             for bin1, bin2, count in iter_cis_pixels(clr, chrom):
                 count = _integer_counts(count)
                 if probability < 1:
@@ -112,23 +137,27 @@ def balance(uri, log_path, limits=None, extra=()):
 
 
 def prepare_pair(uri_a, uri_b, out_dir, *, chroms=None, target=None, seed=11, resolutions=(4000, 20000),
-                 limits=None, balance_options=()):
+                 limits=None, balance_options=(), scope="genome_wide"):
     """Depth-matched, re-balanced .mcool files of A and B plus a JSON depth record."""
+    max_ratio = scope_limit(scope)
+    if scope == "per_chrom" and len(set(chroms or [])) != 1:
+        raise ValueError("per_chrom depth matching needs exactly one chromosome")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     uris = {"A": str(uri_a), "B": str(uri_b)}
     base = {label: cooler.Cooler(uri).binsize for label, uri in uris.items()}
     if set(base.values()) != {min(resolutions)}:
         raise ValueError(f"both inputs must be raw {min(resolutions)} bp matrices, found {base}")
-    depth = {label: cis_contacts(uri) for label, uri in uris.items()}
-    kept = dict(zip("AB", matching_probabilities(depth["A"], depth["B"], target)))
-    report = {"depth_unit": "cis contacts", "target": target, "seed": seed, "chroms": list(chroms or []),
-              "inputs": uris, "genome_cis_contacts": depth, "probability": kept, "output": {}, "commands": []}
-    for index, label in enumerate("AB"):
+    depth = {label: cis_contacts(uri, chroms if scope == "per_chrom" else None) for label, uri in uris.items()}
+    kept = dict(zip("AB", matching_probabilities(depth["A"], depth["B"], target, max_ratio)))
+    streams = dict(zip("AB", library_streams(uris.values(), seed)))
+    report = {"depth_unit": "cis contacts", "depth_match_scope": scope, "max_ratio": max_ratio, "target": target,
+              "seed": seed, "streams": streams, "chroms": list(chroms or []), "inputs": uris,
+              "scope_cis_contacts": depth, "probability": kept, "output": {}, "commands": []}
+    for label in "AB":
         raw = out_dir / f"{label}.raw.cool"
         mcool = out_dir / f"{label}.mcool"
-        # A and B need independent streams, or equal inputs would lose the same contacts.
-        downsample_cis(uris[label], raw, kept[label], seed * 2 + index, chroms)
+        downsample_cis(uris[label], raw, kept[label], streams[label], chroms)
         cooler.zoomify_cooler(str(raw), str(mcool), list(resolutions), chunksize=CHUNK_PIXELS)
         for resolution in resolutions:
             report["commands"].append(balance(f"{mcool}::resolutions/{resolution}", out_dir / "balance.log",
@@ -138,6 +167,8 @@ def prepare_pair(uri_a, uri_b, out_dir, *, chroms=None, target=None, seed=11, re
     matched = [report["output"][label]["cis_contacts"] for label in "AB"]
     report["matched_ratio_on_chroms"] = max(matched) / max(1, min(matched))
     (out_dir / "depth.json").write_text(json.dumps(report, indent=2) + "\n")
+    if scope == "per_chrom" and report["matched_ratio_on_chroms"] > max_ratio:
+        raise ValueError(f"cis depth ratio stays above {max_ratio} after thinning")
     return report
 
 
@@ -149,9 +180,11 @@ def main():
     parser.add_argument("--chrom", action="append")
     parser.add_argument("--target", type=int, help="common cis depth; default: the shallower sample")
     parser.add_argument("--seed", type=int, default=11)
+    parser.add_argument("--depth-match-scope", choices=["genome_wide", "per_chrom"], help=SCOPE_HELP)
     args = parser.parse_args()
+    scope = args.depth_match_scope or default_scope(args.chrom, cooler.Cooler(args.cool_a).chromnames)
     report = prepare_pair(args.cool_a, args.cool_b, args.out_dir, chroms=args.chrom, target=args.target,
-                          seed=args.seed)
+                          seed=args.seed, scope=scope)
     print(json.dumps(report, indent=2))
 
 

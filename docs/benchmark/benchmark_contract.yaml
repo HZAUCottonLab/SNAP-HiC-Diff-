@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.2
+  version: 1.1.3
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -94,11 +94,17 @@ tools:
       leave_one_out: a null comparison takes its thresholds from all other null pairs, never from its own exclusion unit
       human_hct116:
         applies_to: [Human_HCT116_RAD21_UT_vs_IAA, HCT116_RAD21_UT_bio1_bio2]
-        reference: non-HCT116 pairs of background.pools.human_hic, such as GM12878_bio3_bio5
-        depth_limit: >-
-          GM12878_bio3_bio5 holds 397.1M and 376.5M cis contacts, while the HCT116 folds are matched at 718M to 806M.
-          It is depth matched only when the query is thinned to its depth. HFFc6_bio1_bio2 (1014.0M, 994.7M) can be
-          thinned to the HCT116 depth. The depth used is recorded for both sides.
+        reference_pairs: [HFFc6_bio1_bio2]
+        depth: >-
+          Both replicates (1014.0M and 994.7M cis contacts) are thinned to the common depth of the HCT116 cells,
+          718M genome-wide or samples.depth_matching.pilot_common_targets on one chromosome. GM12878_bio3_bio5 is not
+          used: it is shallower (397.1M, 376.5M) than the query.
+        single_reference: one pair, so the median over pairs is that pair; between-pair variation is unknown
+      drosophila_wt_vs_sf1:
+        applies_to: [WT1_vs_SF1_del1, WT2_vs_SF1_del2, WT1_vs_WT2]
+        reference_pairs: [Dfd_3Ins, Scr_DTE, AntpDTE1]
+        rule: GSE171396 null pairs in which both replicates reach the common depth divided by 1.10
+        too_shallow: [SF2_del, AntpII1, ScrEE]
   cooltools_delta_IS:
     native_unit: boundary_point
     enters: [boundary_primary, domain_secondary_derived]
@@ -384,13 +390,27 @@ samples:
       Sum of raw upper-triangle counts, main diagonal included, over pixels with chrom(bin1) == chrom(bin2).
       Per-chromosome .raw.cool files hold cis pixels only, so their sums add up to it.
     forbidden_source: attrs sum of a genome-wide .cool or .mcool, which also counts trans contacts
-    downsampling_probability: one value D_target / D_genome for all chromosomes of a sample
+    downsampling_probability: one value D_target / D_genome for all chromosomes of a sample; per_chrom scope excepted
     common_depth_D_star:
       status: proposed; waits for confirmation by Home
       cotton_cis_contacts: 300000000
       effect: 32 of 36 accessions and all 6 tuning accessions stay; 24 calibration pairs remain for H1398_vs_L134
       scope: cotton only; other species need their own value, set per species or per evaluable Mb
     max_cis_depth_ratio: 1.10
+    scopes:
+      genome_wide: {use: full-genome runs, probability: D_target / D_genome, max_ratio: 1.10}
+      per_chrom:
+        use: a run on exactly one chromosome of a larger genome, such as the chr19 pilot
+        probability: D_target / D_chromosome, from the cis contacts of that chromosome
+        max_ratio: 1.05
+        check: the ratio is measured again after thinning; above max_ratio the run stops
+    common_target_rule: >-
+      All cells of one pilot arm (call_rep1, call_rep2, null, CHESS references) use one target, the shallowest tested
+      library, because the null thresholds are transferred to the other cells.
+    pilot_common_targets:
+      human_chr19: {scope: per_chrom, cis_contacts: 12047421, set_by: HCT116_RAD21_UT_bio2}
+      drosophila_genome: {scope: genome_wide, cis_contacts: 194401551, set_by: WT1}
+    random_stream: "from (seed, file name, chromosome), so a library is thinned identically in every comparison"
     single_chromosome_check:
       reason: one genome-wide probability does not equalise a single chromosome when karyotype or coverage differ
       measured: 2026-12-28, chr19, read-only, raw 4 kb counts thinned in memory with seed 11, default target (shallower sample)
@@ -400,10 +420,7 @@ samples:
         HCT116_RAD21_UT_bio1_vs_UT_bio2: 1.315
         GM12878_bio3_vs_bio5: 1.217
         HFFc6_bio1_vs_bio2: 1.070
-      consequence: >-
-        Both perturbation folds pass. On chr19 alone, hicDifferentialTAD records an error for the HCT116 null pair and
-        for GM12878_bio3_bio5, so its human pilot null rate is missing until a per-chromosome rule is approved.
-      per_chromosome_rule: open; not decided in v1.1.2
+      consequence: the per_chrom scope above, approved by the owner on 2026-12-28
     action: binomially downsample raw counts of the deeper matrix, then re-balance
     reason: absent pixels are depth dependent (cotton 48% vs human 13-26% at 400-500 kb)
 
@@ -426,7 +443,7 @@ candidate_gate:
     n_tests: windows of the comparison and scale with at least one finite KNN p-value, from *_screen.json
     score_threshold: 5.0
     meaning: descriptive filter, not a valid p-value; never write that a window is Meltron significant
-  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.2
+  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.3
 
 background:
   status: locked
@@ -813,3 +830,12 @@ changelog:
       broken by its statistic instead of the coordinate. The direction of a called domain is the sign of its DS change
       on the calling matrices instead of agreement of both endpoints. The rescaled domain ATA has a matched background.
       The chr19 depth ratios were measured from contact totals only; no call or score was read.
+  - version: 1.1.3
+    date: 2026-12-28
+    approved_by: owner, by dispatch of task_7b6570ad5fda
+    note: >-
+      Pilot launch settings, made before any tool ran on benchmark data. A run on one chromosome is depth matched on
+      that chromosome (ratio <= 1.05); full-genome runs keep one genome-wide probability. HFFc6_bio1_bio2 is the
+      external null pair for the human CHESS thresholds. Implementation choices that follow from these: one common
+      target per pilot arm, one random stream per library, and the three Drosophila null pairs that reach the common
+      depth as CHESS references. Only contact totals were read.

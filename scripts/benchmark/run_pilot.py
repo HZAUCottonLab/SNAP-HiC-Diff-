@@ -72,12 +72,15 @@ def make_plan(args):
     if "SNAP-HiC-Diff" in args.tools and not (args.snap_loci and args.snap_is_a and args.snap_is_b):
         incomplete.append("SNAP-HiC-Diff needs --snap-loci, --snap-is-a and --snap-is-b")
     limits = Limits.from_contract(args.cpus)
+    scope = args.depth_match_scope or cis_depth.default_scope(args.chrom, names)
+    if scope == "per_chrom" and len(set(args.chrom)) != 1:
+        raise ValueError("per_chrom depth matching needs exactly one chromosome")
     return {
         "comparison": args.comparison, "split": args.split, "chromosomes": args.chrom, "tools": args.tools,
         "expected_cells": cells(args.tools, args.comparison, args.split), "inputs": inputs,
         "will_be_recorded_as_error": incomplete,
         "depth": {"target_cis_contacts": args.target_depth, "seed": args.seed,
-                  "max_ratio": load_contract()["samples"]["depth_matching"]["max_cis_depth_ratio"]},
+                  "depth_match_scope": scope, "max_ratio": cis_depth.scope_limit(scope)},
         "neutral_tads": neutral_tads.settings(neutral_tads.overrides(args)),
         "limits": {"wall_seconds": limits.wall_seconds, "peak_rss_gb": limits.rss_gb, "cpus": limits.cpus, "attempts": 1},
         "parameters": {name: getattr(args, name) for name in (
@@ -104,7 +107,7 @@ def execute(plan, args):
     try:
         plan["matched_depth"] = cis_depth.prepare_pair(
             args.cool_a, args.cool_b, out / "matched", chroms=args.chrom, target=args.target_depth, seed=args.seed,
-            limits=limits)
+            limits=limits, scope=plan["depth"]["depth_match_scope"])
         context = base.Context(
             out / "matched" / "A.mcool", out / "matched" / "B.mcool", args.comparison, args.split, calls, args.chrom,
             limits=limits, parameters={**plan["parameters"], "neutral_tads": neutral_tads.overrides(args)})
@@ -152,6 +155,7 @@ def parse_args(argv=None):
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--tools", nargs="+", default=list(ADAPTERS), choices=list(ADAPTERS))
     parser.add_argument("--target-depth", type=int, help="common cis depth D*; default: the shallower sample")
+    parser.add_argument("--depth-match-scope", choices=["genome_wide", "per_chrom"], help=cis_depth.SCOPE_HELP)
     parser.add_argument("--seed", type=int, default=load_contract()["samples"]["full_plan"]["tier4_null_and_depth"][
         "downsampling_seeds"][0])
     parser.add_argument("--cpus", type=int, default=1)
