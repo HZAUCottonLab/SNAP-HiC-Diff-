@@ -369,6 +369,28 @@ def test_preserves_every_metric_regional_minimum(settings):
     } == {f"min_{column}": second[column] for column in P_COLUMNS}
 
 
+@pytest.mark.parametrize("values, expected", [
+    ((float("nan"), 0.2, 0.03), 0.03),
+    ((0.2, float("nan"), 0.03), 0.03),
+    ((0.03, 0.2, float("nan")), 0.03),
+    ((float("nan"), float("nan"), 0.4), 0.4),
+    ((float("nan"),) * 3, float("nan")),
+])
+def test_regional_minimum_ignores_missing_pvalues(settings, values, expected):
+    column = P_COLUMNS[0]
+    selected = pd.DataFrame([
+        {**knn_row(i, i * 300000, (i + 1) * 300000), column: value,
+         **meltron_row(i, i * 300000, (i + 1) * 300000, 6.0)}
+        for i, value in enumerate(values)
+    ])
+
+    regions = merge_candidate_windows(selected, settings)
+
+    assert len(regions) == 1
+    assert regions[f"min_{column}"].iloc[0] == pytest.approx(expected, nan_ok=True)
+    assert regions[f"min_{P_COLUMNS[1]}"].iloc[0] == 0.8
+
+
 def test_cli_writes_sorted_evidence_and_union_outputs(tmp_path):
     knn = pd.DataFrame(
         [

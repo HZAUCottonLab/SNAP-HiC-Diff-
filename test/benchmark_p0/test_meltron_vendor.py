@@ -89,7 +89,7 @@ def is_tables(shift=0.0, n_bins=N_BINS, seed=11, chrom="chr1"):
 
 def meltron(
     rscript, tmp_path, reference, sample, intervals, *,
-    direction="decondensation", n_tests=1000, cores=None, name="out.tsv",
+    direction="decondensation", n_tests=1000, cores=1, name="out.tsv",
     check=True, extra=(),
 ):
     paths = {key: tmp_path / f"{key}.tsv" for key in ("ref", "inp", "intervals")}
@@ -103,12 +103,10 @@ def meltron(
         rscript, str(MELTRON_R),
         "--referenceIS", str(paths["ref"]), "--inputIS", str(paths["inp"]),
         "--genomicIntervals", str(paths["intervals"]), "--outfile", str(output),
-        "--comparison", direction, *extra,
+        "--comparison", direction, "--cores", str(cores), *extra,
     ]
     if n_tests is not None:
         command += ["--n-tests", str(n_tests)]
-    if cores is not None:
-        command += ["--cores", str(cores)]
     result = subprocess.run(
         command, text=True, capture_output=True, check=False,
         env=r_environment(rscript),
@@ -352,7 +350,7 @@ def test_wrapper_runs_from_any_directory_and_reads_the_screen_file(rscript, tmp_
     )
     assert from_file.returncode == 0, from_file.stderr
     first = (tmp_path / "scores.tsv").read_bytes()
-    from_value = run_wrapper(rscript, tmp_path, "--n-tests", "1000")
+    from_value = run_wrapper(rscript, tmp_path, "--n-tests", "1000", "--cores", "1")
     assert from_value.returncode == 0, from_value.stderr
 
     assert first == (tmp_path / "scores.tsv").read_bytes()

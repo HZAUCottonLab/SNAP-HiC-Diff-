@@ -1,5 +1,6 @@
 """Select and merge final IS-change candidate windows."""
 
+import numpy as np
 import pandas as pd
 
 from knn_screen import screen_mask
@@ -150,7 +151,8 @@ def merge_candidate_windows(selected, settings):
                     current["best_meltron_score"], window["meltron_best_score"]
                 )
                 for column in p_columns:
-                    current[f"min_{column}"] = min(
+                    # fmin skips NaN: a missing p-value must not hide a finite one
+                    current[f"min_{column}"] = np.fmin(
                         current[f"min_{column}"], window[column]
                     )
             member_window_id = (
