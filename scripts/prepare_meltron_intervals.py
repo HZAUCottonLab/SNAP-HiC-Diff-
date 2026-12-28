@@ -15,6 +15,8 @@ Steps:
 3. Filter: windows with >= min_significant metrics FDR < fdr_threshold
 4. Output strict 4-col Meltron interval format
 5. Output separate interval_map.tsv for downstream join
+6. Output *_screen.json with n_tests, the number of windows with at least one
+   finite empirical p-value; Meltron uses it as its fixed number of tests
 
 Usage:
     python scripts/prepare_meltron_intervals.py \
@@ -26,6 +28,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import sys
 
@@ -156,6 +159,12 @@ def run():
         # Count how many metrics are FDR < threshold
         fdr_mask = df[fdr_cols] < args.fdr_threshold
         df["n_significant"] = fdr_mask.sum(axis=1)
+
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    screen = {"n_tests": int(np.isfinite(df[pval_cols]).any(axis=1).sum())}
+    with open(args.out.replace("_intervals.tsv", "_screen.json"), "w") as handle:
+        json.dump(screen, handle, indent=2, sort_keys=True)
+        handle.write("\n")
 
     # Filter by min_significant
     n_before = len(df)

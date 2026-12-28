@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -180,3 +181,38 @@ def test_preparer_writes_header_only_outputs_when_no_window_passes(tmp_path):
         "\tchrom\tinterval_start\tinterval_end\twindow_start\twindow_end"
         "\twindow_id\tID\tn_significant"
     ]
+
+
+def test_preparer_counts_windows_with_a_finite_pvalue_for_meltron(tmp_path):
+    enriched = tmp_path / "knn_enriched.tsv"
+    output = tmp_path / "meltron" / "H1398_vs_L134_intervals.tsv"
+    write_enriched(enriched, window_start=0, window_end=100000)
+    row = pd.read_csv(enriched, sep="\t").iloc[0].to_dict()
+    missing = {column: float("nan") for column in P_VALUE_COLUMNS}
+    pd.DataFrame([
+        row,
+        {**row, "window_id": 18, **{column: 1.0 for column in P_VALUE_COLUMNS}},
+        {**row, "window_id": 19, **missing, "MSE_empirical_pvalue": 0.9},
+        {**row, "window_id": 20, **missing},
+    ]).to_csv(enriched, sep="\t", index=False, na_rep="NA")
+
+    result = run_preparer(enriched, output)
+
+    assert result.returncode == 0, result.stderr
+    screen = json.loads(output.with_name("H1398_vs_L134_screen.json").read_text())
+    assert screen["n_tests"] == 3
+
+
+def test_preparer_writes_the_test_count_when_no_window_passes(tmp_path):
+    enriched = tmp_path / "knn_enriched.tsv"
+    output = tmp_path / "meltron" / "H1398_vs_L134_intervals.tsv"
+    write_enriched(
+        enriched, window_start=0, window_end=100000,
+        **{column: float("nan") for column in P_VALUE_COLUMNS},
+    )
+
+    result = run_preparer(enriched, output)
+
+    assert result.returncode == 0, result.stderr
+    screen = json.loads(output.with_name("H1398_vs_L134_screen.json").read_text())
+    assert screen["n_tests"] == 0

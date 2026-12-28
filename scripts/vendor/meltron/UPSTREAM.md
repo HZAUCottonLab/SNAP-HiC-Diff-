@@ -16,4 +16,20 @@ only as a record of where the code came from and does not have to be initialized
 
 ## Local changes
 
-None. This commit adds the upstream files unchanged.
+`Meltron.R` was committed unchanged first, so `git log -p` on the file shows the
+exact patch. `LICENSE` is unchanged.
+
+1. `--cores` takes effect. Upstream read `parser$cores`, which is always `NULL`.
+2. Intervals are half-open. An end that already lies on a bin edge no longer gains
+   one bin. Coordinates are numeric and written without exponents. Intervals that
+   break `0 <= start < end` are an error.
+3. `--n-tests` is required and fixes the Bonferroni term. Upstream used the number
+   of supplied intervals, so scores changed with the pre-filter. With no intervals
+   or no tests, the output has a header and no rows.
+4. The one-sided KS p-value is the asymptotic one, computed as `-log10(p)`. Scores
+   stay finite and are never below 0. Upstream switched to the exact test when
+   `m * n < 10000`, so small intervals score slightly differently.
+5. Rows are looked up by key instead of scanning the whole table per interval.
+
+The score is a descriptive filter, not a p-value: the KS test treats nested scales
+and overlapping bins as independent values.

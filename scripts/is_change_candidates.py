@@ -84,13 +84,23 @@ def select_final_windows(knn, meltron, settings, return_audit=False):
     )
     if not merged["window_start"].eq(merged["start"]).all():
         raise ValueError("KNN and Meltron start coordinates disagree for matched windows")
+    # Meltron rounds an end up to a full bin, which only the last window of a
+    # chromosome may need.
+    end_delta = merged["end"] - merged["window_end"]
+    chromosome_end = merged["chrom"].map(knn.groupby("chrom")["window_end"].max())
+    partial_last_bin = (
+        end_delta.between(0, merged["resolution_bp"], inclusive="neither")
+        & merged["window_end"].eq(chromosome_end)
+    )
+    if not (end_delta.eq(0) | partial_last_bin).all():
+        raise ValueError("KNN and Meltron end coordinates disagree for matched windows")
 
     audit = {
         "matched_windows": len(merged),
         "meltron_end_delta_bp": {
             int(delta): int(count)
             for delta, count in (
-                merged["end"].sub(merged["window_end"])
+                end_delta
                 .value_counts()
                 .sort_index()
                 .items()
