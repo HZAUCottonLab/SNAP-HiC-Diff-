@@ -1,11 +1,3 @@
-# 项目脚本说明
-# 项目作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 生成互作矩阵和基因组区间使用的标签。
-# 项目维护者: xianhuihuang
-# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
-
 def create_tags(filename):
         """
         General settings file reader used to provide other scripts with user-edited inputs from a text file
