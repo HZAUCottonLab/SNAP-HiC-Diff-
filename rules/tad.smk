@@ -167,7 +167,9 @@ if TAD.method == "staged":
             raise ValueError("run_keys must be an explicit nonempty subset of configured TAD runs")
     TAD_STAGED_REQUIRED = {}
     TAD_STAGED_HOOKS_DISABLED = "--no-hooks" in sys.argv or getattr(getattr(workflow, "execution_settings", None), "no_hooks", False)
-    TAD_STAGED_SPAWNED = workflow.remote_exec or workflow.subprocess_exec
+    # Snakemake 8 exposes subprocess mode through is_main_process.
+    TAD_STAGED_SPAWNED = (not workflow.is_main_process if hasattr(workflow, "is_main_process")
+                          else workflow.remote_exec or workflow.subprocess_exec)
 
     def tad_staged_run_wildcards(wc):
         run_key(wc.sample, wc.signal, wc.resolution_label)
