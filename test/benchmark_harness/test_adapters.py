@@ -1,0 +1,232 @@
+"""Adapter logic on hand-made tool output; the real programs run in test_smoke_cli.py."""
+import json
+from types import SimpleNamespace
+
+import cooler
+import numpy as np
+import pandas as pd
+import pytest
+
+import boundary_strength_state as strength
+from benchmark import schema
+from benchmark.adapters import (
+    base, chess_adapter, diffdomain_adapter, hicdifferentialtad_adapter, is_tracks, neutral_tads, snap_adapter,
+    tadcompare_adapter,
+)
+from benchmark.runner import ToolFailure
+from synthetic_maps import bin_table
+
+
+def bed(*rows):
+    return pd.DataFrame(rows, columns=["chrom", "start", "end"])
+
+
+# ── shared rules ─────────────────────────────────────────────────────────────
+
+def test_change_class_needs_direction_and_border_state_to_agree():
+    weak, strong, none = schema.WEAKENED, schema.STRENGTHENED, schema.UNRESOLVED
+    result = base.change_class([weak, weak, strong, strong, none, weak], [1, 1, 0, 1, 1, 0], [0, 1, 1, 0, 0, 1])
+    assert result.tolist() == ["lost_in_B", weak, "gained_in_B", strong, none, weak]
+
+
+def test_positive_delta_insulation_is_weakened():
+    assert base.sign_direction([0.1, -0.1, 0.0, np.nan]).tolist() == [
+        "weakened_in_B", "strengthened_in_B", "unresolved", "unresolved"]
+
+
+def test_union_keeps_nested_domains_and_their_source():
+    a, b = bed(("chr1", 0, 100), ("chr1", 100, 200)), bed(("chr1", 0, 200), ("chr1", 0, 100))
+    result = neutral_tads.union(a, b).set_index("domain_id")["domain_source"].to_dict()
+    assert result == {"chr1:0-100": "both", "chr1:0-200": "B", "chr1:100-200": "A"}
+
+
+def test_neutral_parameters_are_the_contract_unless_overridden():
+    assert neutral_tads.settings() == {"minDepth": 60000, "maxDepth": 200000, "step": 20000,
+                                       "correctForMultipleTesting": "fdr", "thresholdComparisons": 0.05, "delta": 0.01}
+    assert neutral_tads.settings({"minDepth": 30000, "step": None})["minDepth"] == 30000
+    with pytest.raises(ValueError, match="unknown"):
+        neutral_tads.settings({"depth": 1})
+
+
+# ── DiffDomain ───────────────────────────────────────────────────────────────
+
+def test_diffdomain_parser_and_scores(tmp_path):
+    path = tmp_path / "out.tsv"
+    path.write_text("#dvsd\tTrue\n#--sep\t\"\t\"\n"
+                    "chr1\t0\t400000\tchr1:0-400000\t30.1\t0.0\t20\n"
+                    "chr1\t0\t800000\tchr1:0-800000\t0.5\t0.02\t40\n"
+                    "chr1\t400000\t800000\tchr1:400000-800000\t\t\t20\n")
+    union = neutral_tads.union(bed(("chr1", 0, 400000), ("chr1", 400000, 800000)), bed(("chr1", 0, 800000)))
+    table = diffdomain_adapter.scored(diffdomain_adapter.parse(path), union)
+    assert table["domain_id"].tolist() == ["chr1:0-400000", "chr1:0-800000"]  # no p-value: not evaluated
+    assert table["qvalue"].tolist() == [0.0, 0.02]  # BH over the two evaluated domains
+    assert np.isfinite(table["score"]).all() and table["score"].iloc[0] > 300
+    assert table["called_default"].all()
+
+
+# ── hicDifferentialTAD ───────────────────────────────────────────────────────
+
+def test_hicdifferentialtad_rejected_rows_are_the_differential_ones(tmp_path):
+    row = "chr1\t{}\t{}\tID\t-1\t.\t{}\t{}\t{}\t{}\t{}\t{}\n"
+    (tmp_path / "x_rejected.diff_tad").write_text(
+        "# H0 rejected\n" + row.format(0, 100, "nan", 0.0, 0.3, "nan", 60.0, 1.0364334))
+    (tmp_path / "x_accepted.diff_tad").write_text(
+        "# H0 accepted\n" + row.format(100, 200, 0.5, "nan", 0.9, 0.6744898, "nan", 0.1256613))
+    table = hicdifferentialtad_adapter.scored(hicdifferentialtad_adapter.parse(tmp_path / "x"))
+    assert table["called_default"].tolist() == [True, False]
+    # W = 60 has p = 0 as a double; log p from W keeps it finite and exact
+    assert table["score"].iloc[0] == pytest.approx(783.3, abs=0.5)
+    assert table["score"].iloc[1] == 0 and table["pvalue"].iloc[1] == 1  # 3 * 0.5 is capped at 1
+
+
+# ── TADCompare ───────────────────────────────────────────────────────────────
+
+def test_tadcompare_sign_class_and_threshold():
+    scores = pd.DataFrame({
+        "chrom": "chr1", "Boundary": [100000, 200000, 300000, 400000, 500000],
+        "TAD_Score1": [5.0, 0.1, 3.0, 0.2, 4.0], "TAD_Score2": [0.3, 5.0, 2.0, 0.1, 4.0],
+        "Gap_Score": [6.0, -6.0, 1.0, 9.0, np.nan]})
+    calls = tadcompare_adapter.classify(scores)
+    assert calls["point_bp"].tolist() == [100000, 200000, 300000]  # no boundary at 400 kb, no score at 500 kb
+    assert calls["change_class"].tolist() == ["lost_in_B", "gained_in_B", "weakened_in_B"]
+    assert calls["called_default"].tolist() == [True, True, False]
+
+
+# ── CHESS ────────────────────────────────────────────────────────────────────
+
+def test_chess_thresholds_come_from_the_reference_comparison():
+    windows = pd.DataFrame({"chrom": "chr1", "start": np.arange(4) * 100, "end": np.arange(4) * 100 + 100,
+                            "ID": range(4), "point_bp": np.arange(4) * 100 + 50})
+    output = pd.DataFrame({"ID": range(4), "SN": [9, 9, 1, np.nan], "ssim": [0.1, 0.8, 0.1, np.nan]})
+    reference = pd.DataFrame({"SN": np.linspace(0, 5, 101), "ssim": np.linspace(0.3, 1, 101)})
+    table, calls, limits = chess_adapter.scored(output, windows, reference)
+    assert limits == pytest.approx({"sn_min": 4.5, "ssim_max": 0.37})
+    assert len(table) == 3 and calls["ID"].tolist() == [0, 1]
+    assert calls["called_default"].tolist() == [True, False] and calls["score"].tolist() == [0.9, pytest.approx(0.2)]
+    with pytest.raises(ToolFailure, match="no comparable window"):
+        chess_adapter.scored(output, windows, output.iloc[3:])
+
+
+# ── SNAP-HiC-Diff ────────────────────────────────────────────────────────────
+
+def loci(**changes):
+    rows = pd.DataFrame({
+        "comparison": "c", "region_id": 1, "chrom": "chr1", "summit": [400000, 800000, np.nan, 1200000, 1600000, 2000000],
+        "is_change_type": ["mixed", "pulse", "broad_shift", "pulse", "pulse", "pulse"],
+        "confidence_tier": ["primary"] * 5 + ["preliminary"], "bs_a": [0.5, 0.02, np.nan, 0.01, np.nan, 0.5],
+        "bs_b": [0.01, 0.4, np.nan, 0.05, np.nan, 0.1], "delta_bs": [-0.49, 0.38, np.nan, 0.04, np.nan, -0.4],
+        "direction_evaluable": [True, True, False, True, False, True],
+        "boundary_state": ["lost_in_B", "gained_in_B", "not_at_boundary", "not_at_boundary", "not_at_boundary",
+                           "weakened_in_B"]})
+    return rows.assign(**changes)
+
+
+def test_snap_filter_accounts_for_every_locus():
+    calls, counts = snap_adapter.select(loci(), 0.1, 0.05)
+    assert calls["direction"].tolist() == ["weakened_in_B", "strengthened_in_B"]
+    assert calls["score"].tolist() == [0.49, 0.38] and calls["point_bp"].tolist() == [402000, 802000]
+    assert counts == {"loci": 6, "not_primary": 1, "broad_shift": 1, "not_evaluable": 1, "not_at_boundary": 1, "calls": 2}
+
+
+def test_snap_weak_change_at_a_boundary_is_kept():
+    """drop_lowest_delta_is_percent = 0: a boundary with a small change stays, ranked low and unresolved."""
+    table = loci().iloc[:1].assign(bs_a=0.5, bs_b=0.51, delta_bs=0.01, boundary_state="boundary_in_both")
+    calls, _ = snap_adapter.select(table, 0.1, 0.05)
+    assert calls[["change_class", "direction"]].values.tolist() == [["boundary_in_both", "unresolved"]]
+
+
+def test_snap_rejects_tables_of_the_old_classifier():
+    with pytest.raises(ValueError, match="missing"):
+        snap_adapter.select(loci().drop(columns="delta_bs"), 0.1, 0.05)
+    with pytest.raises(ValueError, match="classifier v2"):
+        snap_adapter.select(loci(boundary_state="weakened_in_B"), 0.1, 0.05)
+
+
+def test_evaluable_mask_equals_the_pipeline_function():
+    rng = np.random.default_rng(8)
+    values = rng.normal(size=(400, 10))
+    values[rng.random(values.shape) < 0.12] = np.nan
+    values[150:170] = np.nan
+    expected = [strength.evaluable(values, x) for x in range(len(values))]
+    assert is_tracks.evaluable_mask(values).tolist() == expected
+    assert 20 < sum(expected) < 380
+    assert not is_tracks.evaluable_mask(values[:30]).any()
+
+
+# ── one cell ─────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def context(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in "AB":
+        bins = bin_table({"chr1": 400_000}, 20000).assign(weight=1.0)
+        cooler.create_cooler(f"{source}/{name}.mcool::resolutions/20000", bins,
+                             pd.DataFrame({"bin1_id": [0], "bin2_id": [3], "count": [5]}))
+    monkeypatch.setattr(base, "common_direction", lambda context, chroms, points: (["unresolved"] * len(points), 0.0))
+    return base.Context(source / "A.mcool", source / "B.mcool", "c", "null", tmp_path / "out")
+
+
+def adapter(run):
+    return SimpleNamespace(TOOL="TADCompare", TRACKS=("unified_20kb",), run=run)
+
+
+def good(context, point=50000):
+    calls = pd.DataFrame({"chrom": ["chr1"], "point_bp": [point], "score": [1.0], "information_resolution": 20000,
+                          "native_unit": "boundary_point", "called_default": True})
+    units = base.valid_bins(context).iloc[:10]
+    return base.Result("1", {"unified_20kb": calls}, {"unified_20kb": units})
+
+
+def outcomes(context):
+    return schema.read_table(context.out_dir / "outcomes.tsv").iloc[0]
+
+
+def test_a_good_cell_writes_valid_files_and_removes_scratch(context):
+    assert base.run_cell(adapter(good), context) == "success"
+    table = schema.read_table(context.out_dir / "TADCompare.c.null.unified_20kb.boundary.tsv", "boundary")
+    assert len(table) == 1 and outcomes(context)["outcome"] == "success"
+    assert not list(context.out_dir.glob("scratch.*"))
+
+
+@pytest.mark.parametrize("name", ["crash", "timeout", "writes_beside_input", "touches_input", "outside_units"])
+def test_every_kind_of_failure_is_recorded_and_leaves_no_call_table(context, name):
+    def run(context):
+        if name == "crash":
+            raise KeyError("bug in the adapter")
+        if name == "timeout":
+            raise ToolFailure("timeout", -9, "timeout: limits 86400 s, 256 GB")
+        if name == "writes_beside_input":
+            (context.mcool["A"].parent / "A_20k_weight.cool").write_text("side effect")
+        if name == "touches_input":
+            context.mcool["B"].touch()
+        return good(context, 390000 if name == "outside_units" else 50000)
+
+    expected = "timeout" if name == "timeout" else "error"
+    assert base.run_cell(adapter(run), context) == expected
+    record = outcomes(context)
+    assert record["outcome"] == expected and record["reason"]
+    if "input" in name:
+        assert "input directory" in record["reason"]
+    assert not list(context.out_dir.glob("*.boundary.tsv"))
+
+
+def test_output_inside_the_input_directory_is_refused(context):
+    with pytest.raises(ValueError, match="outside the input"):
+        base.Context(context.mcool["A"], context.mcool["B"], "c", "null", context.mcool["A"].parent / "out")
+
+
+def test_shared_steps_run_once_and_are_charged_to_every_user(context):
+    runs = []
+
+    def action():
+        runs.append(1)
+        context.records.append({"command": "x", "wall_seconds": 2.0, "cpu_seconds": 1.0, "peak_rss_gb": 0.1})
+
+    context.shared_step("step", action, charge=False)
+    assert context.records == []
+    for _ in range(2):  # two tools
+        context.records = []
+        context.shared_step("step", action)
+        assert [record["wall_seconds"] for record in context.records] == [2.0]
+    assert len(runs) == 1 and json.loads((context.shared / "step.cost.json").read_text())
