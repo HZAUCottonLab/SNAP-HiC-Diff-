@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-04（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按样本和染色体计算十种CWorld绝缘距离，合并为Meltron输入。
+
 # Compute insulation scores with cworld-dekker and convert them to Meltron IS.
 # CWorld runs once per sample and chromosome; the per-sample merge consumes
 # exactly one manifest from each chromosome. Matrices remain under tmp/cworld_matrix/<sample>.

@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-04（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 对每种尺度的经验概率逐指标进行BH预筛选，生成区域表及窗口身份映射。
+# 使用说明: BH校正发生在各窗口尺度的单项指标内；此处仅负责进入Meltron的预筛选。
+
 """
 Prepare Meltron genomic intervals from KNN enriched windows.
 

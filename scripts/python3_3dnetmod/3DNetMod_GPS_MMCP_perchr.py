@@ -1,3 +1,11 @@
+# 项目脚本说明
+# 项目作者: xianhuihuang
+# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织分染色体gamma扫描与共识分区调用。
+# 项目维护者: xianhuihuang
+# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
+
 from find_bad_regions_mean_var_simplified_per_chrom import find_bad_regions
 from load_bad_regions_simplified_per_chrom import load_bad_regions
 #from determine_max_gamma_genomewide_simplified import determine_max_gamma

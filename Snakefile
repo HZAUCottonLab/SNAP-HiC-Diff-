@@ -337,6 +337,12 @@ TAD_ALL_OUTPUTS = [
     for signal in TAD_SIGNALS
 ]
 
+# Keep a focused TAD-only entry point in addition to the complete pipeline.
+# The default `all` target below still includes the same TAD outputs.
+rule tads_all:
+    input:
+        TAD_ALL_OUTPUTS
+
 IS_BOUNDARY_ALL_OUTPUTS = (
     expand(
         OUTDIR + "/tad_boundaries/{sample}.multires.unified.boundaries.tsv",

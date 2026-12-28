@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织距离期望计算及TSV到NPZ的批量转换。
+
 # Calculate distance-stratified expected values from balanced per-chromosome .cool
 # Step 1: cooltools expected-cis -> tsv (per sample, loops over all chroms)
 # Step 2: tsv -> npz (per sample, calls extract_expected_batch.py)

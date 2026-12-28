@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-07-26（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 根据染色体产物清单合并CWorld绝缘分数，校验bin宽度并输出Meltron输入。
+
 """
 Convert cworld-dekker insulation bedGraph output to Meltron IS TSV format.
 

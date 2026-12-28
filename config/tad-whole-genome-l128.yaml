@@ -1,0 +1,17 @@
+# Whole-genome R/N benchmark config (L128, 4 kb raw counts).
+# Genome shape is NOT declared here: chromosome names, chromosome lengths and
+# superregion counts are derived from the input mcool at runtime. Any genome
+# with a matching 4 kb resolution works unchanged.
+base_config: config/config-yjwang25.yaml
+sample: L128
+source_uri: /share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/All_samples/L128.mcool::/resolutions/4000
+signal: raw
+resolution: 4000
+whole_genome: true
+# total_cpus includes the controller; the workers share total_cpus - controller_cpus.
+total_cpus: 37
+controller_cpus: 1
+batch_cpus: 36
+# Large enough that every chromosome (of any count or length) forms exactly one
+# batch, so batch splitting never encodes this genome's chromosome count.
+batch_size: 1000000

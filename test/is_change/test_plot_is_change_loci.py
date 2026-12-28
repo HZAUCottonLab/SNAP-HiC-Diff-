@@ -53,6 +53,13 @@ def test_annotation_plot_selection_keeps_one_representative_per_position_state()
     assert selected["region_id"].is_unique
 
 
+def test_all_region_plot_selection_keeps_every_candidate_region(recovered_primary_row):
+    second = {**recovered_primary_row, "region_id": 2, "event_start": 332_000, "event_end": 336_000}
+    selected = plotter.select_plot_regions(pd.DataFrame([recovered_primary_row, second]))
+
+    assert selected["region_id"].drop_duplicates().tolist() == [1, 2]
+
+
 def test_locus_manifest_id_is_stable_when_region_id_is_shared():
     common = pd.Series({
         "comparison": "A_vs_B", "region_id": 1, "chrom": "chr1", "summit": 320000,

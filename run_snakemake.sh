@@ -5,6 +5,13 @@
 #DSUB -n SNAPHiCDiff_background_build
 #DSUB -aa
 #DSUB -q arm
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 检查离线环境并启动Snakemake集群任务，设置提交、状态查询和取消命令。
+# 使用说明: 环境须在登录节点提前准备；计算节点校验缓存后离线执行。
+
 
 # SNAP-HiC-Diff Background Build Pipeline
 # Submission script for Snakemake with dsub cluster executor

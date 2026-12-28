@@ -1,0 +1,34 @@
+#!/bin/bash
+#DSUB -n is_change_scale_mask
+#DSUB -q arm
+#DSUB -aa
+#DSUB -R 'cpu=2'
+#DSUB -o logs/cluster/is_change_scale_mask_%J.out
+#DSUB -e logs/cluster/is_change_scale_mask_%J.err
+set -euo pipefail
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+export CONDA_OFFLINE=true
+ROOT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
+cd "$ROOT"
+export CONDA_ENVS_PATH="$ROOT/.snakemake/conda"
+
+mkdir -p results/audits
+AUDIT=results/audits/is_change_scale_mask_$(date +%Y%m%d_%H%M%S)
+mkdir -p "$AUDIT"
+cp -p results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_loci.tsv "$AUDIT/"
+cp -p results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_masked.bed "$AUDIT/"
+sha256sum "$AUDIT"/*.tsv "$AUDIT"/*.bed > "$AUDIT/before.sha256"
+
+snakemake -s Snakefile --use-conda --conda-prefix "$ROOT/.snakemake/conda" \
+  --cores 2 --rerun-incomplete \
+  --allowed-rules call_is_change_loci \
+  --forcerun call_is_change_loci --rerun-triggers mtime \
+  -- \
+  results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_loci.tsv
+
+sha256sum results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_{loci.tsv,preliminary.tsv,masked.bed} > "$AUDIT/after.sha256"
+head -1 results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_masked.bed > "$AUDIT/mask_header.txt"
+echo "DONE $AUDIT"

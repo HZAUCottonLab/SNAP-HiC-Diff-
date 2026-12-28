@@ -40,6 +40,14 @@ def parse_args():
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--boundary-events", default=None)
+    parser.add_argument(
+        "--all-regions",
+        action="store_true",
+        help=(
+            "Render one diagnostic figure per unique candidate region, matching "
+            "the production region_id mode. The default remains the ranked 50-locus mode."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -540,6 +548,24 @@ def select_plot_loci(primary, diagnostic_plot_top_n):
     return pd.concat((representatives, remainder), ignore_index=False)
 
 
+def select_plot_regions(primary):
+    """Return all primary rows for explicit one-figure-per-region rendering."""
+    return primary.assign(
+        _support_band_count=primary["support_scale_bands"].fillna("").map(
+            lambda bands: len({band.strip() for band in str(bands).split(",") if band.strip()})
+        )
+    ).sort_values(
+        [
+            "_support_band_count", "max_transition_percentile", "max_pulse_percentile",
+            "max_amplitude_percentile", "region_id", "chrom", "event_start", "event_end",
+            "is_change_type",
+        ],
+        ascending=[False, False, False, False, True, True, True, True, True],
+        kind="stable",
+        na_position="last",
+    )
+
+
 def locus_manifest_id(locus):
     value = locus.get("locus_id", "")
     if pd.notna(value) and str(value).strip():
@@ -591,7 +617,11 @@ def main():
     sample_a, sample_b = args.sample_a, args.sample_b
     coolers_a = open_coolers_by_chrom(args.cool_a, sample_a)
     coolers_b = open_coolers_by_chrom(args.cool_b, sample_b)
-    top = select_plot_loci(primary, settings.diagnostic_plot_top_n)
+    top = (
+        select_plot_regions(primary)
+        if args.all_regions
+        else select_plot_loci(primary, settings.diagnostic_plot_top_n)
+    )
     output_dir = Path(args.outdir)
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = []
@@ -620,7 +650,7 @@ def main():
                              sample_a=sample_a, sample_b=sample_b))
         return rows
 
-    if boundary_events is not None:
+    if boundary_events is not None and not args.all_regions:
         for locus_number, (_, locus) in enumerate(top.iterrows(), start=1):
             region = regions.loc[regions.region_id == locus.region_id]
             if len(region) != 1:
@@ -632,6 +662,30 @@ def main():
                     "region_id": locus.region_id, "chrom": locus.chrom,
                     "locus_id": locus_manifest_id(locus),
                     "boundary_event_id": manifest_boundary_event_id(locus), **page,
+                })
+        atomic_manifest(pd.DataFrame(manifest, columns=[
+            "region_id", "chrom", "locus_id", "boundary_event_id", *plot_columns,
+        ]), args.manifest)
+        return
+    if args.all_regions:
+        # Production-style mode deliberately collapses every primary row in a
+        # region to one figure. It does not turn every annotated locus into a
+        # separate image and does not alter the scientific tables.
+        for region_id in top.region_id.drop_duplicates():
+            region = regions.loc[regions.region_id == region_id]
+            if len(region) != 1:
+                raise ValueError(f"primary locus references unknown or duplicate region_id {region_id}")
+            region = region.iloc[0]
+            events = primary[primary.region_id == region_id]
+            comparison = str(events.iloc[0].get("comparison", "comparison"))
+            output = output_dir / f"{comparison}_region_{region_id}.png"
+            for page in render(region, events, output):
+                manifest.append({
+                    "region_id": region_id,
+                    "chrom": region.chrom,
+                    "locus_id": "",
+                    "boundary_event_id": "",
+                    **page,
                 })
         atomic_manifest(pd.DataFrame(manifest, columns=[
             "region_id", "chrom", "locus_id", "boundary_event_id", *plot_columns,

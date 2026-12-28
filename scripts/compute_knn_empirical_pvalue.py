@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按EC、IB、SP匹配近邻背景，计算五种差异指标的经验概率与匹配诊断量。
+# 使用说明: 经验概率采用(count+1)/(k+1)；背景按分辨率、窗口bin数和步长匹配。
+
 """
 KNN-based empirical P-value computation for window pair metrics.
 

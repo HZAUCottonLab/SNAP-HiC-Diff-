@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-07-27（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 在登录节点准备四类Conda环境，校验缓存与离线运行条件。
+
 # Build and verify the Conda prefixes required by SNAP-HiC-Diff.
 # Create one prefix at a time with Mamba: a monolithic Snakemake environment
 # bootstrap can exceed the login node's memory limit on linux-aarch64.

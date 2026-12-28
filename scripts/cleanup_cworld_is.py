@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-07-29（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 预览指定样本的CWorld中间产物清理范围，显式执行时移除对应文件。
+# 使用说明: 默认仅预览；移除文件须显式传入--execute。
+
 """Safely remove per-sample cworld insulation-score artifacts."""
 
 from __future__ import annotations

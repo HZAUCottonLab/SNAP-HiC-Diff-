@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 校验尺度对应背景并组织条件近邻经验检验。
+
 # KNN empirical p-values use the exact validated background for each scale.
 
 rule validate_knn_background:

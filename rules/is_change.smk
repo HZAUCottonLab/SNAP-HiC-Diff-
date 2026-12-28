@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 组织跨尺度候选整合、绝缘变化定位及诊断图绘制。
+
 # Aggregate all scale evidence once before calling and plotting IS-change loci.
 
 rule build_is_change_candidates:
@@ -122,6 +128,11 @@ rule plot_is_change_loci:
             if IS_BOUNDARY.enabled
             else ""
         ),
+        all_regions=lambda w: (
+            "--all-regions"
+            if config.get("is_change", {}).get("diagnostic_plot_all_regions", False)
+            else ""
+        ),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -140,6 +151,7 @@ rule plot_is_change_loci:
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \
             --manifest "{output.manifest}" \
+            {params.all_regions} \
             {params.boundary_events} \
             >> "{log}" 2>&1
         """

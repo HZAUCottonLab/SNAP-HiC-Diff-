@@ -1,3 +1,10 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 在保留缺失掩码的绝缘曲线上识别变化事件，汇总尺度支持并精修共识极值。
+# 使用说明: 绝缘距离带支持与窗口尺度并集含义不同；缺失bin不作为零值插补。
+
 """Describe multiscale insulation-score changes without imputing missing bins."""
 
 from math import ceil

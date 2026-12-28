@@ -131,6 +131,12 @@ See [docs/dsub_hpc_standard.md](docs/dsub_hpc_standard.md) for HPC setup details
 
 ## 3DNetMod TADs and boundary regions
 
+The bundled method includes the validated exact-performance optimizations for
+Louvain aggregation, consensus comparisons, and boundary matching. The existing
+`tad.code_dir: scripts/python3_3dnetmod` selects this implementation without new
+parameters. See [the method decision](docs/adr/0002-3dnetmod-exact-performance.md)
+and [implementation and validation](docs/performance/3dnetmod-optimization-implementation.md).
+
 The default workflow runs raw and balanced 3DNetMod D calls at 4 kb, 8 kb,
 and 20 kb for every manifest sample. Raw calls use positive pixel counts;
 balanced calls use `count * weight1 * weight2` rescaled by one constant to raw-count depth. No chromosome is excluded by

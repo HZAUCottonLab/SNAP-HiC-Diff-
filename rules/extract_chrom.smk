@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按样本拆分染色体矩阵并完成平衡，生成完成标志。
+
 # Extract per-chromosome intra-chromosomal interactions from mcool as .cool
 # One job per sample — shell block for-loops over all chromosomes internally.
 # Pipeline entry point (no upstream dependencies).

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 在窗口矩阵中扫描零值和缺失值密度，识别内部断点并整理缺口掩码。
+
 """
 Detect internal breakpoint in a single Hi-C window using 5x5 sliding window NaN density.
 

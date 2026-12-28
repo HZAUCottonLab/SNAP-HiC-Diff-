@@ -70,6 +70,14 @@ def parse_args():
     parser.add_argument("--out-preliminary", required=True)
     parser.add_argument("--out-masked", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument(
+        "--allow-terminal-end-mismatch",
+        action="store_true",
+        help=(
+            "Use the production terminal-end exception for candidate grids. "
+            "The strict chromosome-length check is the default."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -99,7 +107,17 @@ def read_chrom_sizes(paths):
     return sizes
 
 
-def read_regions(path, resolution_bp, chrom_sizes=None):
+def read_chrom_ends(paths):
+    """Return the shortest observed chromosome end for explicit legacy mode."""
+    ends = {}
+    for path in paths:
+        for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
+            length = int(length)
+            ends[chrom] = min(ends[chrom], length) if chrom in ends else length
+    return ends
+
+
+def read_regions(path, resolution_bp, chrom_sizes=None, terminal_ends=None):
     regions = pd.read_csv(path, sep="\t")
     required = {"region_id", "chrom", "region_start", "region_end"}
     missing = required.difference(regions.columns)
@@ -117,6 +135,11 @@ def read_regions(path, resolution_bp, chrom_sizes=None):
         lengths = regions["chrom"].map(chrom_sizes)
         if lengths.isna().any() or (regions["region_end"] > lengths).any():
             raise ValueError("candidate regions must lie within known chromosome lengths")
+        terminal = regions["region_end"].eq(lengths)
+    elif terminal_ends is not None:
+        lengths = regions["chrom"].map(terminal_ends)
+        if lengths.isna().any() or (regions["region_end"] > lengths).any():
+            raise ValueError("candidate regions must lie within the shortest chromosome lengths")
         terminal = regions["region_end"].eq(lengths)
     if ((regions["region_start"] % resolution_bp != 0)
             | ((regions["region_end"] % resolution_bp != 0) & ~terminal)).any():
@@ -239,7 +262,16 @@ def _coverage_summary(region, mask_rows):
     return "clean" if not reasons else ",".join(reasons)
 
 
-def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison):
+def output_rows(
+    regions,
+    settings,
+    track_a,
+    track_b,
+    bins_a,
+    bins_b,
+    comparison,
+    allow_terminal_end_mismatch=False,
+):
     primary, preliminary, masks, analyses = [], [], [], []
     for _, region in regions.iterrows():
         clusters, region_masks, core_score_tracks = _event_rows_for_region(
@@ -291,7 +323,9 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
             clusters = pd.concat((clusters, recovered), ignore_index=True)
         summary = _coverage_summary(region, region_masks)
         for _, cluster in clusters.iterrows():
-            event_end = min(int(cluster["event_end"]), int(region["region_end"]))
+            event_end = int(cluster["event_end"])
+            if not allow_terminal_end_mismatch:
+                event_end = min(event_end, int(region["region_end"]))
             row = {
                 "comparison": comparison, "region_id": region["region_id"], "chrom": cluster["chrom"],
                 "event_start": int(cluster["event_start"]), "event_end": event_end,
@@ -357,16 +391,33 @@ def main():
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
-    chrom_sizes = read_chrom_sizes(args.cool_a)
-    if chrom_sizes != read_chrom_sizes(args.cool_b):
-        raise ValueError("sample chromosome lengths disagree")
-    regions = read_regions(args.candidate_regions, settings.resolution_bp, chrom_sizes)
+    if args.allow_terminal_end_mismatch:
+        terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
+        regions = read_regions(
+            args.candidate_regions,
+            settings.resolution_bp,
+            terminal_ends=terminal_ends,
+        )
+    else:
+        chrom_sizes = read_chrom_sizes(args.cool_a)
+        if chrom_sizes != read_chrom_sizes(args.cool_b):
+            raise ValueError("sample chromosome lengths disagree")
+        regions = read_regions(args.candidate_regions, settings.resolution_bp, chrom_sizes)
     track_a = index_is_track(read_is_track(args.is_a, settings))
     track_b = index_is_track(read_is_track(args.is_b, settings))
     bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
     bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
-    primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
+    primary, preliminary, masked = output_rows(
+        regions,
+        settings,
+        track_a,
+        track_b,
+        bins_a,
+        bins_b,
+        comparison,
+        allow_terminal_end_mismatch=args.allow_terminal_end_mismatch,
+    )
     if list(primary.columns) != PRIMARY_COLUMNS or list(preliminary.columns) != PRIMARY_COLUMNS:
         raise AssertionError("invalid IS-change output schema")
     if list(masked.columns) != MASK_COLUMNS:

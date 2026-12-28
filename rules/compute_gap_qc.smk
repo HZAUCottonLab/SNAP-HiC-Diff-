@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 按窗口尺度组织缺口识别、窗口质量计算和筛选任务。
+
 # Compute gap detection and per-window QC for one sample at one window scale.
 
 checkpoint compute_gap_qc:

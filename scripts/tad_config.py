@@ -1,3 +1,9 @@
+# 项目脚本说明
+# 作者: xianhuihuang
+# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
+# 修改时间: 2026-10-06（本次补充文件头注释）
+# 脚本目的: 校验TAD分辨率、信号、算法目录、过滤设置与D参数组。
+
 from dataclasses import dataclass
 
 from tad_d_config import validate_d_config
@@ -28,6 +34,7 @@ class TadSettings:
     bad_region_bed: object
     excluded_chromosomes: tuple
     d: dict
+    method: str = "legacy"
 
 
 def parse_tad_settings(config):
@@ -51,6 +58,10 @@ def _parse_tad_settings(config):
         d = section["d"]
     except (KeyError, TypeError) as error:
         raise TadConfigError(f"ERROR[TAD_CONFIG_INVALID] missing={error}") from error
+
+    method = section.get("method", "legacy")
+    if method not in ("legacy", "staged"):
+        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.method must be legacy or staged")
 
     if set(resolutions) != {4000, 8000, 20000} or len(resolutions) != 3:
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions must be 4000,8000,20000")
@@ -86,4 +97,5 @@ def _parse_tad_settings(config):
         bad_region_bed=bad_region_bed,
         excluded_chromosomes=tuple(excluded),
         d=d,
+        method=method,
     )
