@@ -161,7 +161,7 @@ def _expand(paths):
     return result
 
 
-def _git_state():
+def git_state():
     def git(*command):
         done = subprocess.run(["git", "-C", str(REPO), *command], capture_output=True, text=True)
         return done.stdout.strip() if done.returncode == 0 else None
@@ -198,17 +198,17 @@ def _record(sample_id, inputs, depth, before, audits, binsize, *, target_cis, se
         "evaluable_mb": evaluable_mb, "cis_per_mb": cis / evaluable_mb if evaluable_mb else None,
         "is_merged": bool(is_merged), "ignored_chroms": ignored,
         "nan_weight_status": max(statuses, key=("PASS", "CONDITIONAL", "FAIL").index) if statuses else None,
-        "by_chrom": by_chrom, "versions": _versions(), **_git_state(),
+        "by_chrom": by_chrom, "versions": _versions(), **git_state(),
     }
 
 
-def _refuse_existing(paths):
+def refuse_existing(paths):
     existing = [str(path) for path in paths if os.path.lexists(path)]
     if existing:
         raise FileExistsError(f"output already exists: {existing[0]}")
 
 
-def _publish(moves):
+def publish(moves):
     """Hard-link every finished file into place; a link never replaces a file. All or nothing."""
     done = []
     try:
@@ -231,7 +231,7 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
     raw_target = {c: out_dir / "raw" / sample_id / raw_name.format(c) for c in located}
     iced_target = {c: out_dir / "balanced" / sample_id / iced_name.format(c) for c in located} if balance else {}
     json_target = out_dir / "depth" / f"{sample_id}.depth.json"
-    _refuse_existing([*raw_target.values(), *iced_target.values(), json_target])
+    refuse_existing([*raw_target.values(), *iced_target.values(), json_target])
 
     earlier = {}
     if balance:
@@ -278,7 +278,7 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
         record["balance_command"] = shlex.join(balance_command("FILE", threads, "DIR")) if balance else None
         report = work / json_target.name
         report.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")
-        _publish([*((raw[c], raw_target[c]) for c in raw), *((iced[c], iced_target[c]) for c in iced),
+        publish([*((raw[c], raw_target[c]) for c in raw), *((iced[c], iced_target[c]) for c in iced),
                   (report, json_target)])
         return record
     finally:
@@ -319,7 +319,7 @@ def read_expected_chroms(value):
 
 def _write_new(path, text):
     path = Path(path)
-    _refuse_existing([path])
+    refuse_existing([path])
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "x") as handle:
         handle.write(text)
@@ -364,7 +364,7 @@ def main(argv=None):
         if record["nan_weight_status"] == "CONDITIONAL":
             print(f"[WARN] {args.sample_id}: more bins lost their weight; the sample is CONDITIONAL at best")
     else:
-        _refuse_existing([args.out])
+        refuse_existing([args.out])
         record = measure_sample(args.sample_id, args.input, args.balanced, **options)
         _write_new(args.out, json.dumps(record, indent=2, allow_nan=False) + "\n")
 
