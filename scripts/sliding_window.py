@@ -239,7 +239,7 @@ def process_chromosome(gap_tsv_path, ln_oe_npz_path, outdir, chrom, sample,
             "genomic_start": ws,
             "genomic_end": we,
             "bin_start": int(bin_idx[0]),
-            "bin_end": int(bin_idx[-1]),
+            "bin_end": int(bin_idx[-1]) + 1,  # exclusive
         })
         window_id += 1
 
