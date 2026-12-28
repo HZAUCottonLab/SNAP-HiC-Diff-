@@ -6,9 +6,22 @@
 
 # KNN empirical p-values use the exact validated background for each scale.
 
+sys.path.insert(0, SCRIPT_DIR + "/scripts")
+from knn_background import read_sample_units, units_for
+
+# A relative path is resolved against the repository, like the scripts.
+SAMPLE_UNITS_FILE = os.path.join(SCRIPT_DIR, config["knn_empirical_pvalue"]["sample_units"])
+
+
+def exclusion_units(comparison):
+    """Both samples' units, removed from the background of this comparison."""
+    return ",".join(units_for(read_sample_units(SAMPLE_UNITS_FILE), get_pair_samples(comparison)))
+
+
 rule validate_knn_background:
     input:
         script=SCRIPT_DIR + "/scripts/validate_knn_background.py",
+        helper=SCRIPT_DIR + "/scripts/knn_background.py",
         background=lambda w: get_scale_value(w, "background_file"),
     output:
         audit=SCALE_ROOT + "/{scale}/audits/knn_background.json",
@@ -18,7 +31,7 @@ rule validate_knn_background:
         resolution=lambda w: get_scale_value(w, "resolution_bp"),
         window_bins=lambda w: get_scale_value(w, "window_bins"),
         step_bins=lambda w: get_scale_value(w, "step_bins"),
-        knn_k=config["knn_empirical_pvalue"]["knn_k"],
+        knn_k_cap=config["knn_empirical_pvalue"]["knn_k"],
     threads:
         4
     conda:
@@ -31,7 +44,7 @@ rule validate_knn_background:
           --resolution-bp {params.resolution} \
           --window-bins {params.window_bins} \
           --step-bins {params.step_bins} \
-          --knn-k {params.knn_k} --out "{output.audit}" > "{log}" 2>&1
+          --knn-k-cap {params.knn_k_cap} --out "{output.audit}" > "{log}" 2>&1
         """
 
 
@@ -39,11 +52,14 @@ rule knn_empirical_pvalue:
     """Compute empirical p-values for one comparison and scale."""
     input:
         script=SCRIPT_DIR + "/scripts/compute_knn_empirical_pvalue.py",
+        helper=SCRIPT_DIR + "/scripts/knn_background.py",
+        units=SAMPLE_UNITS_FILE,
         audit=rules.validate_knn_background.output.audit,
         background=lambda w: get_scale_value(w, "background_file"),
         merged=SCALE_ROOT + "/{scale}/window_compare/{comparison}/{comparison}_window_pair_metrics.tsv",
     output:
         enriched=SCALE_ROOT + "/{scale}/knn_empirical_pvalue/{comparison}/{comparison}_knn_enriched.tsv",
+        background=SCALE_ROOT + "/{scale}/knn_empirical_pvalue/{comparison}/{comparison}.background.json",
     log:
         SCALE_ROOT + "/{scale}/logs/knn_empirical_pvalue/{comparison}/knn_empirical_pvalue.log",
     benchmark:
@@ -54,6 +70,7 @@ rule knn_empirical_pvalue:
         resolution=lambda w: get_scale_value(w, "resolution_bp"),
         window_bins=lambda w: get_scale_value(w, "window_bins"),
         step_bins=lambda w: get_scale_value(w, "step_bins"),
+        exclude=lambda w: exclusion_units(w.comparison),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -64,6 +81,9 @@ rule knn_empirical_pvalue:
             --comparison "{wildcards.comparison}" \
             --input "{input.merged}" \
             --background "{input.background}" \
+            --sample-units "{input.units}" \
+            --exclude-accessions "{params.exclude}" \
+            --background-json "{output.background}" \
             --config config/config.yaml \
             --resolution-bp {params.resolution} \
             --window-bins {params.window_bins} \
