@@ -1,6 +1,6 @@
 # P0 修复与背景池规格
 
-- 版本：1.1.0，关闭 Gate 0 审计的 B1–B8，对照表见第 11 节。
+- 版本：1.1.1。1.1.0 关闭 Gate 0 审计的 B1–B8（第 11 节）；1.1.1 加入 Meltron 修复、KNN 初筛、顺式深度口径和外部样本登记（第 12 节）。前文与第 12 节不一致时，以第 12 节为准。
 - 基准提交：`a09cc62`；行号均以此为准。
 - 配套契约：`docs/benchmark/benchmark_contract.yaml`。两份文件冲突时以契约为准，并上报天枢。
 - 分工：Codex 按 TDD 实现（先提交失败测试），Antigravity 用自己的脚本审计。
@@ -67,7 +67,7 @@ if ((p[finite] < 0) | (p[finite] > 1)).any():
     raise ValueError("p-values outside [0, 1]")
 ```
 
-`fdr_mask` 用 `np.isfinite(q) & (q < threshold)`。
+1.1.1 起，q 只写入 `*_window_BH_descriptive` 列，不参与过滤；初筛规则见第 12.2 节。
 
 **TW 分数一并修改**：`tw_pvalue` 在 w125 有 22.7% 的窗口等于 0 **[实测]**，`-log10(max(p, 1e-30))` 全部封顶为 30，失去排序能力。改为：
 
@@ -89,7 +89,7 @@ if ((p[finite] < 0) | (p[finite] > 1)).any():
 | BH 含 `+inf`、`-inf`、−0.1 或 1.1 | 均抛 `ValueError` |
 | 查询行的协变量全部非有限 | `BallTree.query` 调用 0 次（mock 计数），行数不变，全 NaN，退出码 0 |
 | BH 无 NaN 的随机输入 | 与旧实现误差 < 1e-12 |
-| 全指标 NaN 的窗口 | 不进入 `fdr_mask`，也不进入 `select_final_windows` |
+| 全指标 NaN 的窗口 | 不通过 `screen_mask`，也不进入 `select_final_windows` |
 
 ---
 
@@ -684,36 +684,41 @@ shell:   ... --sample-units "{input.units}" --exclude-accessions "{params.exclud
 | 物种 | 每对窗口 w25 / w125 | w125 达到 5 万所需对数 | 结论 |
 |---|---|---|---|
 | 棉花 | 约 95.6k / 18.8k | 3 | 35 对，约 65.6 万窗口，充足 |
-| 人 Hi-C | 约 124.8k / 24.7k | 3 | 已登记 5 对，约 12.3 万窗口，待下载 |
-| 小鼠 Micro-C | 未测 | 预计 3 | 剔除后候选 6 对，待下载后核实 |
+| 人 Hi-C | 约 124.8k / 24.7k | 3 | 已下载并登记 6 对，w125 约 14.8 万窗口（按合并矩阵估计），背景未算 |
+| 小鼠 Micro-C | 未测 | 预计 3 | GEO 只有合并矩阵，现有 0 对 |
 | 果蝇 | 约 7k / 1.4k | 约 36 | **w125 不可行** |
 
 ### 6.3 各物种的池
 
-**人（Hi-C，甲醛交联、GATC 内切酶的 in situ）**：测试 HCT116 时剔除全部 HCT116 文库，仍有 5 对，超过下限 3 对。文件登记号于 2026-12-28 从 4DN 查得，完整清单在契约 `background.pools.human_hic`。
+**人（Hi-C，甲醛交联、GATC 内切酶的 in situ）**：测试 HCT116 时剔除全部 HCT116 文库，仍有 6 对，来自 5 个细胞系。文件登记号于 2026-12-28 从 4DN 查得，完整清单在契约 `background.pools.human_hic`。
 
-| 重复对 | 实验集 | pairs 文件约大小（GB） |
-|---|---|---|
-| GM12878 bio3 / bio5 | 4DNES3JX38V5 | 10.0 / 11.0 |
-| GM12878 bio6 / bio7 | 4DNES3JX38V5 | 5.0 / 3.7 |
-| IMR90 bio1 / bio2 | 4DNES1ZEJNRU | 13.6 / 8.3 |
-| K562 bio1 / bio2 | 4DNESI7DEJTM | 13.8 / 4.9 |
-| HFFc6 bio1 / bio2 | 4DNES2R6PUEK | 29.0 / 30.6 |
+| 重复对 | 实验集 | 顺式接触（M） | 深度比 |
+|---|---|---|---|
+| GM12878 bio3 / bio5 | 4DNES3JX38V5 | 397.1 / 376.5 | 1.05 |
+| GM12878 bio6 / bio7 | 4DNES3JX38V5 | 190.4 / 123.1 | **1.55** |
+| IMR90 bio1 / bio2 | 4DNES1ZEJNRU | 553.1 / 348.3 | **1.59** |
+| K562 bio1 / bio2 | 4DNESI7DEJTM | 548.4 / 154.1 | **3.56** |
+| HFFc6 bio1 / bio2 | 4DNES2R6PUEK | 1014.0 / 994.7 | 1.02 |
+| HAP1 bio2 / bio3（1.1.1 新增） | 4DNESUTEOMGQ | 112.9 / 114.1 | 1.01 |
 
-- 5 对未达 PASS 的 6 对，所以等级上限为 **CONDITIONAL**，p 值标"暂定"。
-- 文件大小只能粗估深度。每对都要数接触数，把较深的一侧降到 ≤1.10 倍，再重查窗口数；K562 会损失最多。
-- H1hESC 与 HFFc6 的 FA+DSG 重复对（4DNESX75DD7R、4DNESNMAAN97）交联方式不同，另列，不与上面 5 对合并。
-- **人类零对照：HCT116 RAD21 UT 的 bio1 对 bio2**（4DNES3QAGOZZ，约 20.1 / 16.1 GB，降采样到 ≤1.10）。它用于 E1 和等假阳性校准，以上述 5 对为背景；不得作为任何 HCT116 比较的背景。此前下载的 bio5、bio6 只有 810 万和 880 万接触，不能用。
+接触数取自 `MANIFEST.tsv` 的 `cis-only contacts`。
+
+- GM12878 的两对同属单位 `GM12878`，剔除时一起移除。
+- 测 HCT116 有 6 对，达到 PASS 的对数要求；最终等级还取决于降采样后的窗口数和留出零对照校准。测 H1hESC 对 HFFc6 时剩 5 对，上限仍为 **CONDITIONAL**。
+- 加粗的三对超过 1.10，要把较深的一侧降采样，再重查窗口数；K562 损失最多。HAP1 最浅，窗口数也要复查。
+- H1hESC 与 HFFc6 的 FA+DSG 重复对（4DNESX75DD7R、4DNESNMAAN97）交联方式不同，另列，不与上面 6 对合并。
+- **人类零对照：HCT116 RAD21 UT 的 bio1 对 bio2**（4DNES3QAGOZZ，顺式 1,026.6M / 717.9M，比值 1.43，降采样到 ≤1.10）。它用于 E1 和等假阳性校准，以上述 6 对为背景；不得作为任何 HCT116 比较的背景。此前下载的 bio5、bio6 只有 810 万和 880 万接触，不能用。
 - RAD21 的 E2、E3 按重复拆分，还需要 IAA 6 h 的 bio1、bio2（4DNESJV9TH8Q）。只下载 UT 不够。
 - 人 Micro-C 只有 H1hESC 与 HFF 的重复，H1hESC 对 HFFc6 剔除后剩 0 对，等级 FAIL。
 
-**小鼠**：GSE178982 是 **Micro-C**，不是 Hi-C（v1.0.0 写错）。它有 ΔCTCF、ΔRAD21、ΔWAPL、ΔYY1 四个系，各有 UT 与 IAA 重复。UT rep1/rep2 与 IAA rep1/rep2 共 8 对，剔除被测的系后剩 6 对，供小鼠 Micro-C 使用。IAA 重复的处理时长是否相同，Gate 1 须先核对。小鼠 Hi-C 没有登记同方案的背景，等级为 FAIL；mESC CTCF Hi-C 只跑 `no_knn_gate` 消融，标 `exploratory`。
+**小鼠**：GSE178982 是 **Micro-C**，不是 Hi-C（v1.0.0 写错）。它有 ΔCTCF、ΔRAD21、ΔWAPL、ΔYY1 四个系，各有 UT 与 IAA 重复。UT rep1/rep2 与 IAA rep1/rep2 共 8 对，剔除被测的系后剩 6 对。但 GEO 只存放合并矩阵，没有单重复矩阵，所以现在**没有可用的小鼠 Micro-C 背景，等级为 FAIL**，除非从原始 reads 重建。小鼠 Hi-C 只登记了 mESC CTCF UT bio1/bio2 一对（227.3M / 197.9M，比值 1.15），它与被测样本同属 `dCTCF`，只能作零对照，所以等级仍为 FAIL；mESC CTCF Hi-C 只跑 `no_knn_gate` 消融，标 `exploratory`。
 
 **果蝇（Micro-C，GSE171396）**：GEO 样本名 `yw1`、`yw2` 的 genotype 为 WT，对应 GSM5224834、GSM5224835。严格零重叠时，WT 与 SF1_del 全部不能进背景。可用 6 对：SF2_del、Dfd_3Ins、Scr_DTE、AntpDTE1、AntpII1、ScrEE。w25 约 4.2 万窗口，低于 5 万下限。处理办法：
 
 - KNN p 值不作正式报告，等级上限为 CONDITIONAL，标 `exploratory`。
 - 改用全局零分布（k = 全部背景窗口）与位点级等假阳性阈值。
-- 目前只见到 WT2 和 SF1_del2 被下载。它们能做重复一致性检查，不能做背景。**Codex 还需下载上述 6 对，共 12 个矩阵。**
+- 上述 6 对共 12 个矩阵已下载并登记。WT1、WT2、SF1_del1、SF1_del2 也已登记，它们只做重复一致性检查，不做背景。
+- 顺式深度比：Scr_DTE 1.09 合格；SF2_del 1.18、AntpDTE1 1.20、ScrEE 1.43、Dfd_3Ins 1.54、AntpII1 2.72，需降采样。
 
 ### 6.4 检查与分级 [规定]
 
@@ -721,11 +726,11 @@ shell:   ... --sample-units "{input.units}" --exclude-accessions "{params.exclud
 2. **支持域**：每个尺度 ≥95% 的查询窗口，EC、IB、SP 均在背景 1%–99% 分位内。逐协变量判定，结果记为 `in_box`；三者同时在域内的比例记为 `joint_in_box`，附 ≥90% 的参考线，只报告、不改等级。
 3. **距离**：查询的 KNN 中位距离与背景自身留一距离之比写入报告。HCT116 用棉花背景时，w25 到 w125 由 0.199 增到 1.418 **[实测]**。JSON 中 `R` 为两组逐窗口中位距离的中位数之比，`R_95` 为其 95% 分位之比；背景取 2,000 个窗口（固定种子）做留一。
 4. **均匀性**：留出零对照的 `P(p ≤ 0.05)` 在 0.03–0.07，逐指标、逐尺度检查；同时画 QQ 图。另按尺度报告五指标联合的 `P(任一 p ≤ 0.05)`；超过 0.15 时按 `amendment_policy` 讨论改用 min-P 或 Holm。
-5. **深度**：两矩阵顺式接触比 ≤1.10。EC、IB 来自 ICE 平衡后的均值，**不反映深度**，不能指望 KNN 自动匹配深度。
+5. **深度**：两矩阵顺式接触比 ≤1.10，顺式接触的定义见第 12.3 节。EC、IB 来自 ICE 平衡后的均值，**不反映深度**，不能指望 KNN 自动匹配深度。
 
 等级 PASS、CONDITIONAL、FAIL 的定义见契约 `background.tiers`。FAIL 时 KNN p 不得进入任何图表。
 
-**门控的已知问题**：`is_change_candidates.select_final_windows` 只要 5 个指标中任一 p<0.05 即通过，有多重检验膨胀。本轮不改规则，由等假阳性校准、`no_knn_gate` 消融和上面第 4 条的联合比例量化。
+**门控**：初筛只缩小范围，不作显著性声明，规则见第 12.2 节。它的多重检验膨胀由等假阳性校准、`no_knn_gate` 消融和上面第 4 条的联合比例量化。
 
 ### 6.5 是否要 20 kb 模式
 
@@ -789,7 +794,8 @@ DiffDomain 会在**输入文件旁**写 `{文件名}_{分辨率}k_{hicnorm}.cool
 | MSE、SSIM、Spearman、NCC | Bug 2、3 |
 | `tw_statistic`、`tw_pvalue` | Bug 4 |
 | 协变量 EC/IB/SP | 窗口 QC 变化，须重算确认 |
-| KNN p、FDR、候选区、Meltron 区间 | 上述全部与 Bug 1 |
+| KNN p、描述性 BH、候选区 | 上述全部与 Bug 1；初筛规则改变（第 12.2 节） |
+| Meltron 区间与得分 | 终点多 1 bin、`Inf`、得分随候选数变化（第 12.1 节） |
 | 主位点、`point_state`、聚合图 | 第 5 节 |
 
 不受影响：raw 与 ICE cool、`*_oe.npz`、CWorld IS 轨道、3DNetMod 边界。
@@ -830,10 +836,10 @@ DiffDomain 会在**输入文件旁**写 `{文件名}_{分辨率}k_{hicnorm}.cool
 
 ## 10. 尚未验证
 
-- 修复代码未实现，也未在真实全流程上跑过。SSIM、平滑、TW 和方向规则只在原型脚本中验证。
+- 修复代码已实现并有合成数据测试，但未在真实全流程上跑过。
 - δ、0.30 门槛和 support 0.5 尚未用独立零对照校准。τ 尚未在未曝光数据上确认。
-- 人类 5 对、小鼠 6 对背景都未下载；降采样后的窗口数、支持域和均匀性未知。
-- 小鼠 Hi-C 与人 Micro-C 没有合格背景，这是已知缺口。
+- 人类 6 对、果蝇 6 对已下载，背景未算；降采样后的窗口数、支持域和均匀性未知。
+- 小鼠 Hi-C、小鼠 Micro-C 与人 Micro-C 没有合格背景，这是已知缺口。
 - DiffDomain 的 `--hicnorm` 取值与 `hicFindTADs` 参数尚未在本项目数据上试过。
 - 人、小鼠的窗口数取自合并矩阵；单重复矩阵的有效窗口可能更少。
 - 短 gap 行内的有限像素仍被当作可信值，是否应屏蔽留待 Gate 2 评估。
@@ -850,3 +856,69 @@ DiffDomain 会在**输入文件旁**写 `{文件名}_{分辨率}k_{hicnorm}.cool
 | B6 | 全 NaN 查询、显式 0、SSIM 掩膜与短窗、bin 切片与低深度 | 1、2.1、3.2、4.3 | — |
 | B7 | 加 `cooltools_delta_BS`；4 kb 压力测试 | 6.5、6.6 | `tools.cooltools_delta_BS`、`native_4kb.competitor_stress_test` |
 | B8 | 人类 5 对背景；4 kb 去重与 gap 规则；环境与隔离 | 6.3、6.6、6.7 | `background.pools.human_hic`、`native_4kb`、`gap_bin_rule`、`environment` |
+
+## 12. 1.1.1 的变更
+
+### 12.1 Meltron [规定]
+
+运行的是 `scripts/vendor/meltron/Meltron.R`，由上游 `ad3461e` 原文件加补丁得到，补丁清单见同目录的 `UPSTREAM.md`。`env/Meltron` 子模块只作来源记录，不必初始化。
+
+| 项 | 规定 |
+|---|---|
+| 线程 | 规则传 `{threads}`，`meltron.cores` 由 20 降为 4。线程数不改变结果 |
+| 区间 | 半开。`start_bin = floor(start/r)·r`，`end_bin = ceil(end/r)·r`。`start < 0` 或 `end ≤ start` 时报错。坐标用双精度计算，写出时不含 `e+` |
+| 检验数 | `--n-tests` 必填，取自 `*_screen.json`，即该比较、该尺度至少有一个有限 KNN p 的窗口数。检验数或区间数为 0 时只写表头 |
+| 得分 | `max(0, 2mn/(m+n)·D²/ln10 − log10(n_tests))`，m、n 为去除 NA 后的数目，D 为单侧 KS 统计量。缺失过多时为 NA，不会出现 `Inf` |
+| 终点核对 | Meltron 终点必须等于窗口终点。只有染色体末端窗口可以相差不到 1 个 bin |
+
+统一使用渐近 KS 公式。原脚本在 `m·n < 10000` 时用精确算法，所以小区间的得分会有小差别。
+
+**得分只是描述性过滤指标，不是有效 p 值**：KS 把嵌套尺度和重叠 bin 当成独立样本。列名因此由 `meltron_is_significant` 改为 `meltron_passes_filter`，阈值仍为 5.0。不得写"Meltron 显著"。
+
+### 12.2 KNN 初筛 [规定]
+
+```yaml
+candidate_screen: {pvalue_threshold: 0.05, min_metrics: 1}   # 唯一来源
+```
+
+- 规则只在 `scripts/knn_screen.py` 的 `screen_mask` 中实现：5 个 KNN p 值里至少 `min_metrics` 个**严格小于** `pvalue_threshold` 即通过。NaN 不计入。列数不是 5 个，或 p 值超出 [0, 1]，都报错。
+- `prepare_meltron_intervals.py` 与 `build_is_change_candidates.py` 使用同一函数，参数都由规则从 `candidate_screen` 传入。
+- 通过初筛的窗口必须与 Meltron 表完全一致，否则抛 `ValueError`。原来的内连接会静默丢弃差异。
+- 旧键 `is_change.raw_knn_pvalue_threshold` 和 `meltron.min_significant` 出现时报错，并指出新键。
+- `knn_significant_heatmap.pvalue_threshold` 只控制绘图。
+
+**原因**：窗口级 BH 有断崖。w25 约有 9.2 万个窗口，k=10,000 时，至少要有 184 个窗口同时达到最小 p 值，才会有窗口通过 0.05。301 个样本的 45,150 对比较中，24,061 对在五个尺度上全空 **[审计实测]**。
+
+**代价**：`H1398_vs_L134` 的 w25 通过窗口由 3,101 个增至 22,502 个，占 24.5% **[审计实测]**。Gate 2 须记录合并候选区的基因组覆盖占比和中位长度，防止候选区过宽。位点级确证 FDR 尚未定案，不属于 1.1.1。
+
+### 12.3 深度只用顺式接触 [规定]
+
+**定义**：`cis_contacts` 是 raw 上三角计数之和，含主对角线，只计 `chrom(bin1) == chrom(bin2)` 的像素。
+
+- **禁止**用全基因组 `.cool` 或 `.mcool` 的 `attrs["sum"]`，它包含跨染色体接触。单染色体 `.raw.cool` 只有顺式像素，26 条染色体相加即为全基因组顺式接触数。
+- 抽稀时，一个样本的所有染色体用同一个概率 `p = D_target / D_genome`。
+
+按统一口径得到的数值 **[审计实测]**：
+
+| 数据 | 顺式接触（M） |
+|---|---|
+| 棉花 72 份单重复 | 242.1–548.6，中位 417.3 |
+| 棉花 301 份合并样本 | 203.8–1,018.4，中位 369.4 |
+| `H1398` / `L134` 合并 | 934.4 / 831.5，约为背景中位的 2.1 倍 |
+
+301 份合并样本中有 231 份（76.7%）**浅于**背景中位。1.1.1 草案曾把合并样本的顺式加跨染色体总数与单重复的顺式数相比，得出相反结论，已更正。
+
+### 12.4 公共深度 D* 与背景重算 [待定]
+
+- 建议棉花 `D* = 300M` 顺式接触：36 个品系保留 32 个，6 个试点全部保留，`H1398_vs_L134` 剩 24 个校准对。
+- 这个值**只用于棉花**。其他物种按物种或每 Mb 接触密度另定。
+- **Home 确认 D* 之前不重算 `background_pool/`。** 确认后，等影响背景的代码全部冻结在同一提交，再直接在 D* 上重算一次。
+
+### 12.5 外部样本登记
+
+- 来源：`data/benchmark_external/MANIFEST.tsv`，109 行，36 个 `.mcool`，SHA-256 为
+  `d18ee641549004381819e34cce90d8fa5a97967c7ad27056bc8395f2c686b0cb`。目录只读。
+- `config/benchmark_sample_units.tsv` 新增 38 行：人 18、小鼠 4、果蝇 16。其中 `WT1`（GSM5224834）和 `SF1_del1`（GSM5224836）不在清单中，文件在 `data/benchmarks/12_drosophila_microc_batut2022/`。
+- `library_ids` 用分号连接文件登记号，可与清单的 `accession` 列对应。同一登记号不会出现在两行。
+- 单位按细胞系或基因型划分，包括全部文库：HCT116 的 UT 与 IAA 共用 `HCT116`；GM12878 的四个重复共用 `GM12878`。
+- HCT116 UT 的 bio5、bio6 只有 600 万和 710 万顺式接触，登记只为防止泄漏，仍不可使用。

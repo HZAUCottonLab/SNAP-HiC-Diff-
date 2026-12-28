@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.0
+  version: 1.1.1
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -282,7 +282,7 @@ samples:
     tier1_perturbation:
       - {comparison: Human_HCT116_RAD21_UT_vs_IAA, expected: mostly weakened}
       - {comparison: Mouse_mESC_CTCF_UT_vs_IAA_HiC, expected: mostly weakened, limit: no matched Hi-C background is registered (see background.pools.mouse_hic)}
-      - {comparison: Mouse_mESC_RAD21_UT_vs_IAA_MicroC, expected: mostly weakened, series: GSE178982, role: unexposed confirmation of tau, status: pending_download}
+      - {comparison: Mouse_mESC_RAD21_UT_vs_IAA_MicroC, expected: mostly weakened, series: GSE178982, role: unexposed confirmation of tau, status: "pooled matrices downloaded; no replicate matrices are deposited, so there are no replicate folds"}
       - {comparison: Mouse_mESC_CTCF_UT_vs_AID_MicroC, expected: mostly weakened, depth_action: downsample AID 2.06B to UT 0.57B}
       - {comparison: Drosophila_WT1_vs_SF1del1_MicroC, expected: single-site loss}
     tier2_protocol_and_development:
@@ -313,6 +313,7 @@ samples:
       verified: 2026-12-28, all 72 x 26 raw and ice files exist
       use: read-only; null pairs, both H1398_vs_L134 folds, downsampling (from raw) and re-balancing
     cotton_merged_12d:
+      depth_note: attrs sum of these files is cis plus trans, about 1.5 times the cis contacts; never compare it with a replicate cis count
       path: "/share/home/xhhuang24/biodata/pan_3Dgenome/HiC_result/12D/mcool_2k_4k_10k_20k_40k_100k/{accession}.mcool"
       resolutions_bp: [2000, 4000, 10000, 20000, 40000, 100000]
       verified: 2026-12-28, 301 files with this exact list, all 36 accessions present, no 8000 level
@@ -325,6 +326,14 @@ samples:
       IAA_6h: {experiment_set: 4DNESJV9TH8Q, bio1: [4DNFIR7Q949M, 4DNFIQA9LNI9, 4DNFI7NWWWNA], bio2: [4DNFI5HOVNFS, 4DNFICOPDAE8, 4DNFIIMOHDU7, 4DNFIL7KMTWP]}
       use: E2 and E3 replicate folds; both UT and IAA_6h are required
       unusable: HCT116 UT bio5 and bio6 (8.1M and 8.8M contacts)
+  external_inputs:
+    manifest: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/data/benchmark_external/MANIFEST.tsv
+    manifest_sha256: d18ee641549004381819e34cce90d8fa5a97967c7ad27056bc8395f2c686b0cb
+    manifest_rows: 109
+    mcool_files: 36
+    use: read-only
+    lookup: the accession column after the slash equals library_ids in config/benchmark_sample_units.tsv, with + written as ;
+    registered_outside_this_manifest: {WT1: GSM5224834, SF1_del1: GSM5224836, location: data/benchmarks/12_drosophila_microc_batut2022}
   snap_run_mode:
     config: {tad.enabled: false, is_boundary_annotation.enabled: false, is_boundary_annotation.permutation.enabled: false, locus_heatmap.enabled: false}
     scope: every benchmark run in every species, so that all species use the same classifier path
@@ -334,17 +343,55 @@ samples:
     tuning_data: [six cotton pilot null pairs, HCT116 chr19]
     rule: tuning data are excluded from full-plan confirmatory estimates; every other unit is evaluated once
   depth_matching:
+    unit: cis contacts
+    cis_contacts_definition: >-
+      Sum of raw upper-triangle counts, main diagonal included, over pixels with chrom(bin1) == chrom(bin2).
+      Per-chromosome .raw.cool files hold cis pixels only, so their sums add up to it.
+    forbidden_source: attrs sum of a genome-wide .cool or .mcool, which also counts trans contacts
+    downsampling_probability: one value D_target / D_genome for all chromosomes of a sample
+    common_depth_D_star:
+      status: proposed; waits for confirmation by Home
+      cotton_cis_contacts: 300000000
+      effect: 32 of 36 accessions and all 6 tuning accessions stay; 24 calibration pairs remain for H1398_vs_L134
+      scope: cotton only; other species need their own value, set per species or per evaluable Mb
     max_cis_depth_ratio: 1.10
     action: binomially downsample raw counts of the deeper matrix, then re-balance
     reason: absent pixels are depth dependent (cotton 48% vs human 13-26% at 400-500 kb)
 
+candidate_gate:
+  status: locked
+  knn_screen:
+    source: candidate_screen in config/config.yaml; no rule or script holds its own copy
+    implementation: scripts/knn_screen.py, used by interval preparation and by candidate selection
+    values: {pvalue_threshold: 0.05, min_metrics: 1}
+    rule: >-
+      A window passes when at least min_metrics of its five raw empirical p-values are strictly below
+      pvalue_threshold. Missing p-values never count.
+    meaning: narrows the search; it is not a significance claim
+    window_level_bh: descriptive columns *_window_BH_descriptive only; never a filter
+    consistency: the Meltron table holds exactly the screened windows, otherwise the run aborts
+  meltron:
+    implementation: scripts/vendor/meltron/Meltron.R, upstream ad3461e plus the patches listed in UPSTREAM.md
+    interval_rule: half-open; start = floor(start/r)*r, end = ceil(end/r)*r
+    score: "max(0, 2mn/(m+n) * D^2 / ln(10) - log10(n_tests)), D the one-sided KS statistic, m and n without NA"
+    n_tests: windows of the comparison and scale with at least one finite KNN p-value, from *_screen.json
+    score_threshold: 5.0
+    meaning: descriptive filter, not a valid p-value; never write that a window is Meltron significant
+  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.1
+
 background:
   status: locked
+  rebuild:
+    status: blocked
+    waits_for: [confirmation of common_depth_D_star by Home, all code that changes background values frozen at one commit]
+    rule: the pool is rebuilt once, directly at D_star; results from the existing pool are not confirmatory
   sample_overlap_allowed: 0
   exclusion_unit: accession or cell line and genotype, all libraries
   exclusion_map:
     file: config/benchmark_sample_units.tsv
     columns: [sample_id, exclusion_unit, species, protocol, bio_rep, library_ids]
+    registered: {cotton: 373, human: 18, mouse: 4, drosophila: 16}
+    library_ids_rule: accessions joined by semicolons; the same accession never appears in two rows
     rule: exact lookup of sample_id; a sample missing from the map or listed twice aborts the run; names are never parsed
   code_version_rule: query and background use the same code hash; a mismatch aborts the run
   single_source_rule: background_pool runs the scripts of the main repository at one frozen commit; its private copies are not used
@@ -367,46 +414,67 @@ background:
     cotton: {pairs: 36, status: available}
     human_hic:
       protocol: in situ Hi-C, formaldehyde, GATC cutter (MboI or DpnII)
-      status: pending_download
+      status: downloaded and registered on 2026-12-28; background not computed
       source: 4DN pairs files; accessions read from the 4DN portal on 2026-12-28
-      pairs_without_hct116: 5
+      pairs_without_hct116: 6
+      independent_units: 5  # GM12878 gives two pairs and leaves as one unit
       registered_pairs:
-        - {id: GM12878_bio3_bio5, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFI24MDDBZ, 4DNFIATMYDMG], b: [4DNFIROARX7U, 4DNFI1CMC4NQ]}
-        - {id: GM12878_bio6_bio7, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFIFQL2K6N], b: [4DNFI7ICGXY9, 4DNFIXR9BRGT]}
-        - {id: IMR90_bio1_bio2, exclusion_unit: IMR90, experiment_set: 4DNES1ZEJNRU, a: [4DNFIW2BKSNF, 4DNFIH1ZQWOM, 4DNFIGSQVM9I, 4DNFIMU9T2QI, 4DNFIAAUZ7EP], b: [4DNFIPAEWHQC, 4DNFIHUVCM35]}
-        - {id: K562_bio1_bio2, exclusion_unit: K562, experiment_set: 4DNESI7DEJTM, a: [4DNFI9G9FRJJ, 4DNFI4DGNY7J], b: [4DNFIRHH2E7D, 4DNFID8N3SCC, 4DNFIKFV5Y88, 4DNFI7CIF2JL]}
-        - {id: HFFc6_bio1_bio2, exclusion_unit: HFFc6, experiment_set: 4DNES2R6PUEK, a: [4DNFIAIBSEAG], b: [4DNFI7HPMW1O]}
+        - {id: GM12878_bio3_bio5, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFI24MDDBZ, 4DNFIATMYDMG], b: [4DNFIROARX7U, 4DNFI1CMC4NQ], cis_contacts_m: [397.1, 376.5], cis_ratio: 1.05}
+        - {id: GM12878_bio6_bio7, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFIFQL2K6N], b: [4DNFI7ICGXY9, 4DNFIXR9BRGT], cis_contacts_m: [190.4, 123.1], cis_ratio: 1.55}
+        - {id: IMR90_bio1_bio2, exclusion_unit: IMR90, experiment_set: 4DNES1ZEJNRU, a: [4DNFIW2BKSNF, 4DNFIH1ZQWOM, 4DNFIGSQVM9I, 4DNFIMU9T2QI, 4DNFIAAUZ7EP], b: [4DNFIPAEWHQC, 4DNFIHUVCM35], cis_contacts_m: [553.1, 348.3], cis_ratio: 1.59}
+        - {id: K562_bio1_bio2, exclusion_unit: K562, experiment_set: 4DNESI7DEJTM, a: [4DNFI9G9FRJJ, 4DNFI4DGNY7J], b: [4DNFIRHH2E7D, 4DNFID8N3SCC, 4DNFIKFV5Y88, 4DNFI7CIF2JL], cis_contacts_m: [548.4, 154.1], cis_ratio: 3.56}
+        - {id: HFFc6_bio1_bio2, exclusion_unit: HFFc6, experiment_set: 4DNES2R6PUEK, a: [4DNFIAIBSEAG], b: [4DNFI7HPMW1O], cis_contacts_m: [1014.0, 994.7], cis_ratio: 1.02}
+        - {id: HAP1_bio2_bio3, exclusion_unit: HAP1, experiment_set: 4DNESUTEOMGQ, a: [4DNFISQCBGL1], b: [4DNFIMYACUIM], cis_contacts_m: [112.9, 114.1], cis_ratio: 1.01}
       hct116_null_pair:
         id: HCT116_RAD21_UT_bio1_bio2
         exclusion_unit: HCT116
         files: see samples.authoritative_inputs.rad21_replicates.UT
-        role: human null comparison for E1 and equal_fpr, scored against the 5 pairs above
+        cis_contacts_m: [1026.6, 717.9]
+        cis_ratio: 1.43
+        role: human null comparison for E1 and equal_fpr, scored against the 6 pairs above
         never: background for any HCT116 comparison
       other_protocol_pairs:
         protocol: FA+DSG DpnII, not pooled with the pairs above
         pairs:
           - {id: H1hESC_FADSG_bio1_bio2, exclusion_unit: H1hESC, experiment_set: 4DNESX75DD7R, a: [4DNFIJXKC55S], b: [4DNFIS3MFEWL]}
           - {id: HFFc6_FADSG_bio1_bio2, exclusion_unit: HFFc6, experiment_set: 4DNESNMAAN97, a: [4DNFIYL4411E], b: [4DNFIIQGAGKJ]}
-      usable_pairs: {Human_HCT116_RAD21_UT_vs_IAA: 5, Human_H1hESC_vs_HFFc6_HiC: 4}
-      tier_ceiling: CONDITIONAL (5 pairs, PASS needs 6)
+      usable_pairs: {Human_HCT116_RAD21_UT_vs_IAA: 6, Human_H1hESC_vs_HFFc6_HiC: 5}
+      tier_ceiling:
+        Human_HCT116_RAD21_UT_vs_IAA: PASS is possible (6 pairs), subject to the window minima after depth matching and to the held-out null calibration
+        Human_H1hESC_vs_HFFc6_HiC: CONDITIONAL (5 pairs, PASS needs 6)
       depth_action: downsample the deeper replicate of each pair to a ratio <= 1.10; window minima are rechecked afterwards
     human_microc:
       tier: FAIL
       reason: only H1hESC and HFF replicates are registered, and H1hESC_vs_HFFc6 excludes both
     mouse_microc:
       series: GSE178982
-      status: pending_download
+      tier: FAIL
+      status: >-
+        GEO deposits pooled matrices only, so no replicate pair exists. mESC_RAD21_UT_pool (GSM5402695-GSM5402696)
+        and mESC_RAD21_AID_pool (GSM5402697-GSM5402700) are registered as merged samples.
+      needed_for_a_background: replicate matrices rebuilt from the raw reads
       candidate_units: [dCTCF, dRAD21, dWAPL, dYY1]
       candidate_pairs: UT rep1/rep2 and IAA rep1/rep2 within each unit (8 pairs, 6 after excluding the tested unit)
       gate_1_check: confirm that IAA replicates share one treatment time before pairing them
     mouse_hic:
       tier: FAIL
-      reason: no matched replicate series is registered; GSE178982 is Micro-C and cannot be used for Hi-C
+      reason: >-
+        The only registered replicate pair, mESC_CTCF_UT bio1/bio2 (4DNES87HWQAX), belongs to unit dCTCF, the tested
+        unit. GSE178982 is Micro-C and cannot be used for Hi-C.
+      null_pair: {id: mESC_CTCF_UT_bio1_bio2, exclusion_unit: dCTCF, cis_contacts_m: [227.3, 197.9], cis_ratio: 1.15, role: null comparison only}
     drosophila_microc:
       series: GSE171396
       null_genotypes_for_wt_vs_sf1: [SF2_del, Dfd_3Ins, Scr_DTE, AntpDTE1, AntpII1, ScrEE]
       tier_ceiling: CONDITIONAL
-      status: "pending_download (only WT2 and SF1_del2 seen on 2026-12-28; neither is overlap-free)"
+      status: downloaded and registered on 2026-12-28; background not computed
+      registered_pairs:
+        - {exclusion_unit: SF2_del, samples: [SF2_del1, SF2_del2], cis_contacts_m: [156.7, 184.5], cis_ratio: 1.18}
+        - {exclusion_unit: Dfd_3Ins, samples: [Dfd_3Ins_1, Dfd_3Ins_2], cis_contacts_m: [286.7, 186.5], cis_ratio: 1.54}
+        - {exclusion_unit: Scr_DTE, samples: [Scr_DTE_1, Scr_DTE_2], cis_contacts_m: [194.8, 179.2], cis_ratio: 1.09}
+        - {exclusion_unit: AntpDTE1, samples: [AntpDTE1_1, AntpDTE1_2], cis_contacts_m: [185.3, 222.7], cis_ratio: 1.2}
+        - {exclusion_unit: AntpII1, samples: [AntpII1_1, AntpII1_2], cis_contacts_m: [242.6, 89.3], cis_ratio: 2.72}
+        - {exclusion_unit: ScrEE, samples: [ScrEE1, ScrEE2], cis_contacts_m: [214.0, 149.4], cis_ratio: 1.43}
+      tested_genotypes: {WT: [WT1, WT2], SF1_del: [SF1_del1, SF1_del2], rule: never background for a WT or SF1_del comparison}
 
 operating_points:
   status: locked
@@ -660,3 +728,17 @@ changelog:
       benchmark runs; cotton inputs, human replicate pairs and tool versions registered; explicit exclusion map;
       cooltools_delta_BS and a 4 kb stress test added; native_4kb duplicate and gap rules added. Additions beyond the
       audit: hicFindTADs as neutral domain caller, mESC RAD21 Micro-C as confirmation, GSE178982 corrected to Micro-C.
+  - version: 1.1.1
+    date: 2026-12-28
+    approved_by: tianshu_coordinator, by dispatch of the Wave 7 task
+    note: >-
+      Window-level BH is replaced by a raw p-value screen, because with k = 10000 at least 184 windows at the
+      p-value floor were needed before any could pass. Exposure: pass counts of the 301-accession cotton cohort
+      and of H1398_vs_L134 had been seen before this change, so neither is unexposed evidence for the screen.
+      The values 0.05 and 1 and the Meltron threshold 5.0 were in the configuration before and were not tuned.
+      The Meltron script is vendored and patched: half-open intervals, fixed n_tests, log-scale finite scores,
+      working thread option. Depth is defined on cis contacts; v1.1.1 drafts had compared cis plus trans of merged
+      matrices with cis of replicates. HAP1 bio2/bio3 becomes the sixth human pair without HCT116. The external
+      human, mouse and Drosophila samples are registered, and the external manifest is pinned by SHA-256. GSE178982
+      has no replicate matrices, so mouse Micro-C has no background. The background pool is not rebuilt until Home
+      confirms D_star.
