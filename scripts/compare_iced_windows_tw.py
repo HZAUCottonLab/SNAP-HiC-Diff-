@@ -133,9 +133,8 @@ def process_single_window(row, chrom, sample_a, sample_b, resolution, outdir, mi
     mat_b = fetch_ice_matrix(sample_b, chrom, win_start, win_end, resolution, outdir)
 
     if mat_a.shape != mat_b.shape:
-        min_n = min(mat_a.shape[0], mat_b.shape[0])
-        mat_a = mat_a[:min_n, :min_n]
-        mat_b = mat_b[:min_n, :min_n]
+        raise ValueError(
+            f"{chrom}:{win_start}-{win_end} matrices differ in shape: {mat_a.shape} and {mat_b.shape}")
 
     n = mat_a.shape[0]
     if n < min_nbin:

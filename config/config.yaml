@@ -85,7 +85,9 @@ knn_empirical_pvalue:
     - {resolution_bp: 4000, window_bins: 75, step_bins: 15, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/300kb/window_compare/HiC_window_background.tsv"}
     - {resolution_bp: 4000, window_bins: 100, step_bins: 20, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/400kb/window_compare/HiC_window_background.tsv"}
     - {resolution_bp: 4000, window_bins: 125, step_bins: 25, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/500kb/window_compare/HiC_window_background.tsv"}
-  knn_k: 10000
+  knn_k: 10000                      # upper limit; k = min(knn_k, max(1000, 2% of the background windows))
+  background_mode: "knn"            # global_null compares with every background window (exploratory)
+  sample_units: "config/benchmark_sample_units.tsv"   # sample_id -> exclusion_unit, looked up exactly
   knn_metric: "euclidean"
   scaler: "robust"
   score_columns:
@@ -97,7 +99,7 @@ knn_empirical_pvalue:
   derive_scores:
     d_SSIM: "1 - SSIM"
     d_Spearman: "1 - Spearman"
-    tw_score: "-log10(max(tw_pvalue, 1e-30))"
+    tw_score: "tw_statistic"
     d_NCC: "1 - NCC"
   pvalue_direction:
     MSE: "greater"

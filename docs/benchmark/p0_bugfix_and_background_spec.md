@@ -639,7 +639,7 @@ SNAP 的基准调用读自 `{comparison}_is_change_loci.tsv` 的 `boundary_state
 1. 新增参数 `--sample-units config/benchmark_sample_units.tsv`，列为 `sample_id, exclusion_unit, species, protocol, bio_rep, library_ids`。背景与查询的样本名都在此表中**精确查找** `exclusion_unit`，不解析名称。所以 `HIC008`、`yw1`、`SF2_del`、`H1hESC_MicroC` 与 `H1398_rep1` 走同一条路径。样本缺失或重复登记时报错，并列出样本名。`--exclude-accessions` 的值就是 `exclusion_unit`。
 2. 任一侧属于剔除名单的行全部删除，**先删除，再拟合 scaler 与 BallTree**。
 3. 名单中的单位若不在映射表中，报错，防止拼写错误造成泄漏。在映射表中但背景里没有它的行，属正常（如 HCT116），记 0 行。
-4. 在输出旁写 `*.background.json`：剔除名单及各自行数、剩余单位与对数、行数 N、k、剔除比例、等级、背景文件与映射表校验和、代码哈希。
+4. 在输出旁写 `*.background.json`：剔除名单及各自行数、剩余单位与对数、行数 N、k、剔除比例、等级、背景文件与映射表校验和、代码哈希。单次比较无法检查留出零对照，所以脚本最高只写 CONDITIONAL；`pass_eligible` 表示除校准外的 PASS 条件都已满足。
 5. 查询样本的单位未列入剔除名单时报错；`--allow-overlap` 仅供回归测试。
 
 **`rules/knn_empirical_pvalue.smk` 的改动**（`rule knn_empirical_pvalue`，`:32-69`）：
@@ -718,8 +718,8 @@ shell:   ... --sample-units "{input.units}" --exclude-accessions "{params.exclud
 ### 6.4 检查与分级 [规定]
 
 1. **样本重叠**：交集为空。
-2. **支持域**：每个尺度 ≥95% 的查询窗口，EC、IB、SP 均在背景 1%–99% 分位内。
-3. **距离**：查询的 KNN 中位距离与背景自身留一距离之比写入报告。HCT116 用棉花背景时，w25 到 w125 由 0.199 增到 1.418 **[实测]**。
+2. **支持域**：每个尺度 ≥95% 的查询窗口，EC、IB、SP 均在背景 1%–99% 分位内。逐协变量判定，结果记为 `in_box`；三者同时在域内的比例记为 `joint_in_box`，附 ≥90% 的参考线，只报告、不改等级。
+3. **距离**：查询的 KNN 中位距离与背景自身留一距离之比写入报告。HCT116 用棉花背景时，w25 到 w125 由 0.199 增到 1.418 **[实测]**。JSON 中 `R` 为两组逐窗口中位距离的中位数之比，`R_95` 为其 95% 分位之比；背景取 2,000 个窗口（固定种子）做留一。
 4. **均匀性**：留出零对照的 `P(p ≤ 0.05)` 在 0.03–0.07，逐指标、逐尺度检查；同时画 QQ 图。另按尺度报告五指标联合的 `P(任一 p ≤ 0.05)`；超过 0.15 时按 `amendment_policy` 讨论改用 min-P 或 Holm。
 5. **深度**：两矩阵顺式接触比 ≤1.10。EC、IB 来自 ICE 平衡后的均值，**不反映深度**，不能指望 KNN 自动匹配深度。
 

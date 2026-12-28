@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import tempfile
 
+from knn_background import MIN_WINDOWS, dynamic_k
+
 
 IDENTITY_COLUMNS = ("comparison", "chrom", "window_start", "window_end")
-NUMERIC_COLUMNS = ("EC", "IB", "SP", "MSE", "SSIM", "Spearman", "tw_pvalue", "NCC")
+NUMERIC_COLUMNS = ("EC", "IB", "SP", "MSE", "SSIM", "Spearman", "tw_statistic",
+                   "tw_pvalue", "NCC")
 REQUIRED_COLUMNS = (*IDENTITY_COLUMNS, *NUMERIC_COLUMNS)
 
 
@@ -25,9 +28,10 @@ def positive_integer(value: str) -> int:
     return integer
 
 
-def validate_background(path: Path, scale, knn_k: int) -> dict:
-    if type(knn_k) is not int or knn_k <= 0:
-        raise ValueError("knn_k must be a positive integer")
+def validate_background(path: Path, scale, knn_k_cap: int) -> dict:
+    """Check the whole pool of one scale, before any unit is excluded."""
+    if type(knn_k_cap) is not int or knn_k_cap <= 0:
+        raise ValueError("knn_k_cap must be a positive integer")
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"background is missing or empty: {path}")
 
@@ -88,9 +92,10 @@ def validate_background(path: Path, scale, knn_k: int) -> dict:
 
     if row_count == 0:
         raise ValueError(f"background has no data rows: {path}")
-    if valid_knn_rows < knn_k:
+    k = dynamic_k(valid_knn_rows, knn_k_cap)
+    if valid_knn_rows < k:
         raise ValueError(
-            f"valid KNN rows {valid_knn_rows} is smaller than knn_k {knn_k}"
+            f"valid KNN rows {valid_knn_rows} is smaller than k {k}"
         )
     return {
         "background_file": str(path.resolve()),
@@ -101,6 +106,8 @@ def validate_background(path: Path, scale, knn_k: int) -> dict:
         "step_size_bp": step_size,
         "row_count": row_count,
         "valid_knn_rows": valid_knn_rows,
+        "dynamic_k": k,
+        "meets_window_minimum": valid_knn_rows >= MIN_WINDOWS,
         "observed_window_lengths_bp": sorted(observed_lengths),
     }
 
@@ -126,7 +133,7 @@ def main():
     parser.add_argument("--resolution-bp", required=True, type=positive_integer)
     parser.add_argument("--window-bins", required=True, type=positive_integer)
     parser.add_argument("--step-bins", required=True, type=positive_integer)
-    parser.add_argument("--knn-k", required=True, type=int)
+    parser.add_argument("--knn-k-cap", required=True, type=int)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     scale = {
@@ -136,7 +143,7 @@ def main():
         "step_bins": args.step_bins,
         "step_size_bp": args.resolution_bp * args.step_bins,
     }
-    audit = validate_background(args.background, scale, args.knn_k)
+    audit = validate_background(args.background, scale, args.knn_k_cap)
     atomic_json(audit, args.out)
     print(
         f"[OK] r{args.resolution_bp} w{args.window_bins}: "

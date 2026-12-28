@@ -155,7 +155,7 @@ def plan(tmp_path):
             Path(preset["file"]).touch()
         (work / "config" / "config.yaml").write_text(yaml.safe_dump(config))
         done = subprocess.run(
-            ["snakemake", "-n", "-s", str(REPO / "Snakefile"),
+            ["snakemake", "-n", "-p", "-s", str(REPO / "Snakefile"),
              "--configfile", "config/config.yaml", "--", *targets],
             cwd=work, capture_output=True, text=True,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "XDG_CACHE_HOME": str(tmp_path / "cache")})
@@ -170,6 +170,10 @@ def test_benchmark_mode_plans_calls_without_3dnetmod(plan):
     assert {"compute_is", "call_is_change_loci"} & rules, text
     assert "call_is_change_loci" in rules
     assert not rules & (NETMOD_RULES | ANNOTATION_RULES)
+    # Both samples' units leave the background without being written anywhere by hand.
+    assert '--exclude-accessions "H1398,L134"' in text
+    assert "config/benchmark_sample_units.tsv" in text and "H1398_vs_L134.background.json" in text
+    assert "--knn-k-cap 10000" in text
 
 
 def test_default_mode_plans_3dnetmod_at_4_and_20_kb_only(plan):
