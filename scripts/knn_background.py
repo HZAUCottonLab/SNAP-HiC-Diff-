@@ -1,6 +1,7 @@
 """Leakage-free KNN background: sample units, dynamic k, tiers and diagnostics."""
 
 import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,12 @@ MAX_DROPPED_FRACTION = 0.20
 MIN_IN_BOX = 0.95
 MIN_JOINT_IN_BOX = 0.90
 REFERENCE_WINDOWS = 2000
+# Depth and distance limits; provisional until the held-out null pairs are scored.
+RHO_PASS, RHO_CONDITIONAL = (0.90, 1.10), (0.80, 1.25)
+MAX_PAIR_RATIO = 1.10
+R_PASS, R_CONDITIONAL = 1.5, 2.5
+MAX_RELATIVE_ERROR = 0.01
+TIERS = ("PASS", "CONDITIONAL", "FAIL")
 
 
 def sha256(path):
@@ -137,3 +144,115 @@ def distance_ratios(query_medians, reference_medians):
         result[f"query_p{quantile}"], result[f"background_p{quantile}"] = observed, reference
         result[name] = observed / reference if observed is not None and reference > 0 else None
     return result
+
+
+# ── depth ────────────────────────────────────────────────────────────────────
+
+def read_depth_table(path):
+    """Depth of every matrix, indexed by sample_id. Depth belongs to a matrix, not to a sample,
+    so it is not part of the sample unit table. Record paths are relative to the table."""
+    table = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
+    missing = [column for column in DEPTH_COLUMNS if column not in table.columns]
+    if missing:
+        raise ValueError(f"{path} missing columns: {', '.join(missing)}")
+    table = table[list(DEPTH_COLUMNS)].copy()
+    if table["sample_id"].duplicated().any():
+        raise ValueError(f"{path} lists a sample more than once")
+    for column in ("cis_contacts", "evaluable_mb"):
+        table[column] = pd.to_numeric(table[column], errors="coerce")
+        if not (np.isfinite(table[column]) & (table[column] > 0)).all():
+            raise ValueError(f"{path}: {column} must be a positive number")
+    table["is_merged"] = table["is_merged"].str.lower().map({"true": True, "false": False})
+    if table["is_merged"].isna().any():
+        raise ValueError(f"{path}: is_merged must be True or False")
+    table["is_merged"] = table["is_merged"].astype(bool)
+    table["depth_json"] = [str(Path(path).parent / record) if record else "" for record in table["depth_json"]]
+    return table.set_index("sample_id")
+
+
+def pair_density(depths, a, b):
+    """Geometric mean of the cis contacts per evaluable Mb of two samples."""
+    unknown = sorted({a, b} - set(depths.index))
+    if unknown:
+        raise ValueError(f"samples missing from the depth table: {', '.join(unknown)}")
+    density = depths["cis_contacts"] / depths["evaluable_mb"]
+    return float(np.sqrt(density[a] * density[b]))
+
+
+def depth_ratio(depths, query_pair, background_pairs):
+    """rho: density of the query pair over the median density of the distinct background pairs."""
+    distinct = sorted({tuple(sorted(pair)) for pair in background_pairs})
+    return pair_density(depths, *query_pair) / float(np.median([pair_density(depths, *pair) for pair in distinct]))
+
+
+def depth_tier(rho):
+    if rho is None or not np.isfinite(rho) or rho <= 0:
+        raise ValueError(f"rho must be a positive finite number, got {rho}")
+    rho = round(float(rho), 9)
+    if RHO_PASS[0] <= rho <= RHO_PASS[1]:
+        return "PASS"
+    return "CONDITIONAL" if RHO_CONDITIONAL[0] <= rho <= RHO_CONDITIONAL[1] else "FAIL"
+
+
+def depth_record_problems(depths, samples, target_cis):
+    """Why the samples cannot enter a confirmatory run at this target depth, one text per fault."""
+    problems = []
+    for sample in samples:
+        row = depths.loc[sample]
+        if not row["depth_json"] or not Path(row["depth_json"]).is_file():
+            problems.append(f"{sample}: no depth record")
+            continue
+        record = json.loads(Path(row["depth_json"]).read_text())
+        table = {"sample_id": sample, **{key: row[key] for key in ("cis_contacts", "evaluable_mb", "is_merged")}}
+        for key, value in table.items():
+            same = record.get(key) == value if key in ("sample_id", "is_merged") else (
+                record.get(key) is not None and np.isclose(record[key], value, rtol=1e-9, atol=0))
+            if not same:
+                problems.append(f"{sample}: {key} disagrees between the depth table and its record")
+        if record.get("target_cis") != target_cis:
+            problems.append(f"{sample}: target_cis is {record.get('target_cis')}, not {target_cis}")
+        error = record.get("relative_error")
+        if error is None or not abs(error) <= MAX_RELATIVE_ERROR:
+            problems.append(f"{sample}: relative_error is {error}")
+        if row["is_merged"]:
+            problems.append(f"{sample}: pooled sample")
+    return problems
+
+
+def support_tier(*, background_tier, n_pairs, rho, pair_ratio, support, distance):
+    """Worst tier of all checks and every reason for it.
+
+    PASS means only that nothing here rules it out; the held-out null calibration decides.
+    ``distance`` is None when no neighbours were searched. An unknown depth, or no query
+    window with covariates, caps the tier.
+    """
+    found = []
+
+    def add(tier, reason):
+        if tier != "PASS":
+            found.append((tier, reason))
+    if background_tier == "FAIL":
+        add("FAIL", "background is too small")
+    add("PASS" if n_pairs >= PREFERRED_PAIRS else "CONDITIONAL" if n_pairs >= MIN_PAIRS else "FAIL",
+        f"{n_pairs} background pairs")
+    if rho is None:
+        add("CONDITIONAL", "rho is unknown without a depth table")
+    else:
+        add(depth_tier(rho), f"rho={rho:.4g}")
+    if pair_ratio is not None and round(pair_ratio, 9) > MAX_PAIR_RATIO:
+        add("CONDITIONAL", f"pair_ratio={pair_ratio:.4g} between the query samples")
+    if support["joint_in_box"] is None:
+        add("CONDITIONAL", "no query windows with covariates")
+    else:
+        for covariate, share in support["in_box"].items():
+            add("PASS" if share >= MIN_IN_BOX else "CONDITIONAL", f"{covariate} in_box={share:.4f}")
+        joint = support["joint_in_box"]
+        add("PASS" if joint >= MIN_JOINT_IN_BOX else "CONDITIONAL", f"joint_in_box={joint:.4f}")
+    for name in ("R", "R_95") if distance is not None else ():
+        ratio = distance[name]
+        if ratio is None:
+            add("CONDITIONAL", f"{name} is undefined")
+        else:
+            add("PASS" if ratio <= R_PASS else "CONDITIONAL" if ratio <= R_CONDITIONAL else "FAIL",
+                f"{name}={ratio:.4g}")
+    return max((tier for tier, _ in found), key=TIERS.index, default="PASS"), [reason for _, reason in found]

@@ -321,3 +321,265 @@ def test_workflow_switches_the_extraction_rule(plan):
     assert "thin_cool.py" in text and "hictk dump" not in text
     assert "--target-cis 300000000" in text and "--seed 3" in text
     assert "--sample-units" in text and "depth/H1398.depth.json" in text
+
+
+# ── S5-ext: depth table and tiers ────────────────────────────────────────────
+
+BACKGROUND = [(f"b{i}_rep1", f"b{i}_rep2") for i in range(6)]
+
+
+def depth_rows(query=(300, 300), background=300, merged=()):
+    rows = {name: background for pair in BACKGROUND for name in pair}
+    rows.update({"q_rep1": query[0], "q_rep2": query[1]})
+    return [(name, int(cis * 1_000_000), 2000.0, name in merged) for name, cis in rows.items()]
+
+
+def write_depths(folder, rows, target=300_000_000, **changes):
+    """A depth table with one JSON record per sample; ``changes`` edits the record of q_rep1."""
+    folder.mkdir(exist_ok=True)
+    table = []
+    for name, cis, evaluable, merged in rows:
+        record = {"sample_id": name, "cis_contacts": cis, "evaluable_mb": evaluable, "is_merged": merged,
+                  "target_cis": target, "relative_error": cis / target - 1 if target else None,
+                  "effective_cis_contacts": cis // 2}
+        if name == "q_rep1":
+            record.update(changes)
+        (folder / f"{name}.depth.json").write_text(json.dumps(record))
+        table.append((name, cis, evaluable, merged, f"{name}.depth.json"))
+    path = folder / "depth.tsv"
+    pd.DataFrame(table, columns=kb.DEPTH_COLUMNS).to_csv(path, sep="\t", index=False)
+    return path
+
+
+@pytest.mark.parametrize("rho, tier", [
+    (0.79, "FAIL"), (0.80, "CONDITIONAL"), (0.8999, "CONDITIONAL"), (0.90, "PASS"), (1.0, "PASS"), (1.10, "PASS"),
+    (1.1001, "CONDITIONAL"), (1.25, "CONDITIONAL"), (1.26, "FAIL"), (1.1 + 1e-12, "PASS"), (0.8 - 1e-12, "CONDITIONAL")])
+def test_depth_tier_limits(rho, tier):
+    assert kb.depth_tier(rho) == tier
+
+
+@pytest.mark.parametrize("rho", [0, -1, np.nan, np.inf, None])
+def test_depth_tier_needs_a_positive_number(rho):
+    with pytest.raises(ValueError, match="rho"):
+        kb.depth_tier(rho)
+
+
+def test_density_ratio_uses_contacts_per_evaluable_mb(tmp_path):
+    path = write_depths(tmp_path, [("a", 400, 2.0, False), ("b", 100, 2.0, False), ("c", 100, 1.0, False),
+                                   ("d", 100, 1.0, False), ("e", 10, 1.0, False), ("f", 10, 1.0, False)])
+    depths = kb.read_depth_table(path)
+    assert kb.pair_density(depths, "a", "b") == pytest.approx(100)
+    pairs = [("c", "d"), ("d", "c"), ("c", "d"), ("e", "f")]       # each pair counts once
+    assert kb.depth_ratio(depths, ("a", "b"), pairs) == pytest.approx(100 / 55)
+    with pytest.raises(ValueError, match="stranger"):
+        kb.pair_density(depths, "a", "stranger")
+
+
+@pytest.mark.parametrize("column, value, message", [
+    ("cis_contacts", 0, "cis_contacts"), ("cis_contacts", "x", "cis_contacts"), ("evaluable_mb", -1, "evaluable_mb"),
+    ("evaluable_mb", "", "evaluable_mb"), ("is_merged", "maybe", "is_merged"), ("sample_id", "b0_rep1", "more than once")])
+def test_a_bad_depth_table_is_an_error(tmp_path, column, value, message):
+    path = write_depths(tmp_path, depth_rows())
+    table = pd.read_csv(path, sep="\t", dtype=str)
+    table.loc[3, column] = value
+    table.to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match=message):
+        kb.read_depth_table(path)
+    table.drop(columns=column).to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match=column):
+        kb.read_depth_table(path)
+
+
+GOOD = {"background_tier": "CONDITIONAL", "n_pairs": 6, "rho": 1.0, "pair_ratio": 1.10,
+        "support": {"in_box": {"EC": 0.95, "IB": 0.99, "SP": 1.0}, "joint_in_box": 0.90},
+        "distance": {"R": 1.5, "R_95": 1.5}}
+
+
+def shares(joint, **covariates):
+    return {"in_box": {"EC": 0.99, "IB": 0.99, "SP": 0.99, **covariates}, "joint_in_box": joint}
+
+
+@pytest.mark.parametrize("change, tier, reason", [
+    ({}, "PASS", None),
+    ({"background_tier": "FAIL"}, "FAIL", "background"),
+    ({"n_pairs": 5}, "CONDITIONAL", "pairs"), ({"n_pairs": 2}, "FAIL", "pairs"),
+    ({"rho": 0.85}, "CONDITIONAL", "rho"), ({"rho": 3.0}, "FAIL", "rho"), ({"rho": None}, "CONDITIONAL", "rho"),
+    ({"pair_ratio": 1.11}, "CONDITIONAL", "pair_ratio"), ({"pair_ratio": 9.0}, "CONDITIONAL", "pair_ratio"),
+    ({"support": shares(0.93, IB=0.949)}, "CONDITIONAL", "IB"),
+    ({"support": shares(0.8788, EC=0.9596, IB=0.9596, SP=0.9596)}, "CONDITIONAL", "joint_in_box"),
+    ({"support": shares(0.0, EC=0.0)}, "CONDITIONAL", "joint_in_box"),
+    ({"support": {"in_box": {"EC": None, "IB": None, "SP": None}, "joint_in_box": None}}, "CONDITIONAL", "windows"),
+    ({"distance": {"R": 1.51, "R_95": 1.0}}, "CONDITIONAL", "R="), ({"distance": {"R": 2.5, "R_95": 1.0}}, "CONDITIONAL", "R="),
+    ({"distance": {"R": 2.51, "R_95": 1.0}}, "FAIL", "R="), ({"distance": {"R": 1.0, "R_95": 1.6}}, "CONDITIONAL", "R_95="),
+    ({"distance": {"R": 1.0, "R_95": 2.6}}, "FAIL", "R_95="), ({"distance": None}, "PASS", None),
+    ({"distance": {"R": None, "R_95": None}}, "CONDITIONAL", "R")])
+def test_support_tier_takes_the_worst_part(change, tier, reason):
+    result, reasons = kb.support_tier(**{**GOOD, **change})
+    assert result == tier
+    assert not reasons if reason is None else any(reason in text for text in reasons), reasons
+
+
+def test_support_tier_returns_every_reason():
+    tier, reasons = kb.support_tier(**{**GOOD, "rho": 3.0, "n_pairs": 4, "distance": {"R": 2.0, "R_95": 3.0}})
+    assert tier == "FAIL" and len(reasons) == 4
+
+
+def test_twelve_percent_far_windows_show_only_in_the_95th_percentile():
+    background = np.random.default_rng(3).normal(size=(3000, 3))
+    query = np.random.default_rng(4).normal(size=(500, 3))
+    query[:60] += 6
+    reference = kb.leave_one_out_medians(background, 60)
+    distances = np.sort(np.linalg.norm(query[:, None] - background[None], axis=2), axis=1)[:, :60]
+    ratios = kb.distance_ratios(np.median(distances, axis=1), reference)
+    assert ratios["R"] < 1.5 < ratios["R_95"]
+    tier, reasons = kb.support_tier(**{**GOOD, "distance": ratios})
+    assert tier != "PASS" and all("R_95" in reason for reason in reasons)
+
+
+# ── S5-ext: command line ─────────────────────────────────────────────────────
+
+METRICS = ["MSE", "d_SSIM"]
+
+
+@pytest.fixture
+def score(tmp_path, monkeypatch):
+    """Run the KNN command in this process on 6 small background pairs."""
+    import yaml
+    import compute_knn_empirical_pvalue as knn
+    monkeypatch.setattr(kb, "MIN_WINDOWS", 3000)
+    monkeypatch.setattr(kb, "MIN_WINDOWS_OVER_K", 1)
+    names = ["EC", "IB", "SP", "MSE", "SSIM", "Spearman", "NCC", "tw_statistic", "tw_pvalue"]
+
+    def windows(n, seed, pair):
+        frame = pd.DataFrame(np.random.default_rng(seed).normal(0.5, 0.1, (n, 9)), columns=names)
+        return frame.assign(chrom="chr1", window_id=np.arange(n), window_start=np.arange(n) * 20000,
+                            window_end=np.arange(n) * 20000 + 100000, joint_valid_fraction=0.9,
+                            comparison="q", sample_a=pair[0], sample_b=pair[1])
+    background = pd.concat([windows(600, i, pair) for i, pair in enumerate(BACKGROUND)], ignore_index=True)
+    # The query repeats background covariates, so no covariate can reveal a depth difference.
+    query = windows(300, 77, ("q_rep1", "q_rep2"))
+    query[["EC", "IB", "SP"]] = background[["EC", "IB", "SP"]].sample(300, random_state=1).to_numpy()
+    background.to_csv(tmp_path / "background.tsv", sep="\t", index=False)
+    query.to_csv(tmp_path / "query.tsv", sep="\t", index=False)
+    settings = {"knn_k": 100, "n_jobs": 1, "score_columns": METRICS, "derive_scores": {"d_SSIM": "1 - SSIM"}}
+    (tmp_path / "knn.yaml").write_text(yaml.safe_dump({"knn_empirical_pvalue": settings}))
+    (tmp_path / "global.yaml").write_text(yaml.safe_dump(
+        {"knn_empirical_pvalue": {**settings, "background_mode": "global_null"}}))
+
+    def units(merged=()):
+        rows = [(name, name.split("_")[0], "x", "Hi-C", "merged" if name in merged else "1", "NA")
+                for pair in [*BACKGROUND, ("q_rep1", "q_rep2")] for name in pair]
+        pd.DataFrame(rows, columns=kb.SAMPLE_UNIT_COLUMNS).to_csv(tmp_path / "units.tsv", sep="\t", index=False)
+    units()
+
+    def run(*extra, frame=None, config="knn.yaml"):
+        out, audit = tmp_path / "out.tsv", tmp_path / "out.json"
+        out.unlink(missing_ok=True)
+        audit.unlink(missing_ok=True)
+        if frame is not None:
+            frame.to_csv(tmp_path / "query.tsv", sep="\t", index=False)
+        monkeypatch.setattr(sys, "argv", [
+            "knn", "--comparison", "q", "--input", str(tmp_path / "query.tsv"), "--config", str(tmp_path / config),
+            "--background", str(tmp_path / "background.tsv"), "--sample-units", str(tmp_path / "units.tsv"),
+            "--exclude-accessions", "q", "--background-json", str(audit), "--resolution-bp", "4000",
+            "--window-bins", "25", "--step-bins", "5", "--out", str(out), "--log", str(tmp_path / "log"),
+            *map(str, extra)])
+        error = None
+        try:
+            knn.main()
+        except ValueError as raised:
+            error = str(raised)
+        return error, out.read_bytes() if out.exists() else None, json.loads(audit.read_text()) if audit.exists() else None
+    run.query, run.units, run.knn = query, units, knn
+    return run
+
+
+def test_without_a_depth_table_the_p_values_are_the_same_and_pass_is_out_of_reach(score, tmp_path):
+    error, plain, audit = score()
+    assert error is None and audit["depth"] is None and audit["pass_eligible"] is False
+    assert audit["support_tier"] == "CONDITIONAL" and any("rho" in reason for reason in audit["support_reasons"])
+    error, checked, audit = score("--depth-table", write_depths(tmp_path / "d", depth_rows()))
+    assert error is None and checked == plain
+    assert audit["support_tier"] == "PASS" and audit["pass_eligible"] is True and audit["support_reasons"] == []
+    assert audit["depth"]["rho"] == pytest.approx(1) and audit["depth"]["tier"] == "PASS"
+    assert audit["depth"]["query"]["q_rep1"]["cis_contacts"] == 300_000_000
+
+
+def test_saturated_covariates_cannot_hide_a_threefold_depth_difference(score, tmp_path, monkeypatch):
+    monkeypatch.setattr(score.knn, "BallTree", lambda *a, **k: pytest.fail("the tree was built"))
+    error, table, audit = score("--depth-table", write_depths(tmp_path / "d", depth_rows((900, 900))))
+    assert "ERROR[DEPTH_SUPPORT]" in error and table is None
+    assert audit["support"]["meets_covariates"] is True and audit["support"]["meets_joint"] is True
+    assert audit["depth"]["rho"] == pytest.approx(3) and audit["support_tier"] == "FAIL"
+    assert audit["pass_eligible"] is False
+
+
+def test_unequal_query_depth_caps_the_tier_and_warns(score, tmp_path, capsys):
+    error, table, audit = score("--depth-table", write_depths(tmp_path / "d", depth_rows((330, 280))))
+    assert error is None and table is not None and audit["support_tier"] == "CONDITIONAL"
+    assert audit["depth"]["pair_ratio"] == pytest.approx(330 / 280)
+    assert audit["depth"]["effective_ratio"] == pytest.approx(330 / 280)
+    assert "effective cis depth" in capsys.readouterr().out
+
+
+def test_distant_neighbours_stop_the_run_only_when_depth_is_checked(score, tmp_path):
+    query = score.query.copy()
+    query[["EC", "IB", "SP"]] += 1.5
+    error, table, audit = score("--depth-table", write_depths(tmp_path / "d", depth_rows()), frame=query)
+    assert "ERROR[KNN_DISTANCE]" in error and table is None
+    assert audit["support_tier"] == "FAIL" and audit["knn_distance"]["R"] > 2.5
+    error, table, audit = score()
+    assert error is None and table is not None and audit["support_tier"] == "FAIL"
+
+
+def test_global_null_and_empty_queries_have_no_distance(score, tmp_path):
+    depth = write_depths(tmp_path / "d", depth_rows())
+    error, _, audit = score("--depth-table", depth, config="global.yaml")
+    assert error is None and audit["knn_distance"] is None and audit["pass_eligible"] is False
+    error, table, audit = score("--depth-table", depth, frame=score.query.iloc[:0])
+    assert error is None and table is not None and audit["support_tier"] == "CONDITIONAL"
+
+
+CONFIRM = ("--analysis-role", "confirmatory", "--target-cis", "300000000")
+
+
+def test_confirmatory_runs_need_matched_thinned_replicates(score, tmp_path):
+    depth = write_depths(tmp_path / "d", depth_rows())
+    error, table, audit = score("--depth-table", depth, *CONFIRM)
+    assert error is None and table is not None and audit["analysis_role"] == "confirmatory"
+    assert audit["depth"]["target_cis"] == 300_000_000
+    assert "--depth-table" in score(*CONFIRM)[0]
+    assert "--target-cis" in score("--depth-table", depth, *CONFIRM[:2])[0]
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"target_cis": None}, "target_cis"), ({"target_cis": 200_000_000}, "target_cis"),
+    ({"relative_error": 0.011}, "relative_error"), ({"relative_error": None}, "relative_error"),
+    ({"is_merged": True}, "disagrees"), ({"cis_contacts": 5}, "disagrees"), ({"sample_id": "other"}, "disagrees")])
+def test_confirmatory_runs_check_every_depth_record(score, tmp_path, changes, message):
+    error, table, audit = score("--depth-table", write_depths(tmp_path / "d", depth_rows(), **changes), *CONFIRM)
+    assert "ERROR[DEPTH_SUPPORT] q_rep1" in error and message in error and table is None
+    assert audit["support_tier"] == "FAIL"
+
+
+def test_a_missing_sample_or_record_is_an_error(score, tmp_path):
+    depth = write_depths(tmp_path / "d", depth_rows())
+    (tmp_path / "d/b3_rep1.depth.json").unlink()
+    assert "b3_rep1" in score("--depth-table", depth, *CONFIRM)[0]
+    write_depths(tmp_path / "d", [row for row in depth_rows() if row[0] != "b2_rep2"])
+    error, table, _ = score("--depth-table", depth)
+    assert "b2_rep2" in error and table is None
+
+
+@pytest.mark.parametrize("source", ["depth_table", "sample_units"])
+def test_a_pooled_query_is_rejected_even_at_equal_depth(score, tmp_path, source):
+    if source == "sample_units":
+        score.units(merged=["q_rep1"])
+    depth = write_depths(tmp_path / "d", depth_rows(merged=["q_rep1"] if source == "depth_table" else ()))
+    for role in ((), CONFIRM, (*CONFIRM, "--allow-merged-query")):
+        error, table, audit = score("--depth-table", depth, *role)
+        assert "ERROR[DEPTH_SUPPORT]" in error and "pooled" in error and table is None
+        assert audit["depth"]["rho"] == pytest.approx(1) and audit["support_tier"] == "FAIL"
+    error, table, audit = score("--depth-table", depth, "--allow-merged-query")
+    assert error is None and table is not None
+    assert audit["depth"]["query"]["q_rep1"]["is_merged"] is True and audit["pass_eligible"] is False

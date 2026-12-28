@@ -31,15 +31,21 @@ from sklearn.neighbors import BallTree
 from knn_background import (
     COVARIATES,
     MAX_DROPPED_FRACTION,
-    PREFERRED_PAIRS,
+    MAX_PAIR_RATIO,
     background_tier,
+    depth_ratio,
+    depth_record_problems,
+    depth_tier,
     distance_ratios,
     dynamic_k,
     exclude_units,
     leave_one_out_medians,
+    merged_samples,
+    read_depth_table,
     read_sample_units,
     sha256,
     support_domain,
+    support_tier,
     units_for,
 )
 
@@ -278,7 +284,7 @@ def _require(frame, columns, label):
 
 
 def prepare_background(args, query_df, knn_cfg):
-    """Exclude, drop incomplete rows and grade. Returns the rows and their audit."""
+    """Exclude, drop incomplete rows and grade. Returns the rows, their audit, faults and sample pairs."""
     mode = knn_cfg.get("background_mode", "knn")
     if mode not in ("knn", "global_null"):
         raise ValueError("knn_empirical_pvalue.background_mode must be knn or global_null")
@@ -323,6 +329,7 @@ def prepare_background(args, query_df, knn_cfg):
         "pass_eligible": False,
         "calibration": "held-out null calibration is not checked here; PASS needs it",
         "support": None, "knn_distance": None,
+        "analysis_role": args.analysis_role, "depth": None, "support_tier": None, "support_reasons": [],
         "background_file": str(Path(args.background).resolve()),
         "background_sha256": sha256(args.background),
         "sample_units_file": str(Path(args.sample_units).resolve()),
@@ -339,7 +346,48 @@ def prepare_background(args, query_df, knn_cfg):
         reasons.append(f"{dropped:.1%} of the background rows are incomplete")
     if mode == "knn" and tier == "FAIL":
         reasons.append(f"N={n}, k={k}, pairs={len(pairs)} is below the minimum")
-    return background, audit, reasons
+    return background, audit, reasons, sorted(pairs)
+
+
+def check_depth(args, query_df, background_pairs):
+    """Depth of the query against the background: the audit entry and what forbids scoring.
+
+    Equal covariates do not imply equal depth, so this check stands beside the support domain.
+    """
+    problems = []
+    depths = read_depth_table(args.depth_table)
+    query_pairs = list(query_df[["sample_a", "sample_b"]].drop_duplicates().itertuples(index=False, name=None))
+    if len(query_pairs) != 1:
+        raise ValueError("the depth check needs exactly one query sample pair")
+    query = query_pairs[0]
+    background = sorted({sample for pair in background_pairs for sample in pair})
+    rho = depth_ratio(depths, query, background_pairs)
+    contacts = [float(depths.loc[sample, "cis_contacts"]) for sample in query]
+    effective = []
+    for sample in query:
+        record = Path(depths.loc[sample, "depth_json"] or os.devnull)
+        effective.append(json.loads(record.read_text()).get("effective_cis_contacts") if record.is_file() else None)
+    # The sample unit table also knows pooled samples, in case a depth record was not marked.
+    depths["is_merged"] |= depths.index.isin(merged_samples(args.sample_units))
+    entry = {
+        "table": str(Path(args.depth_table).resolve()), "table_sha256": sha256(args.depth_table),
+        "target_cis": args.target_cis, "rho": rho, "tier": depth_tier(rho),
+        "pair_ratio": max(contacts) / min(contacts),
+        "effective_ratio": max(effective) / min(effective) if all(effective) else None,
+        "query": {sample: {"cis_contacts": float(depths.loc[sample, "cis_contacts"]),
+                           "evaluable_mb": float(depths.loc[sample, "evaluable_mb"]),
+                           "is_merged": bool(depths.loc[sample, "is_merged"])} for sample in query},
+    }
+    if entry["tier"] == "FAIL":
+        problems.append(f"rho={rho:.4g} is outside the supported depth range")
+    pooled = [sample for sample in query if depths.loc[sample, "is_merged"]]
+    entry["pooled_query"] = bool(pooled)
+    allowed = args.allow_merged_query and args.analysis_role == "exploratory"
+    if pooled and not allowed and not depths.loc[background, "is_merged"].all():
+        problems.append(f"pooled query {', '.join(pooled)} against single-replicate background")
+    if args.analysis_role == "confirmatory":
+        problems += depth_record_problems(depths, [*query, *background], args.target_cis)
+    return entry, problems
 
 
 def main():
@@ -362,7 +410,14 @@ def main():
     parser.add_argument("--window-bins", required=True, type=int)
     parser.add_argument("--step-bins", required=True, type=int)
     parser.add_argument("--n-jobs", type=int, help="Worker count; overrides configuration")
+    parser.add_argument("--depth-table", help="Depth of every query and background matrix (thin_cool.py table)")
+    parser.add_argument("--analysis-role", choices=["confirmatory", "exploratory"], default="exploratory")
+    parser.add_argument("--target-cis", type=int, help="Registered common cis depth; needed for confirmatory runs")
+    parser.add_argument("--allow-merged-query", action="store_true",
+                        help="Exploratory runs only: score a pooled sample against single replicates")
     args = parser.parse_args()
+    if args.analysis_role == "confirmatory" and not (args.depth_table and args.target_cis):
+        raise ValueError("confirmatory runs need --depth-table and --target-cis")
 
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
     with open(args.config) as handle:
@@ -379,14 +434,35 @@ def main():
         query_df, args.resolution_bp, args.window_bins, args.step_bins
     )
 
-    bg_df, audit, reasons = prepare_background(args, query_df, knn_cfg)
+    bg_df, audit, reasons, pairs = prepare_background(args, query_df, knn_cfg)
     if reasons:
         atomic_json(audit, args.background_json)
         raise ValueError(f"ERROR[BACKGROUND_FAIL] {'; '.join(reasons)}")
     audit["support"] = support_domain(query_df, bg_df)
-    # Everything PASS needs except the held-out null calibration.
-    audit["pass_eligible"] = bool(audit["tier"] != "FAIL" and audit["remaining_pairs"] >= PREFERRED_PAIRS
-                                  and audit["support"]["meets_covariates"])
+
+    def grade():
+        """Update the tier; pass_eligible is everything PASS needs except the held-out calibration."""
+        depth = audit["depth"] or {}
+        tier, notes = support_tier(
+            background_tier=audit["tier"], n_pairs=audit["remaining_pairs"], rho=depth.get("rho"),
+            pair_ratio=depth.get("pair_ratio"), support=audit["support"], distance=audit["knn_distance"])
+        audit["support_tier"], audit["support_reasons"] = tier, notes
+        audit["pass_eligible"] = (tier == "PASS" and audit["background_mode"] == "knn"
+                                  and not depth.get("pooled_query"))
+        return tier
+
+    if args.depth_table and not query_df.empty:
+        audit["depth"], problems = check_depth(args, query_df, pairs)
+        grade()
+        if problems:
+            audit["support_tier"], audit["pass_eligible"] = "FAIL", False
+            audit["support_reasons"] = [*audit["support_reasons"], *problems]
+            atomic_json(audit, args.background_json)
+            raise ValueError(f"ERROR[DEPTH_SUPPORT] {'; '.join(problems)}")
+        if (audit["depth"]["effective_ratio"] or 1) > MAX_PAIR_RATIO:
+            log(f"[WARN] effective cis depth of the two samples differs {audit['depth']['effective_ratio']:.2f}-fold",
+                args.log)
+    grade()
 
     if query_df.empty:
         atomic_json(audit, args.background_json)
@@ -402,6 +478,10 @@ def main():
         )
         reference = leave_one_out_medians(scaled_features(bg_df, bg_df), audit["k"])
         audit["knn_distance"] = distance_ratios(knn_results["knn_dist_median"], reference)
+        # Without a depth table the distance is reported only, as before.
+        if grade() == "FAIL" and args.depth_table:
+            atomic_json(audit, args.background_json)
+            raise ValueError(f"ERROR[KNN_DISTANCE] {'; '.join(audit['support_reasons'])}")
     out_df = pd.concat(
         [
             query_df[[*SCALE_COLUMNS, *WINDOW_COLUMNS, *PASS_THROUGH_COLUMNS]].reset_index(drop=True),
