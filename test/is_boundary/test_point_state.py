@@ -7,10 +7,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
-from is_boundary_point_state import (
-    BOTH, GAINED, LOST, NONE, SHIFTED, STRENGTHENED, WEAKENED,
-    BoundaryIndex, classify_point, locus_point, mark_shifts, point_rows,
-)
+from is_boundary_point_state import BoundaryIndex, locus_point, point_rows
 
 
 def _boundaries(rows):
@@ -100,42 +97,6 @@ def test_locus_with_no_boundary_on_its_chromosome_publishes_nothing():
     )
     assert rows == []
     assert n_hits == 0
-
-
-def test_state_matrix():
-    assert classify_point(True, False, "") == LOST
-    assert classify_point(False, True, "") == GAINED
-    assert classify_point(False, False, "") == NONE
-    assert classify_point(True, True, "stronger_in_B") == STRENGTHENED
-    assert classify_point(True, True, "weaker_in_B") == WEAKENED
-    assert classify_point(True, True, "") == BOTH
-
-
-def test_shift_pairs_only_valleys_within_tolerance():
-    states = {
-        1: {"state": LOST, "chrom": "A02", "point": 100000, "direction": "valley"},
-        2: {"state": GAINED, "chrom": "A02", "point": 110000, "direction": "valley"},
-        3: {"state": LOST, "chrom": "A02", "point": 300000, "direction": "valley"},
-        4: {"state": GAINED, "chrom": "A02", "point": 340000, "direction": "valley"},
-    }
-    partners = mark_shifts(states, tolerance_bp=12000)
-    assert partners == {1: 2, 2: 1}
-
-
-def test_shift_ignores_peaks():
-    states = {
-        1: {"state": LOST, "chrom": "A02", "point": 100000, "direction": "peak"},
-        2: {"state": GAINED, "chrom": "A02", "point": 105000, "direction": "peak"},
-    }
-    assert mark_shifts(states, tolerance_bp=12000) == {}
-
-
-def test_shift_never_crosses_chromosomes():
-    states = {
-        1: {"state": LOST, "chrom": "A02", "point": 100000, "direction": "valley"},
-        2: {"state": GAINED, "chrom": "A03", "point": 101000, "direction": "valley"},
-    }
-    assert mark_shifts(states, tolerance_bp=12000) == {}
 
 
 @pytest.mark.parametrize("point,signed,inside", [(96000, -4000, False), (100000, 0, True),

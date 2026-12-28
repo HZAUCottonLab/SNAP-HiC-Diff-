@@ -15,6 +15,7 @@ from is_boundary_annotation import (
     evidence_tier,
     summarize_annotations,
 )
+from boundary_strength_state import blank_state
 from is_boundary_point_state import POINT_STATE_COLUMNS
 from is_boundary_io import (
     ANNOTATION_COLUMNS,
@@ -49,7 +50,7 @@ def _locus(**updates):
     row = {
         "comparison": "A_vs_B", "region_id": "r1", "chrom": "chr1", "event_start": 100000,
         "event_end": 104000, "summit": 100000, "is_change_type": "transition",
-        "confidence_tier": "primary", "support_scale_bands": "small,medium",
+        "confidence_tier": "primary", "support_scale_bands": "small,medium", **blank_state(),
     }
     row.update(updates)
     return row

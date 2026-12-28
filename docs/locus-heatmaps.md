@@ -8,7 +8,7 @@ Each selected primary locus gets PNG and PDF output. Fifty loci form one determi
 
 主入口和专用绘图入口都按 `原始 boundary_annotated primary → filter_locus_heatmap → scan_locus_heatmap → 绘图 → audit/prune` 衔接。筛选只决定绘图清单，原始 IS-change loci、边界分类表及完整来源验证保持原样。
 
-1. 根据已完成的边界分类，剔除 `point_state == not_at_boundary` 的位点；lost/gained 等其余六类都进入下一步。
+1. 根据已完成的边界分类，剔除 `point_state == not_at_boundary` 的位点；其余五类都进入下一步。`point_state` 由边界强度差 ΔBS 决定，与 TAD 重叠无关；旧表中的 `shifted_in_B` 不再产生。
 2. 在每条 IS-change loci 记录的 `summit` 读取 A、B 的 IS；summit 缺失时使用 `event_start`。使用与热图相同的 `is_window_bp`（默认 32000）及精确 bin 起点，不以邻近 bin 代替。A/B IS 或差值缺失、非有限时，以 `missing_is` 原因剔除。
 3. 对每个比较对分别汇集所有染色体的有效边界位点，按 `abs(IS_B - IS_A)` 从大到小排序，剔除末尾 `floor(N × drop_lowest_delta_is_percent / 100)` 个。默认配置为 `locus_heatmap.drop_lowest_delta_is_percent: 20.0`，表示剔除排序后的后 20%，并非固定 ΔIS 阈值。并列时按固定的染色体、区间、region/rank、locus ID 顺序优先保留靠前记录，保证剔除数量和重跑结果一致。
 

@@ -20,8 +20,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import numpy as np
 import pandas as pd
 
+from boundary_strength_state import (BOUNDARY_STATE_COLUMNS, BoundaryStrengthSettings,
+                                     classify_state, parse_boundary_strength)
 from is_boundary_io import (UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS,
                             atomic_write_tsv, read_multires_boundaries,
                             read_unified_boundaries)
@@ -32,7 +35,7 @@ from unify_tad_boundaries import (_settings, _mcool_metadata, _sort_for_chromoso
                                   _attach_eligibility, _read_bad_regions)
 from is_boundary_unification import unify_boundaries
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 REPO = Path(__file__).resolve().parents[1]
 STATE_KEYS = ('comparison', 'region_id', 'event_start', 'event_end', 'discovery_mode')
 # The producer's coarse point-map key repeats for distinct preliminary loci.
@@ -47,7 +50,8 @@ DIFF_COLUMNS = ('check', 'key', 'column', 'expected', 'actual')
 CODE_FILES = ('verify_locus_heatmap_provenance.py', 'unify_tad_boundaries.py',
               'is_boundary_unification.py', 'is_boundary_point_state.py',
               'is_boundary_io.py', 'is_boundary_config.py', 'locus_heatmap_workflow.py',
-              'cworld_is_config.py', 'tad_config.py')
+              'cworld_is_config.py', 'tad_config.py', 'boundary_strength_state.py',
+              'call_is_change_loci.py')
 
 
 def sha256(path):
@@ -221,7 +225,9 @@ def scientific_configuration(config_path, matching_qc, samples, repo_root=None):
     bad = config['tad'].get('bad_region_bed') if active else None
     if bad and not Path(bad).is_absolute():
         bad = config_dir / bad
+    strength = parse_boundary_strength(config)
     relevant = {'base_bin_bp': settings.base_bin_bp,
+                'boundary_strength': {'tau': strength.tau, 'delta_threshold': strength.delta},
                 'match_tie_tolerance_bp': settings.match_tie_tolerance_bp,
                 'shift_tolerance_bp': tolerance, 'badregionfilter': active,
                 'bad_region_path': str(Path(bad).resolve()) if bad else None,
@@ -242,8 +248,28 @@ def source_paths(source, comparison, resolution):
             'matching_qc': str(event_root / f'{comparison}.matching_qc.tsv')}
 
 
+def _check_boundary_strength(frame, tier, strength):
+    """Turn the v2 strength columns into numbers and recompute the state from them."""
+    missing = [column for column in BOUNDARY_STATE_COLUMNS if column not in frame.columns]
+    if missing:
+        raise ValueError(f'{tier}: missing columns {missing}; rerun call_is_change_loci')
+    for column in ('bs_a', 'bs_b', 'delta_bs'):
+        frame[column] = [float(value) if value != '' else float('nan') for value in frame[column]]
+    flags = frame['direction_evaluable'].map({'True': True, 'False': False})
+    if flags.isna().any():
+        raise ValueError(f'{tier}: direction_evaluable must be True or False')
+    frame['direction_evaluable'] = flags.astype(bool)
+    if not np.allclose(frame['delta_bs'], frame['bs_b'] - frame['bs_a'], rtol=0, atol=1e-9, equal_nan=True):
+        raise ValueError(f'{tier}: delta_bs disagrees with bs_a/bs_b')
+    expected = [classify_state(a, b, ok, strength.tau, strength.delta)[0] for a, b, ok in
+                zip(frame['bs_a'], frame['bs_b'], frame['direction_evaluable'])]
+    if list(frame['boundary_state']) != expected:
+        raise ValueError(f'{tier}: boundary_state disagrees with bs_a/bs_b')
+
+
 def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, tolerance,
-                         edge_distance_convention='nearest', metadata=None, corrected_map_path=None):
+                         edge_distance_convention='nearest', metadata=None, corrected_map_path=None,
+                         strength=BoundaryStrengthSettings()):
     if edge_distance_convention not in ('nearest', 'legacy_min_endpoint'):
         raise ValueError(f'unknown point-map edge-distance convention: {edge_distance_convention}')
     diffs, maps = [], []
@@ -257,6 +283,7 @@ def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, to
             frame[column] = [int(_normal(v, column)) for v in frame[column]]
         if not frame['comparison'].eq(comparison).all():
             raise ValueError(f'{tier}: comparison mismatch')
+        _check_boundary_strength(frame, tier, strength)
         rebuilt, mapping = attach_point_state(frame.reset_index(drop=True), BoundaryIndex(boundaries['a']),
             BoundaryIndex(boundaries['b']), *samples, comparison, base_bin_bp, tolerance)
         diffs.extend(compare_frames(frame, rebuilt, (*ANNOTATION_KEYS, *POINT_STATE_COLUMNS), ANNOTATION_KEYS, tier))
@@ -415,7 +442,8 @@ def recover(args):
         diffs = verify_compatibility(paths, boundaries, args.comparison, samples, settings.base_bin_bp,
             relevant['shift_tolerance_bp'],
             edge_distance_convention=getattr(args, 'point_map_edge_distance_convention', 'nearest'),
-            metadata=report, corrected_map_path=report_path.with_suffix('.corrected-point-map.tsv'))
+            metadata=report, corrected_map_path=report_path.with_suffix('.corrected-point-map.tsv'),
+            strength=parse_boundary_strength(config))
         if {key: sha256(path) for key, path in paths.items()} != initial_hashes:
             raise ValueError('source tables changed during compatibility checking')
         checks = Counter(row[0] for row in diffs)

@@ -24,6 +24,7 @@ def test_missing_provenance_module():
 import verify_locus_heatmap_provenance as provenance
 from is_boundary_io import UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS, read_unified_boundaries
 from is_boundary_point_state import attach_point_state, BoundaryIndex, POINT_BOUNDARY_COLUMNS, POINT_STATE_COLUMNS
+from boundary_strength_state import blank_state
 import yaml
 
 
@@ -55,7 +56,7 @@ def provenance_fixture(tmp_path, monkeypatch):
         unified_paths[side] = str(path)
     loci = pd.DataFrame([{'comparison': 'A_vs_B', 'region_id': 'r1', 'event_start': 8000,
                          'event_end': 12000, 'chrom': 'chr1', 'discovery_mode': 'x',
-                         'summit': float('nan'), 'insulation_direction': 'stronger_in_B',
+                         'summit': float('nan'), **blank_state(),
                          'refinement_direction': 'valley', 'is_change_type': 'broad_shift', 'rank_within_region': 1}])
     annotated, mapping = attach_point_state(loci, BoundaryIndex(tables['a']), BoundaryIndex(tables['b']),
                                            'A', 'B', 'A_vs_B', 4000, 12000)
@@ -75,7 +76,7 @@ def provenance_fixture(tmp_path, monkeypatch):
     pd.DataFrame([event]).to_csv(path, sep='\t', index=False)
     paths['events'] = str(path)
     relevant, _, _, _ = provenance.scientific_configuration(config_path, qc, ('A', 'B'))
-    report = {'schema_version': 1, 'comparison': 'A_vs_B', 'sample_a': 'A', 'sample_b': 'B',
+    report = {'schema_version': 2, 'comparison': 'A_vs_B', 'sample_a': 'A', 'sample_b': 'B',
               'compatible': True, 'point_state_equal': True, 'point_map_equal': True, 'event_members_equal': True,
               'source_paths': paths, 'source_hashes': {k: provenance.sha256(v) for k, v in paths.items()},
               'unified_paths': unified_paths, 'unified_sha256': {k: provenance.sha256(v) for k, v in unified_paths.items()},
@@ -252,6 +253,7 @@ def test_legitimate_coarse_key_duplicates_keep_distinct_locus_fields(provenance_
     other = loci.copy()
     other['summit'] = 6000
     other['is_change_type'] = 'mixed'
+    other = other.assign(bs_a=0.5, bs_b=0.0, delta_bs=-0.5, direction_evaluable=True, boundary_state='lost_in_B')
     other['rank_within_region'] = 2
     duplicated = pd.concat([other, loci], ignore_index=True)
     annotated, mapping = attach_point_state(duplicated, tables['a'], tables['b'], 'A', 'B', 'A_vs_B', 4000, 12000)
@@ -267,7 +269,7 @@ def test_legitimate_coarse_key_duplicates_keep_distinct_locus_fields(provenance_
                provenance.verify_compatibility(paths, tables, 'A_vs_B', ('A', 'B'), 4000, 12000))
 
 
-def test_shift_pairing_replays_original_unsorted_order(provenance_fixture):
+def test_neighbouring_loci_replay_in_original_unsorted_order_without_pairing(provenance_fixture):
     paths, tables, *_ = provenance_fixture
     tables['a'] = tables['a'].iloc[:1].copy()
     tables['b'] = tables['b'].iloc[:1].copy()
@@ -276,11 +278,15 @@ def test_shift_pairing_replays_original_unsorted_order(provenance_fixture):
     template = pd.read_csv(paths['primary'], sep='\t').iloc[0].to_dict()
     rows = []
     for rank, point in enumerate((8000, 6000, 10000, 14000), 1):
-        rows.append({**template, 'region_id': f'r{rank}', 'event_start': point,
+        gained = rank % 2 == 0
+        rows.append({**template, 'region_id': f'r{rank}', 'bs_a': 0.5 * (not gained), 'bs_b': 0.5 * gained,
+                     'delta_bs': 0.5 if gained else -0.5, 'direction_evaluable': True,
+                     'boundary_state': 'gained_in_B' if gained else 'lost_in_B', 'event_start': point,
                      'event_end': point + 4000, 'summit': point, 'rank_within_region': rank})
     annotated, mapping = attach_point_state(pd.DataFrame(rows), tables['a'], tables['b'],
                                            'A', 'B', 'A_vs_B', 4000, 12000)
-    assert annotated['point_shift_partner'].tolist()[:2] == ['10000', '14000']
+    assert annotated['point_state'].tolist() == ['lost_in_B', 'gained_in_B'] * 2
+    assert annotated['point_shift_partner'].eq('').all()
     annotated.to_csv(paths['primary'], sep='\t', index=False)
     annotated.iloc[:0].to_csv(paths['preliminary'], sep='\t', index=False)
     mapping.to_csv(paths['point_map'], sep='\t', index=False)

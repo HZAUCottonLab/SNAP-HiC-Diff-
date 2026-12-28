@@ -11,6 +11,13 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from boundary_strength_state import (
+    BOUNDARY_STATE_COLUMNS,
+    BoundaryStrengthSettings,
+    blank_state,
+    parse_boundary_strength,
+    summit_state,
+)
 from cworld_is_config import parse_cworld_is_settings
 from is_change_config import parse_is_change_settings
 from is_change_detection import (
@@ -30,15 +37,12 @@ REFINEMENT_COLUMNS = [
     "refinement_direction", "refinement_support_scale_bands",
     "insulation_direction",
 ]
-# lower IS means a stronger boundary, so a valley in B is a strengthened
-# boundary and a peak in B is a weakened one.
-INSULATION_DIRECTION = {"valley": "stronger_in_B", "peak": "weaker_in_B"}
 PRIMARY_COLUMNS = [
     "comparison", "region_id", "chrom", "event_start", "event_end", "summit",
     "is_change_type", "confidence_tier", "support_scale_bands", "support_scales",
     "max_amplitude_percentile", "max_transition_percentile", "max_pulse_percentile",
     "broad_shift_length_bp", "mask_status", "coverage_state_summary", "rank_within_region",
-] + REFINEMENT_COLUMNS
+] + REFINEMENT_COLUMNS + list(BOUNDARY_STATE_COLUMNS)
 MASK_COLUMNS = ["chrom", "start", "end", "reason", "scale_bp"]
 TRACK_VALUE_COLUMNS = ["start", "IS"]
 
@@ -239,7 +243,21 @@ def _coverage_summary(region, mask_rows):
     return "clean" if not reasons else ",".join(reasons)
 
 
-def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison):
+def chromosome_is(track_index, chrom, settings, n_bins):
+    """Whole-chromosome (n_bins, n_scales) IS array; absent and non-finite values are NaN."""
+    values = np.full((n_bins, len(settings.scales_bp)), np.nan)
+    for column, scale in enumerate(settings.scales_bp):
+        track = track_values(track_index, chrom, scale)
+        index = track["start"].to_numpy(dtype=int) // settings.resolution_bp
+        if (index >= n_bins).any():
+            raise ValueError(f"IS track of {chrom} extends past the chromosome")
+        score = track["IS"].to_numpy(dtype=float)
+        values[index, column] = np.where(np.isfinite(score), score, np.nan)
+    return values
+
+
+def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
+                boundary=BoundaryStrengthSettings()):
     primary, preliminary, masks, analyses = [], [], [], []
     for _, region in regions.iterrows():
         clusters, region_masks, core_score_tracks = _event_rows_for_region(
@@ -282,6 +300,23 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
             residuals_by_region[region_id] = pd.DataFrame()
         refined_analyses.append((region, clusters, region_masks))
 
+    whole_chromosomes = {}
+
+    def boundary_columns(cluster):
+        """Flanks come from the whole chromosome, never from the clipped candidate region."""
+        if cluster["event_type"] == "broad_shift" or pd.isna(cluster["summit"]):
+            return blank_state()
+        chrom = cluster["chrom"]
+        if chrom not in whole_chromosomes:
+            n_bins = 1 + max(
+                int(bins.loc[bins["chrom"].eq(chrom), "start"].max()) for bins in (bins_a, bins_b)
+            ) // settings.resolution_bp
+            whole_chromosomes[chrom] = [
+                chromosome_is(track, chrom, settings, n_bins) for track in (track_a, track_b)
+            ]
+        return summit_state(*whole_chromosomes[chrom], int(cluster["summit"]) // settings.resolution_bp,
+                            boundary.tau, boundary.delta)
+
     recovered_by_region = recover_residual_events(
         residuals_by_region, score_tracks_by_region, settings
     )
@@ -307,9 +342,7 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
                 "refinement_status": cluster["refinement_status"],
                 "refinement_direction": cluster["refinement_direction"],
                 "refinement_support_scale_bands": cluster["refinement_support_scale_bands"],
-                "insulation_direction": INSULATION_DIRECTION.get(
-                    cluster["refinement_direction"], ""
-                ),
+                **boundary_columns(cluster),
             }
             (primary if row["confidence_tier"] == "primary" else preliminary).append(row)
     def finish(rows):
@@ -366,7 +399,8 @@ def main():
     bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
     bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
-    primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
+    primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
+                                               parse_boundary_strength(config))
     if list(primary.columns) != PRIMARY_COLUMNS or list(preliminary.columns) != PRIMARY_COLUMNS:
         raise AssertionError("invalid IS-change output schema")
     if list(masked.columns) != MASK_COLUMNS:

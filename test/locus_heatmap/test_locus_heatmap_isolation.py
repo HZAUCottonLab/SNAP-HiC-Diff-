@@ -77,7 +77,8 @@ def _fixture(tmp_path, chrom_sizes=None):
                event_end=12000, summit=8000, is_change_type="transition", confidence_tier="primary",
                rank_within_region=1, point_state="gained_in_B", point_source="summit", point_bp=8000,
                evidence_tier="high", discovery_mode="synthetic", insulation_direction="stronger_in_B",
-               refinement_direction="valley")
+               refinement_direction="valley", bs_a=0.0, bs_b=0.5, delta_bs=0.5,
+               direction_evaluable=True, boundary_state="gained_in_B")
     pd.DataFrame([row]).to_csv(loci, sep="\t", index=False)
     chrom_sizes = chrom_sizes or {"H1398": 32000, "L134": 32000}
     for sample in ("H1398", "L134"):
@@ -150,7 +151,7 @@ def _fixture_provenance(root, config_path, loci):
     pd.DataFrame({"metric": ["jitter_threshold_bp"], "value": [12000]}).to_csv(paths["matching_qc"], sep="\t", index=False)
     assert provenance.verify_compatibility(paths, boundaries, COMPARISON, ("H1398", "L134"), 4000, 12000) == []
     relevant, _, _, _ = provenance.scientific_configuration(config_path, paths["matching_qc"], ("H1398", "L134"))
-    report = {"schema_version": 1, "comparison": COMPARISON, "sample_a": "H1398", "sample_b": "L134",
+    report = {"schema_version": 2, "comparison": COMPARISON, "sample_a": "H1398", "sample_b": "L134",
         "compatible": True, "point_state_equal": True, "point_map_equal": True, "event_members_equal": True,
         "source_paths": paths, "source_hashes": {k: provenance.sha256(v) for k, v in paths.items()},
         "unified_paths": unified, "unified_sha256": {k: provenance.sha256(v) for k, v in unified.items()},

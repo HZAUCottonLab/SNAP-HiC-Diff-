@@ -11,7 +11,7 @@
 
 位点图默认只输出 PDF，批次表的 `png` 列留空。旧配置显式指定 `formats: [png]` 或 `formats: [png, pdf]` 时仍按原配置输出位点图。汇总图固定为 PDF。重跑请指定新的输出目录，避免原有清理规则移除旧图。
 
-工作流将位点图存放在 `locus_heatmaps/<point_state>/<batch_id>/`，仅为实际出现的 `gained_in_B`、`lost_in_B`、`strengthened_in_B`、`weakened_in_B`、`shifted_in_B` 建立目录。`boundary_in_both` 表示两侧均有边界但未归类，保留在两个汇总分母中，不进入五类出图批次。`not_at_boundary` 只进入全量统计。
+工作流将位点图存放在 `locus_heatmaps/<point_state>/<batch_id>/`，仅为实际出现的 `gained_in_B`、`lost_in_B`、`strengthened_in_B`、`weakened_in_B`、`shifted_in_B` 建立目录；`shifted_in_B` 只见于 v1 旧表。`boundary_in_both` 表示两侧均有边界但未归类，保留在两个汇总分母中，不进入五类出图批次。`not_at_boundary` 只进入全量统计。
 
 单独运行 `render_locus_heatmap_example.py` 时，可按坐标和编号明确指定一个原始 primary 位点进行检查。此时沿用独立示例目录下的 `b0000/` 路径，保留原始分类，不创建新的分类目录。
 

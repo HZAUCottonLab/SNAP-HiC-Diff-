@@ -515,7 +515,7 @@ if list(frame["boundary_state"]) != expected:
 rebuilt, mapping = attach_point_state(...)          # 参数不变
 ```
 
-- `classify_state(bs_a, bs_b, evaluable, tau, delta)` 返回 `(boundary_state, insulation_direction)`。`TAU`、`DELTA` 与调用脚本取自同一处配置：`is_change.boundary_strength: {tau: 0.1, delta: 0.05}`。
+- `classify_state(bs_a, bs_b, evaluable, tau, delta)` 返回 `(boundary_state, insulation_direction)`。`TAU`、`DELTA` 与调用脚本取自同一处配置：`is_change.boundary_strength: {tau: 0.1, delta_threshold: 0.05}`，键名与契约 `direction_rule` 一致；τ 不是 0.1 时报错。
 - `compare_frames` 的列不变，仍核对 `POINT_STATE_COLUMNS`。
 - `SCHEMA_VERSION`（`:35`）由 1 升为 2，`:298` 因此拒绝旧报告。v1 表缺新列，直接报错并提示重跑，不做静默兼容。
 - `CODE_FILES`（`:47`）加入 `boundary_strength_state.py` 和 `call_is_change_loci.py`。
