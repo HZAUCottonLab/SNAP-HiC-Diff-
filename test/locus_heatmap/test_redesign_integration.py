@@ -45,7 +45,7 @@ def test_full_sample_long_run_survives_shorter_common_viewport(monkeypatch, tmp_
 def test_predictable_track_dependencies_do_not_read_missing_manifests(tmp_path):
     import locus_heatmap_tracks as tracks
     paths = tracks.track_source_paths(tmp_path, 'A', 'B', ['chr1'], 32000, resolve_bedgraphs=False)
-    assert len(paths) == 14 and all(not key.endswith('/bedgraph') for key in paths)
+    assert len(paths) == 10 and all(not key.endswith('/bedgraph') for key in paths)
     with pytest.raises((OSError, ValueError)):
         tracks.track_source_paths(tmp_path, 'A', 'B', ['chr1'], 32000)
 

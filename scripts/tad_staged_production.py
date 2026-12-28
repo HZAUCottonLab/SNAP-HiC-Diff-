@@ -15,8 +15,12 @@ import uuid
 
 import tad_staged_cluster as cluster
 from submit_tad_job import atomic_marker
+from tad_config import TAD_RESOLUTIONS
 
-KEYS = tuple(f"H1394/{signal}/{label}" for signal in ("raw", "balanced") for label in ("4kb", "8kb", "20kb"))
+KEYS = tuple(
+    f"H1394/{signal}/{resolution // 1000}kb"
+    for signal in ("raw", "balanced") for resolution in TAD_RESOLUTIONS
+)
 EXTRA_RULES = {"tad_staged_global_scale", "tad_staged_production_manifest", "publish_staged_tad", "extract_tad_boundaries", "merge_tad_boundaries"}
 TERMINAL = cluster.FAILED | {"SUCCEEDED"}
 
@@ -30,7 +34,7 @@ def immutable(path, value):
 
 def select_keys(keys):
     if not keys or len(keys) != len(set(keys)) or not set(keys) <= set(KEYS):
-        raise ValueError("select only explicit H1394 raw/balanced 4/8/20kb keys")
+        raise ValueError("select only explicit H1394 keys from " + ", ".join(KEYS))
     return list(keys)
 
 

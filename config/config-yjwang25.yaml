@@ -16,7 +16,7 @@ tmpdir: "/share/home/yjwang25/project/SNAP-HiC-Diff/tmp/yjwang25_20261012_v1"
 # Convert .cool to .mcool (hictk zoomify)
 # ============================================================================
 convert:
-  resolutions: [4000, 8000, 10000, 20000, 100000]
+  resolutions: [4000, 10000, 20000, 100000]
   threads: 20
 
 # ============================================================================
@@ -189,7 +189,8 @@ is_change:
 # TAD Parameters
 # ============================================================================
 tad:
-  resolutions: [4000, 8000, 20000]
+  enabled: true
+  resolutions: [4000, 20000]
   signals: [raw, balanced]
   threads: 20
   parameter_set: D

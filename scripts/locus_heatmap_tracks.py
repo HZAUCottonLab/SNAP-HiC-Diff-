@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from convert_cworld_IS_to_meltron_IS import manifest_bedgraph, convert_bedgraph_to_meltron
+from tad_config import TAD_RESOLUTIONS
 
 BOUNDARY_COLUMNS = ['sample', 'chrom', 'start', 'end', 'resolution', 'signal',
                     'row_key', 'input_path', 'line_number']
@@ -92,7 +93,7 @@ def track_source_paths(source, sample_a, sample_b, chroms, window_bp, *, resolve
     paths = {}
     for sample in (sample_a, sample_b):
         for signal in ('raw', 'balanced'):
-            for resolution in (4000, 8000, 20000):
+            for resolution in TAD_RESOLUTIONS:
                 path = source / 'tad_boundaries' / f'{sample}.{resolution // 1000}kb.{signal}.boundaries.bed'
                 paths[f'{sample}/{signal}/{resolution}/*/boundary'] = str(path.resolve() if canonical_paths else path)
         for chrom in chroms:
@@ -138,7 +139,7 @@ class TrackCache:
         self._records = {}
         for sample in self.samples:
             files = {(signal, res): paths[f'{sample}/{signal}/{res}/*/boundary']
-                     for signal in ('raw', 'balanced') for res in (4000, 8000, 20000)}
+                     for signal in ('raw', 'balanced') for res in TAD_RESOLUTIONS}
             records = read_boundary_files(files, sample)
             self._records[sample] = dict(tuple(records.groupby('chrom', sort=False)))
             self._boundaries[sample] = {}

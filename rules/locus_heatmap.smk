@@ -33,8 +33,8 @@ HEATMAP_CHROMS = LOCUS_HEATMAP_CONTEXT["CHROMS"]
 LOCUS_HEATMAP_ROOT = HEATMAP_MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps"
 HEATMAP_HELPERS = [SCRIPT_DIR + "/scripts/" + name for name in (
     "locus_heatmap_workflow.py", "locus_heatmap_config.py", "locus_heatmap_common.py",
-                   "plot_is_change_loci.py", "locus_heatmap_tracks.py", "convert_cworld_IS_to_meltron_IS.py",
-                   "is_boundary_point_state.py", "filter_locus_heatmap.py")]
+    "plot_is_change_loci.py", "locus_heatmap_tracks.py", "convert_cworld_IS_to_meltron_IS.py",
+    "tad_config.py", "tad_d_config.py", "is_boundary_point_state.py", "filter_locus_heatmap.py")]
 
 
 def heatmap_track_inputs(comparison, selected=True):

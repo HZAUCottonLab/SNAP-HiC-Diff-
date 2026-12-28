@@ -42,7 +42,7 @@ def test_tad_rules_follow_wildcard_shell_standard():
     assert rules.count('RESOLUTION_LABEL="{wildcards.resolution_label}"') == 3
 
 
-def test_two_signal_three_resolution_dag_builds():
+def test_two_signal_two_resolution_dag_builds():
     completed = subprocess.run(
         [
             "snakemake", "-n", "-p",
@@ -68,5 +68,6 @@ def test_two_signal_three_resolution_dag_builds():
     ):
         assert rule in plan
     for signal in ("raw", "balanced"):
-        for resolution in ("4kb", "8kb", "20kb"):
+        for resolution in ("4kb", "20kb"):
             assert f"H1394.{resolution}.{signal}.3dnetmod.bed" in plan
+    assert ".8kb." not in plan

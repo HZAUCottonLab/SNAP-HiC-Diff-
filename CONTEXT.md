@@ -3,7 +3,7 @@
 ## TAD analysis
 
 Per-sample identification of topologically associating domain intervals from a
-Hi-C contact map at 4 kb, 8 kb, or 20 kb.
+Hi-C contact map at 4 kb or 20 kb.
 
 ## Raw TAD signal
 
@@ -25,7 +25,7 @@ the chromosome. Left and right endpoints are not distinguished.
 
 ## Multi-resolution boundary region
 
-The transitive interval union of actually overlapping 4 kb, 8 kb, and 20 kb
+The transitive interval union of actually overlapping 4 kb and 20 kb
 boundary regions for one sample and one signal. Endpoint adjacency alone does
 not merge regions.
 

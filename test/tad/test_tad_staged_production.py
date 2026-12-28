@@ -61,7 +61,7 @@ def record_controller(launch, identifier="100"):
     cluster.write_json(Path(launch["directory"]) / "controller/job.json", dict(job_id=identifier, job_name="tad_fixture_" + identifier))
 
 
-@pytest.mark.parametrize("keys", [[], ["H1394/raw/4kb"] * 2, ["H1395/raw/4kb"], ["H1394/raw/10kb"], ["../raw/4kb"]])
+@pytest.mark.parametrize("keys", [[], ["H1394/raw/4kb"] * 2, ["H1395/raw/4kb"], ["H1394/raw/8kb"], ["H1394/raw/10kb"], ["../raw/4kb"]])
 def test_only_authorized_explicit_keys(keys):
     with pytest.raises(ValueError, match="explicit H1394"):
         production.select_keys(keys)
@@ -264,7 +264,7 @@ def legacy_case(launch, monkeypatch):
     source.write_text("metadata-reader fixture only\n")
     sizes = {"HC04_A06": 40000, "HC04_A07": 40000, "OTHER": 20000}
     protected = [source, code / "gen_louvain_100_seeds.txt"]
-    for resolution in (4000, 8000, 20000):
+    for resolution in (4000, 20000):
         key = f"H1394/raw/{resolution // 1000}kb"
         paths = public.paths(config, value["root"], key)
         run = root / f"results/runs/{key}/D"
@@ -283,7 +283,7 @@ def legacy_case(launch, monkeypatch):
         paths["ready"].write_text(f"sample=H1394\nsignal=raw\nmcool={source}\nresolution={resolution}\nrun_dir={run}\nsettings={settings}\nn_bins={bins}\nn_interactions=2\narchived_workspace=\n")
         protected += [paths["bed"], paths["bedpe"], paths["ready"], settings, domain]
     monkeypatch.setattr(tad_boundaries, "load_chrom_sizes", lambda *_: sizes)
-    value["section"]["run_keys"] = [f"H1394/raw/{resolution}kb" for resolution in (4, 8, 20)]
+    value["section"]["run_keys"] = [f"H1394/raw/{resolution}kb" for resolution in (4, 20)]
     value["config"] = str(config_path)
     (root / "config").mkdir()
     (root / "config/config.yaml").write_text("{}\n")
@@ -359,7 +359,7 @@ def test_corrupt_legacy_boundary_plans_only_boundary_and_multires_repair(legacy_
     from tad_boundaries import read_resolution_boundaries, merge_intervals, write_multires_boundaries
     value, config, _, source, protected = legacy_case
     directory = Path(value["directory"])
-    public.preparation(value)  # Actual qualification for all three real BED/BEDPE pairs.
+    public.preparation(value)  # Actual qualification for both real BED/BEDPE pairs.
     prepared = cluster.read_json(directory / "preparation.json")
     assert prepared["keys"] == [] and set(prepared["reuse"]) == set(value["section"]["run_keys"])
     inputs = []
@@ -641,7 +641,7 @@ def test_portable_public_preparation_science_context_and_real_legacy_consumer(le
     before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in protected]
     public.preparation(value)
     prepared = cluster.read_json(Path(value["directory"]) / "preparation.json")
-    assert prepared["keys"] == [] and len(prepared["reuse"]) == 3
+    assert prepared["keys"] == [] and len(prepared["reuse"]) == 2
     import yaml
     effective = yaml.safe_load(Path(prepared["science_config"]).read_text())
     context_before = public.context(effective, prepared["science_config"], prepared["source_identity"])
@@ -661,7 +661,7 @@ def test_portable_public_preparation_science_context_and_real_legacy_consumer(le
         assert all(len(item["stat"]) == 4 for item in receipt["identity"])
     public.science(value)
     plan = cluster.read_json(Path(value["directory"]) / "science-plan.json")
-    assert plan["resume"] == {}  # All three actually qualified legacy leaves.
+    assert plan["resume"] == {}  # Both actually qualified legacy leaves.
     assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in protected] == before
 
 

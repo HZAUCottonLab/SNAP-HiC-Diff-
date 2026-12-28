@@ -4,25 +4,36 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from test_locus_heatmap_workflow import _isolated_workdir, REPO
 
 sys.path.insert(0, str(REPO / 'scripts'))
 
 
-def test_full_snakefile_cold_track_inputs_are_dependencies_not_eager_reads(tmp_path):
+@pytest.mark.parametrize("entry", ["Snakefile", "Snakefile.locus_heatmap"])
+def test_full_snakefile_cold_track_inputs_are_dependencies_not_eager_reads(tmp_path, entry):
     root = _isolated_workdir(tmp_path / 'work')
     output = root / 'cold-results'
     target = output / 'multiscale/r4000/H1398_vs_L134/is_change/locus_heatmaps/effective_config.json'
-    result = subprocess.run(['snakemake', '-n', '-s', str(REPO / 'Snakefile'),
+    # Use an independent source that no upstream rule can produce. Restricting
+    # --allowed-rules alone can still schedule producers under Snakemake 9.
+    source = root / 'absent-source'
+    result = subprocess.run(['snakemake', '-n', '-s', str(REPO / entry),
         '--config', 'outdir=' + str(output), 'chroms=[chr1]',
-        '--allowed-rules', 'effective_locus_heatmap_config', '--', str(target)],
+        'locus_heatmap_source_outdir=' + str(source), '--', str(target)],
         cwd=root, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
         capture_output=True, text=True, timeout=180)
     text = result.stdout + result.stderr
     (root / 'cold-main.log').write_text(text)
     assert result.returncode != 0
     assert 'MissingInputException' in text, text
-    assert '.boundaries.bed' in text and '.is_manifest.tsv' in text
+    for sample in ('H1398', 'L134'):
+        for label in ('4kb', '20kb'):
+            for signal in ('raw', 'balanced'):
+                assert f'{sample}.{label}.{signal}.boundaries.bed' in text
+        assert f'{sample}__chr1.is_manifest.tsv' in text
+    assert '.8kb.' not in text
     assert 'InputFunctionException' not in text and 'manifest missing' not in text
     assert not target.exists()
 
@@ -74,6 +85,6 @@ def test_relative_cold_dependencies_match_actual_main_producer_patterns(tmp_path
         env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True, timeout=120)
     text = result.stdout + result.stderr
     assert result.returncode == 0, text
-    assert re.search(r'boundary\s+12', text) and re.search(r'manifest\s+2', text)
+    assert re.search(r'boundary\s+8', text) and re.search(r'manifest\s+2', text)
     assert 'MissingInputException' not in text
     assert not (tmp_path / 'results').exists() and not (tmp_path / 'snapshot.json').exists()

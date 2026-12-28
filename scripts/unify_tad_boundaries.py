@@ -27,7 +27,7 @@ from is_boundary_unification import (
     build_sensitivity_views,
     unify_boundaries,
 )
-from tad_config import parse_tad_settings
+from tad_config import TAD_RESOLUTIONS, parse_tad_settings
 
 
 def build_parser():
@@ -35,8 +35,8 @@ def build_parser():
     parser.add_argument("--sample", required=True)
     parser.add_argument("--raw-multires", required=True)
     parser.add_argument("--balanced-multires", required=True)
-    parser.add_argument("--raw-resolution-boundaries", required=True, nargs=3)
-    parser.add_argument("--balanced-resolution-boundaries", required=True, nargs=3)
+    parser.add_argument("--raw-resolution-boundaries", required=True, nargs=len(TAD_RESOLUTIONS))
+    parser.add_argument("--balanced-resolution-boundaries", required=True, nargs=len(TAD_RESOLUTIONS))
     parser.add_argument("--mcool", required=True)
     parser.add_argument("--config", required=True)
     parser.add_argument("--output-unified", required=True)

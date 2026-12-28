@@ -160,7 +160,7 @@ def main_case(tmp_path):
     cfg["tad_staged"] = dict(phase="preparation", root=str(fixture / "results/runs/staged"),
         science_python=sys.executable, production_config=str(production_config), launch_nonce=nonce,
         run_keys=["/".join((sample, signal, label)) for sample in ("S1", "S2")
-                  for signal in ("raw", "balanced") for label in ("4kb", "8kb", "20kb")],
+                  for signal in ("raw", "balanced") for label in ("4kb", "20kb")],
         controller_lease=dict(receipt=str(lease_path), lock=str(lock_path), nonce=nonce))
     config_path.write_text(yaml.safe_dump(cfg))
     # The real main default file must leave method absent; CLI invocation selects
@@ -232,7 +232,7 @@ def plan_science(case):
     targets = []
     for sample in ("S1", "S2"):
         for signal in ("raw", "balanced"):
-            for label in ("4kb", "8kb", "20kb"):
+            for label in ("4kb", "20kb"):
                 key = "/".join((sample, signal, label))
                 root = Path(cfg["root"]) / key
                 receipt = case["runner"].plan_resume(root / "input/manifest.json", root)
@@ -397,7 +397,7 @@ def test_native_preparation_is_separate_and_shares_original_source_scale(main_ca
     prepare(case)
     cfg = case["config"]["tad_staged"]
     scales = list((Path(cfg["root"]) / "scales").glob("*/*/scale.json"))
-    assert len(scales) == 3  # same full source across both samples, one per resolution
+    assert len(scales) == 2  # same full source across both samples, one per resolution
     assert not list(Path(cfg["root"]).glob("*/*/*/prepare/manifest.json"))
 
 
@@ -409,7 +409,7 @@ def test_actual_main_multirun_isolation_shared_cpu_and_public_recovery(main_case
     cfg = case["config"]["tad_staged"]
     for sample in ("S1", "S2"):
         for signal in ("raw", "balanced"):
-            for resolution in (4000, 8000, 20000):
+            for resolution in (4000, 20000):
                 label = str(resolution // 1000) + "kb"
                 assert (out / "tads" / f"{sample}.{label}.{signal}.3dnetmod.bed").read_text() == f"{sample}:{signal}:{resolution}\n"
                 root = Path(cfg["root"]) / sample / signal / label

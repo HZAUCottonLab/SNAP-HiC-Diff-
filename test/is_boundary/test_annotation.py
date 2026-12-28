@@ -39,7 +39,7 @@ def _event(**updates):
         "max_shift_bp": 100000, "ambiguity_reason": "", "state_at_60000": "conserved",
         "state_at_80000": "conserved", "state_at_100000": "conserved",
         "position_state_stable": True, "signal_support_a": "both", "signal_support_b": "both",
-        "resolution_support_a": "4000,8000", "resolution_support_b": "4000,8000",
+        "resolution_support_a": "4000,20000", "resolution_support_b": "4000,20000",
     }
     row.update(updates)
     return row
@@ -389,7 +389,7 @@ def test_evidence_tier_outcomes(updates, expected):
     row = {
         "position_state": "conserved", "confidence_tier": "primary",
         "jitter_source": "empirical_q95", "signal_support_a": "both", "signal_support_b": "both",
-        "resolution_support_a": "4000,8000", "resolution_support_b": "4000,8000",
+        "resolution_support_a": "4000,20000", "resolution_support_b": "4000,20000",
         "is_consistency_state": "not_applicable", "strength_support_bands": "small,medium",
         "strength_state_stable": True, "position_state_stable": True,
     }
@@ -411,7 +411,7 @@ def test_direction_supported_rearrangements_can_reach_high_evidence(
     row = pd.Series({
         "position_state": position_state, "confidence_tier": "primary",
         "jitter_source": "empirical_q95", "signal_support_a": "both", "signal_support_b": "both",
-        "resolution_support_a": "4000,8000", "resolution_support_b": "4000,8000",
+        "resolution_support_a": "4000,20000", "resolution_support_b": "4000,20000",
         "is_consistency_state": consistency, "strength_support_bands": support,
         "strength_state_stable": True, "position_state_stable": True,
     })

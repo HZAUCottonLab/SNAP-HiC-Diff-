@@ -13,6 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
 import is_boundary_unification
+from is_boundary_errors import ISBoundaryError
 from is_boundary_io import (
     BOUNDARY_VIEW_COLUMNS,
     MULTIRES_INPUT_COLUMNS,
@@ -56,9 +57,17 @@ def boundary_frame(signal, rows):
     ])
 
 
+def test_rejects_stale_merged_boundary_layers(tmp_path):
+    path = write_bed7(tmp_path / "S.multires.raw.boundaries.bed", [
+        ("A02", 0, 12000, "raw_1", "4000,8000", 2, 3),
+    ])
+    with pytest.raises(ISBoundaryError, match="support_resolutions"):
+        read_multires_boundaries(path, "raw")
+
+
 def test_reads_bed7_and_unifies_overlap_with_provenance(tmp_path):
     raw_path = write_bed7(tmp_path / "S.multires.raw.boundaries.bed", [
-        ("A02", 0, 12000, "raw_1", "4000,8000", 2, 3),
+        ("A02", 0, 12000, "raw_1", "4000", 1, 3),
         ("A02", 40000, 48000, "raw_2", "4000", 1, 1),
     ])
     balanced_path = write_bed7(tmp_path / "S.multires.balanced.boundaries.bed", [
@@ -75,7 +84,7 @@ def test_reads_bed7_and_unifies_overlap_with_provenance(tmp_path):
     ]].to_dict("records") == [
         {
             "chrom": "A02", "start": 0, "end": 16000,
-            "signal_support": "both", "support_resolutions": "4000,8000,20000",
+            "signal_support": "both", "support_resolutions": "4000,20000",
             "n_source_boundaries": 5, "component_state": "simple",
         },
         {
@@ -174,7 +183,7 @@ def test_resolution_merge_aggregates_component_flags_without_rescanning_sources(
          "n_source_boundaries": 2, "signal": "raw",
          "touches_chromosome_end": True, "has_nonfinite_base_bins": False},
         {"sample": "S", "chrom": "A02", "start": 8, "end": 18,
-         "boundary_id": "raw_r8", "resolution": 8000,
+         "boundary_id": "raw_r4_second", "resolution": 4000,
          "n_source_boundaries": 3, "signal": "raw",
          "touches_chromosome_end": False, "has_nonfinite_base_bins": True},
         {"sample": "S", "chrom": "A02", "start": 17, "end": 26,
@@ -200,7 +209,7 @@ def test_resolution_merge_aggregates_component_flags_without_rescanning_sources(
         "start", "end", "support_resolutions", "n_source_boundaries",
         "touches_chromosome_end", "has_nonfinite_base_bins", "sample",
     ]].to_dict("records") == [
-        {"start": 0, "end": 26, "support_resolutions": "4000,8000,20000",
+        {"start": 0, "end": 26, "support_resolutions": "4000,20000",
          "n_source_boundaries": 9, "touches_chromosome_end": True,
          "has_nonfinite_base_bins": True, "sample": "S"},
         {"start": 26, "end": 34, "support_resolutions": "4000",
@@ -212,12 +221,12 @@ def test_resolution_merge_aggregates_component_flags_without_rescanning_sources(
 def test_sensitivity_views_keep_source_inputs_and_drop_leave_one_resolution_out():
     raw = boundary_frame("raw", [
         ("A02", 0, 8000, "raw_4", "4000", 1),
-        ("A02", 16000, 24000, "raw_8", "8000", 1),
+        ("A02", 16000, 24000, "raw_20a", "20000", 1),
         ("A02", 32000, 40000, "raw_20", "20000", 1),
     ])
     balanced = boundary_frame("balanced", [
         ("A02", 0, 8000, "balanced_4", "4000", 1),
-        ("A02", 16000, 24000, "balanced_8", "8000", 1),
+        ("A02", 16000, 24000, "balanced_20a", "20000", 1),
         ("A02", 32000, 40000, "balanced_20", "20000", 1),
     ])
     per_resolution = pd.DataFrame([
@@ -226,7 +235,7 @@ def test_sensitivity_views_keep_source_inputs_and_drop_leave_one_resolution_out(
         for signal, prefix in (("raw", "raw"), ("balanced", "balanced"))
         for chrom, start, end, boundary_id, resolution in (
             ("A02", 0, 8000, f"{prefix}_r4", 4000),
-            ("A02", 16000, 24000, f"{prefix}_r8", 8000),
+            ("A02", 16000, 24000, f"{prefix}_r20a", 20000),
             ("A02", 32000, 40000, f"{prefix}_r20", 20000),
         )
     ])
@@ -239,16 +248,15 @@ def test_sensitivity_views_keep_source_inputs_and_drop_leave_one_resolution_out(
     assert observed.columns.tolist() == list(BOUNDARY_VIEW_COLUMNS)
     assert set(observed["view"]) == {
         "unified", "raw_only_input", "balanced_only_input", "leave_r4000_out",
-        "leave_r8000_out", "leave_r20000_out",
+        "leave_r20000_out",
     }
     raw_input = observed[observed["view"] == "raw_only_input"]
     assert raw_input[["start", "end", "raw_boundary_ids", "balanced_boundary_ids"]].to_dict("records") == [
         {"start": 0, "end": 8000, "raw_boundary_ids": "raw_4", "balanced_boundary_ids": ""},
-        {"start": 16000, "end": 24000, "raw_boundary_ids": "raw_8", "balanced_boundary_ids": ""},
+        {"start": 16000, "end": 24000, "raw_boundary_ids": "raw_20a", "balanced_boundary_ids": ""},
         {"start": 32000, "end": 40000, "raw_boundary_ids": "raw_20", "balanced_boundary_ids": ""},
     ]
     assert not ((observed["view"] == "leave_r4000_out") & (observed["start"] == 0)).any()
-    assert ((observed["view"] == "leave_r8000_out") & (observed["start"] == 0)).any()
     assert ((observed["view"] == "leave_r20000_out") & (observed["start"] == 0)).any()
 
 
@@ -316,12 +324,9 @@ def test_jitter_offsets_include_raw_balanced_pair_and_propagate_exclusions():
         {"chrom": "A02", "start": 0, "end": 8000, "boundary_id": "raw_r4",
          "resolution": 4000, "n_source_boundaries": 1, "signal": "raw",
          "has_nonfinite_base_bins": False},
-        {"chrom": "A02", "start": 0, "end": 8000, "boundary_id": "raw_r8",
-         "resolution": 8000, "n_source_boundaries": 1, "signal": "raw",
-         "has_nonfinite_base_bins": True},
         {"chrom": "A02", "start": 0, "end": 8000, "boundary_id": "raw_r20",
          "resolution": 20000, "n_source_boundaries": 1, "signal": "raw",
-         "has_nonfinite_base_bins": False},
+         "has_nonfinite_base_bins": True},
     ])
     leave_one_out = build_jitter_offsets(raw, balanced, resolution_metadata, base_bin_bp=4000)
     assert not leave_one_out.loc[
@@ -334,14 +339,14 @@ def test_jitter_offsets_include_raw_balanced_pair_and_propagate_exclusions():
 def test_jitter_offsets_propagate_sample_to_per_resolution_comparisons():
     raw = boundary_frame("raw", [
         ("A02", 0, 8000, "raw_4", "4000", 1),
-        ("A02", 16000, 24000, "raw_8", "8000", 1),
+        ("A02", 16000, 24000, "raw_20a", "20000", 1),
     ]).assign(sample="S")
     balanced = raw.iloc[0:0].copy().assign(signal="balanced")
     per_resolution = pd.DataFrame([
         {"chrom": "A02", "start": 0, "end": 8000, "boundary_id": "raw_r4",
          "resolution": 4000, "n_source_boundaries": 1, "signal": "raw"},
-        {"chrom": "A02", "start": 4000, "end": 12000, "boundary_id": "raw_r8",
-         "resolution": 8000, "n_source_boundaries": 1, "signal": "raw"},
+        {"chrom": "A02", "start": 4000, "end": 12000, "boundary_id": "raw_r20",
+         "resolution": 20000, "n_source_boundaries": 1, "signal": "raw"},
     ])
 
     observed = build_jitter_offsets(raw, balanced, per_resolution, base_bin_bp=4000)
@@ -426,7 +431,7 @@ def test_cli_writes_stable_tables_without_temporary_files(tmp_path):
         ("A02", 4000, 12000, "balanced_1", "4000", 1, 1),
     ])
     raw_paths, balanced_paths = [], []
-    for resolution, start in ((4000, 0), (8000, 16000), (20000, 32000)):
+    for resolution, start in ((4000, 0), (20000, 32000)):
         raw_paths.append(write_bed6(tmp_path / f"raw.{resolution}.bed", [
             ("A02", start, start + 8000, f"raw_{resolution}", resolution, 1),
         ]))
@@ -458,7 +463,7 @@ def test_cli_writes_stable_tables_without_temporary_files(tmp_path):
     assert unified["unified_boundary_id"].tolist() == ["unified_boundary_000001"]
     assert set(views["view"]) == {
         "unified", "raw_only_input", "balanced_only_input", "leave_r4000_out",
-        "leave_r8000_out", "leave_r20000_out",
+        "leave_r20000_out",
     }
     assert pd.read_csv(output_offsets, sep="\t").columns.tolist()[0] == "sample"
     assert pd.read_csv(output_tad_unevaluable, sep="\t").columns.tolist() == list(

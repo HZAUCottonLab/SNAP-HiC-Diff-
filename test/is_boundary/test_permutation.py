@@ -86,8 +86,8 @@ def events_frame():
             "max_shift_bp": 100000, "ambiguity_reason": "", "state_at_60000": state,
             "state_at_80000": state, "state_at_100000": state,
             "position_state_stable": True, "signal_support_a": "both",
-            "signal_support_b": "both", "resolution_support_a": "4000,8000",
-            "resolution_support_b": "4000,8000",
+            "signal_support_b": "both", "resolution_support_a": "4000,20000",
+            "resolution_support_b": "4000,20000",
         })
     return pd.DataFrame(rows, columns=BOUNDARY_EVENT_COLUMNS)
 

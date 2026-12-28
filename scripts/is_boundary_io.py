@@ -5,6 +5,7 @@ import tempfile
 import pandas as pd
 
 from is_boundary_errors import ISBoundaryError
+from tad_config import TAD_RESOLUTIONS
 
 
 MULTIRES_INPUT_COLUMNS = (
@@ -70,8 +71,8 @@ RESOLUTION_INPUT_COLUMNS = (
 
 def _resolution_string(value):
     values = tuple(sorted({int(item) for item in str(value).split(",") if item}))
-    if not values or any(item <= 0 for item in values):
-        raise ValueError("resolution list must contain positive integers")
+    if not values or not set(values).issubset(TAD_RESOLUTIONS):
+        raise ValueError("unsupported TAD resolution in merged boundaries")
     return ",".join(map(str, values))
 
 

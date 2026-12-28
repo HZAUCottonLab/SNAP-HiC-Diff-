@@ -18,7 +18,7 @@ def _boundaries(rows):
         {
             "chrom": chrom, "start": start, "end": end, "boundary_id": boundary_id,
             "center_bp": (start + end) // 2, "component_state": "simple",
-            "signal_support": "both", "support_resolutions": "4000,8000",
+            "signal_support": "both", "support_resolutions": "4000,20000",
             "n_supporting_resolutions": 2, "n_source_boundaries": 2,
         }
         for chrom, start, end, boundary_id in rows

@@ -47,7 +47,7 @@ DIFF_COLUMNS = ('check', 'key', 'column', 'expected', 'actual')
 CODE_FILES = ('verify_locus_heatmap_provenance.py', 'unify_tad_boundaries.py',
               'is_boundary_unification.py', 'is_boundary_point_state.py',
               'is_boundary_io.py', 'is_boundary_config.py', 'locus_heatmap_workflow.py',
-              'cworld_is_config.py', 'tad_config.py')
+              'cworld_is_config.py', 'tad_config.py', 'tad_d_config.py')
 
 
 def sha256(path):
@@ -218,6 +218,7 @@ def scientific_configuration(config_path, matching_qc, samples, repo_root=None, 
     if bad and not Path(bad).is_absolute():
         bad = config_dir / bad
     relevant = {'base_bin_bp': settings.base_bin_bp,
+                'tad_resolutions': sorted(config['tad']['resolutions']),
                 'match_tie_tolerance_bp': settings.match_tie_tolerance_bp,
                 'shift_tolerance_bp': tolerance, 'badregionfilter': active,
                 'bad_region_path': str(Path(bad).resolve()) if bad else None,

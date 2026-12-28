@@ -39,7 +39,7 @@ def settings():
     )
 
 
-def unified_frame(rows, signal_support="both", resolutions="4000,8000"):
+def unified_frame(rows, signal_support="both", resolutions="4000,20000"):
     records = []
     for chrom, start, end, boundary_id in rows:
         records.append({

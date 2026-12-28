@@ -109,7 +109,8 @@ def parse_is_boundary_settings(
     permutation_raw = _mapping(_required(raw, "permutation"), "permutation")
 
     base = _positive_int(_required(raw, "base_bin_bp"), "base_bin_bp")
-    if base != cworld.source_resolution_bp or base != min(tad.resolutions):
+    # With 3DNetMod off, tad.resolutions describes nothing that runs.
+    if base != cworld.source_resolution_bp or (tad.enabled and base != min(tad.resolutions)):
         raise _invalid(
             "base_bin_bp must equal the 4 kb IS and finest TAD resolution"
         )
@@ -148,7 +149,7 @@ def parse_is_boundary_settings(
         "match_tie_tolerance_bp",
         base,
     )
-    if jitter_fallback != max(tad.resolutions):
+    if tad.enabled and jitter_fallback != max(tad.resolutions):
         raise _invalid(
             "jitter_fallback_bp must equal the maximum TAD resolution"
         )

@@ -47,7 +47,7 @@ def make_unified(rows):
             "signal_support": "both",
             "raw_boundary_ids": f"raw_{boundary_id}",
             "balanced_boundary_ids": f"balanced_{boundary_id}",
-            "support_resolutions": "4000,8000",
+            "support_resolutions": "4000,20000",
             "n_supporting_resolutions": 2,
             "n_source_boundaries": 2,
         })

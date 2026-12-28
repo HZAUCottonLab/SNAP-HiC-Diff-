@@ -11,6 +11,7 @@ import shutil
 import uuid
 
 import tad_staged_cluster as cluster
+from tad_config import TAD_RESOLUTIONS
 from run_3dnetmod_staged import artifact, require_compute_node, sha256, write_json
 
 SCRIPT = Path(__file__).resolve()
@@ -345,7 +346,7 @@ def cli(argv=None):
         command = commands.add_parser(name)
         for key in ("mcool", "sample", "output"):
             command.add_argument("--" + key, required=True)
-        command.add_argument("--resolution", required=True, type=int, choices=(4000, 8000, 20000))
+        command.add_argument("--resolution", required=True, type=int, choices=TAD_RESOLUTIONS)
     command.add_argument("--config", required=True)
     command.add_argument("--signal", required=True, choices=("raw", "balanced"))
     command.add_argument("--scale-artifact")
