@@ -13,6 +13,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "call_is_change_loci.py"
 sys.path.insert(0, str(REPO / "scripts"))
+from boundary_strength_state import BOUNDARY_STATE_COLUMNS
 from call_is_change_loci import REFINEMENT_COLUMNS, index_is_track, read_balanced_bins, track_values
 
 SCALES = (32000, 60000, 92000, 120000, 152000, 180000, 212000, 240000, 272000, 300000)
@@ -21,7 +22,9 @@ PRIMARY_COLUMNS = [
     "is_change_type", "confidence_tier", "support_scale_bands", "support_scales",
     "max_amplitude_percentile", "max_transition_percentile", "max_pulse_percentile",
     "broad_shift_length_bp", "mask_status", "coverage_state_summary", "rank_within_region",
-] + REFINEMENT_COLUMNS
+] + REFINEMENT_COLUMNS + list(BOUNDARY_STATE_COLUMNS)
+# Stage-one stubs need no IS values: a chromosome this short has no evaluable locus.
+SHORT_BINS = pd.DataFrame({"chrom": "chr1", "start": np.arange(8) * 4000, "available": True})
 
 
 def test_index_is_track_partitions_chromosome_and_scale():
@@ -58,6 +61,7 @@ def write_config(root):
             "max_missing_run_bins": 1, "high_percentile": 0.90,
             "broad_percentile": 0.80, "spatial_cluster_tolerance_bp": 12000,
             "min_primary_scale_bands": 2,
+            "boundary_strength": {"tau": 0.1, "delta_threshold": 0.05},
             "scale_bands": {
                 "small": [32000, 60000, 92000],
                 "medium": [120000, 152000, 180000],
@@ -174,7 +178,7 @@ def write_candidate_regions(root, rows):
     return path
 
 
-def run_caller(root, config_path, cool_a, cool_b, regions):
+def run_caller(root, config_path, cool_a, cool_b, regions, *options):
     return subprocess.run(
         [
             sys.executable, str(SCRIPT), "--candidate-regions", str(regions),
@@ -182,7 +186,7 @@ def run_caller(root, config_path, cool_a, cool_b, regions):
             "--cool-a", str(cool_a), "--cool-b", str(cool_b), "--config", str(config_path),
             "--out-primary", str(root / "primary.tsv"),
             "--out-preliminary", str(root / "preliminary.tsv"),
-            "--out-masked", str(root / "masked.bed"), "--log", str(root / "caller.log"),
+            "--out-masked", str(root / "masked.bed"), "--log", str(root / "caller.log"), *options,
         ], text=True, capture_output=True, check=False,
     )
 
@@ -277,7 +281,10 @@ def test_caller_ranks_region_events_by_evidence_before_coordinates(monkeypatch):
     monkeypatch.setattr(caller, "_event_rows_for_region", lambda *args: (clusters, [], {}))
     regions = pd.DataFrame([{"region_id": 1, "chrom": "chr1", "region_start": 0, "region_end": 12000}])
 
-    primary, _, _ = caller.output_rows(regions, None, None, None, None, None, "A__vs__B")
+    primary, _, _ = caller.output_rows(
+        regions, SimpleNamespace(resolution_bp=4000, scales_bp=SCALES),
+        {}, {}, SHORT_BINS, SHORT_BINS, "A__vs__B",
+    )
 
     assert primary.loc[primary["event_start"] == 8000, "rank_within_region"].item() == 1
 
@@ -328,7 +335,7 @@ def test_caller_serializes_refinement_provenance_without_changing_stage_one_fiel
     ])
 
     primary, preliminary, _ = caller.output_rows(
-        regions, settings, None, None, None, None, "A__vs__B"
+        regions, settings, {}, {}, SHORT_BINS, SHORT_BINS, "A__vs__B"
     )
 
     assert primary.columns.tolist() == PRIMARY_COLUMNS
@@ -434,7 +441,7 @@ def test_caller_keeps_collision_lost_original_summit_occupied_for_recovery(monke
     ])
 
     primary, preliminary, _ = caller.output_rows(
-        regions, settings, None, None, None, None, "A__vs__B"
+        regions, settings, {}, {}, SHORT_BINS, SHORT_BINS, "A__vs__B"
     )
 
     assert primary[["summit", "original_summit"]].values.tolist() == [[12000, 16000]]
@@ -444,3 +451,18 @@ def test_caller_keeps_collision_lost_original_summit_occupied_for_recovery(monke
         captured["residuals"]["plateau_start"].le(12000)
         & captured["residuals"]["plateau_end"].ge(12000)
     ).any()
+
+def test_terminal_mismatch_is_opt_in_and_keeps_v2_strength_columns(tmp_path):
+    config = write_config(tmp_path)
+    cool_a = make_chromosome_cooler(tmp_path, "a.cool", "chr1", [1.0] * 160)
+    cool_b = make_chromosome_cooler(tmp_path, "b.cool", "chr1", [1.0] * 161)
+    write_all_scale_is_tracks(tmp_path)
+    regions = write_candidate_regions(tmp_path, [(1, "chr1", 320000, 324000)])
+    strict = run_caller(tmp_path, config, cool_a, cool_b, regions)
+    assert strict.returncode != 0 and "sample chromosome lengths disagree" in strict.stderr
+    compat = run_caller(tmp_path, config, cool_a, cool_b, regions, "--allow-terminal-end-mismatch")
+    assert compat.returncode == 0, compat.stderr
+    primary = pd.read_csv(tmp_path / "primary.tsv", sep="\t")
+    assert not primary.empty and set(BOUNDARY_STATE_COLUMNS) <= set(primary.columns)
+    assert primary["direction_evaluable"].any()
+    np.testing.assert_allclose(primary["delta_bs"], primary["bs_b"] - primary["bs_a"], equal_nan=True)

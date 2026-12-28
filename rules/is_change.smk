@@ -49,6 +49,7 @@ rule build_is_change_candidates:
 
 rule call_is_change_loci:
     input:
+        classifier=SCRIPT_DIR + "/scripts/boundary_strength_state.py",
         regions=MULTISCALE_ROOT + "/{comparison}/candidate_union.tsv",
         is_a=lambda w: get_comparison_is_file(w.comparison, 0),
         is_b=lambda w: get_comparison_is_file(w.comparison, 1),

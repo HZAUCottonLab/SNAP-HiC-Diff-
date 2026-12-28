@@ -1,16 +1,20 @@
-"""Point-in-boundary classification for IS-change loci.
+"""Point-in-boundary overlap for IS-change loci.
 
 An IS-change locus is a point. A boundary is an interval whose width follows
 the resolution that called it, so asking which boundary centre best matches
 which produces artificial ties. The question that matters is simpler: does the
-locus point fall inside a boundary at all, in each sample? A locus is at a
-boundary when any resolution, any signal, says so.
+locus point fall inside a boundary at all, in each sample?
+
+The overlap columns answer that question and nothing else. ``point_state`` is
+the caller's ``boundary_state``, which comes from the insulation score.
 """
 
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+
+from boundary_strength_state import BOUNDARY_STATES
 
 POINT_BOUNDARY_COLUMNS = (
     "comparison", "locus_key", "region_id", "discovery_mode", "chrom", "locus_summit",
@@ -26,14 +30,6 @@ POINT_STATE_COLUMNS = (
     "point_edge_distance_a", "point_edge_distance_b",
     "point_state", "point_shift_partner",
 )
-STRENGTHENED = "strengthened_in_B"
-WEAKENED = "weakened_in_B"
-LOST = "lost_in_B"
-GAINED = "gained_in_B"
-SHIFTED = "shifted_in_B"
-BOTH = "boundary_in_both"
-NONE = "not_at_boundary"
-
 
 def locus_point(locus, base_bin_bp):
     """Return ``(point, source)`` for a locus.
@@ -93,27 +89,6 @@ class BoundaryIndex:
         distances = np.where(before > 0, before, np.where(after > 0, after, 0))
         nearest = int(distances.min())
         return BoundaryQuery(frame.iloc[0:0].reset_index(drop=True), 0, nearest)
-
-
-def classify_point(at_a, at_b, insulation_direction):
-    """States derived purely from boundary presence at the locus point.
-
-    When both samples carry a boundary the locus is not gained or lost; what
-    changed is its strength, and ``insulation_direction`` says which way. That
-    column comes from the IS-change caller: a valley in B means B's insulation
-    score dropped, which is a stronger boundary.
-    """
-    if at_a and at_b:
-        if insulation_direction == "stronger_in_B":
-            return STRENGTHENED
-        if insulation_direction == "weaker_in_B":
-            return WEAKENED
-        return BOTH
-    if at_a:
-        return LOST
-    if at_b:
-        return GAINED
-    return NONE
 
 
 def point_rows(locus, boundary_index, sample, comparison, base_bin_bp):
@@ -213,15 +188,18 @@ def attach_point_state(loci, boundaries_a, boundaries_b, sample_a, sample_b,
     Returns ``(annotated, long_rows)``. ``annotated`` gains every column in
     ``POINT_STATE_COLUMNS``; ``long_rows`` carries one row per locus, sample,
     and contributing boundary so each call stays joinable to a breakpoint
-    table.
+    table. ``point_shift_partner`` stays empty and ``shift_tolerance_bp`` is
+    unused: a loss and a nearby gain are two separate calls. Both remain so
+    that the table layout and the callers do not change.
     """
+    if "boundary_state" not in loci.columns:
+        raise KeyError("boundary_state is missing; rerun call_is_change_loci")
     index_a = boundaries_a if isinstance(boundaries_a, BoundaryIndex) else BoundaryIndex(boundaries_a)
     index_b = boundaries_b if isinstance(boundaries_b, BoundaryIndex) else BoundaryIndex(boundaries_b)
     frame = loci.copy()
     long_rows = []
-    states = {}
     rows = []
-    for position, locus in enumerate(frame.to_dict("records")):
+    for locus in frame.to_dict("records"):
         records_a, hits_a, edge_a, point, source = point_rows(
             locus, index_a, sample_a, comparison, base_bin_bp
         )
@@ -230,11 +208,9 @@ def attach_point_state(loci, boundaries_a, boundaries_b, sample_a, sample_b,
         )
         long_rows.extend(records_a)
         long_rows.extend(records_b)
-        state = classify_point(hits_a > 0, hits_b > 0, locus.get("insulation_direction", ""))
-        states[position] = {
-            "state": state, "chrom": locus["chrom"], "point": point,
-            "direction": locus.get("refinement_direction", ""),
-        }
+        state = locus["boundary_state"]
+        if state not in BOUNDARY_STATES:
+            raise ValueError(f"invalid boundary_state {state!r}; rerun call_is_change_loci")
         rows.append({
             "point_bp": point,
             "point_source": source,
@@ -249,40 +225,5 @@ def attach_point_state(loci, boundaries_a, boundaries_b, sample_a, sample_b,
         })
     for column in POINT_STATE_COLUMNS:
         frame[column] = [row[column] for row in rows]
-    partners = mark_shifts(states, shift_tolerance_bp)
-    for position, partner in partners.items():
-        frame.at[position, "point_state"] = SHIFTED
-        partner_point, _ = locus_point(frame.iloc[partner].to_dict(), base_bin_bp)
-        frame.at[position, "point_shift_partner"] = str(partner_point)
     long_frame = pd.DataFrame(long_rows, columns=POINT_BOUNDARY_COLUMNS)
     return frame, long_frame
-
-
-def mark_shifts(states, tolerance_bp):
-    """Relabel a lost/gained pair that sits within ``tolerance_bp`` as a shift.
-
-    Both members must be valleys: a boundary that disappeared here and
-    reappeared there is one boundary that moved. The returned mapping is
-    locus index to partner locus index, empty when nothing moved.
-    """
-    lost = [index for index, item in states.items() if item["state"] == LOST]
-    gained = [index for index, item in states.items() if item["state"] == GAINED]
-    partners = {}
-    for left in lost:
-        candidate = None
-        for right in gained:
-            if right in partners.values():
-                continue
-            if states[left]["chrom"] != states[right]["chrom"]:
-                continue
-            if states[left]["direction"] != "valley" or states[right]["direction"] != "valley":
-                continue
-            distance = abs(states[left]["point"] - states[right]["point"])
-            if distance > tolerance_bp:
-                continue
-            if candidate is None or distance < candidate[0]:
-                candidate = (distance, right)
-        if candidate is not None:
-            partners[left] = candidate[1]
-            partners[candidate[1]] = left
-    return partners

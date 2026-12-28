@@ -55,6 +55,7 @@ rule verify_locus_heatmap_provenance:
         config=str(rules.effective_locus_heatmap_config.output.snapshot).replace("{comparison}", PROVENANCE_KEY),
         script=SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py",
         helpers=[SCRIPT_DIR + "/scripts/" + name for name in (
+            "boundary_strength_state.py", "call_is_change_loci.py",
             "unify_tad_boundaries.py", "is_boundary_config.py", "is_boundary_errors.py",
             "is_boundary_io.py", "is_boundary_unification.py", "is_boundary_point_state.py",
             "locus_heatmap_workflow.py", "cworld_is_config.py", "tad_config.py", "tad_d_config.py",

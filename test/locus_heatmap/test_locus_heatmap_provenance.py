@@ -12,6 +12,7 @@ import plot_aggregate_loci as aggregate_plotter
 import verify_locus_heatmap_provenance as provenance
 from is_boundary_io import UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS, read_unified_boundaries
 from is_boundary_point_state import attach_point_state, BoundaryIndex, POINT_BOUNDARY_COLUMNS, POINT_STATE_COLUMNS
+from boundary_strength_state import blank_state
 import yaml
 
 
@@ -101,8 +102,8 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path):
     sources = provenance.source_paths(source, "A_vs_B", 4000)
     tables = [read_unified_boundaries(expected[sample]) for sample in ("A", "B")]
     template = pd.DataFrame([dict(comparison="A_vs_B", region_id="r1", chrom="chr1",
-        event_start=4000, event_end=8000, summit=4000, discovery_mode="x",
-        insulation_direction="stronger_in_B", refinement_direction="valley",
+        event_start=4000, event_end=8000, summit=float("nan"), discovery_mode="x",
+        **blank_state(), refinement_direction="valley",
         is_change_type="broad_shift", rank_within_region=1)])
     annotated, mapping = attach_point_state(template, *tables, "A", "B", "A_vs_B", 4000, 12000)
     assert not mapping.empty
@@ -128,6 +129,9 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path):
     assert result.returncode == 0, result.stderr + result.stdout
     data = json.loads(report.read_text())
     assert data["compatible"] is True
+    assert data["schema_version"] == 2
+    assert data["scientific_config"]["tad_resolutions"] == [4000, 20000]
+    assert data["scientific_config"]["boundary_strength"] == {"tau": 0.1, "delta_threshold": 0.05}
     assert data["unified_paths"] == {"a": str(expected["A"].resolve()),
                                      "b": str(expected["B"].resolve())}
     assert data["unified_sha256"] == {k: provenance.sha256(v) for k, v in data["unified_paths"].items()}
@@ -190,7 +194,7 @@ def provenance_fixture(tmp_path, monkeypatch):
         unified_paths[side] = str(path)
     loci = pd.DataFrame([{'comparison': 'A_vs_B', 'region_id': 'r1', 'event_start': 8000,
                          'event_end': 12000, 'chrom': 'chr1', 'discovery_mode': 'x',
-                         'summit': float('nan'), 'insulation_direction': 'stronger_in_B',
+                         'summit': float('nan'), **blank_state(),
                          'refinement_direction': 'valley', 'is_change_type': 'broad_shift', 'rank_within_region': 1}])
     annotated, mapping = attach_point_state(loci, BoundaryIndex(tables['a']), BoundaryIndex(tables['b']),
                                            'A', 'B', 'A_vs_B', 4000, 12000)
@@ -210,7 +214,7 @@ def provenance_fixture(tmp_path, monkeypatch):
     pd.DataFrame([event]).to_csv(path, sep='\t', index=False)
     paths['events'] = str(path)
     relevant, _, _, _ = provenance.scientific_configuration(config_path, qc, ('A', 'B'))
-    report = {'schema_version': 1, 'comparison': 'A_vs_B', 'sample_a': 'A', 'sample_b': 'B',
+    report = {'schema_version': 2, 'comparison': 'A_vs_B', 'sample_a': 'A', 'sample_b': 'B',
               'compatible': True, 'point_state_equal': True, 'point_map_equal': True, 'event_members_equal': True,
               'source_paths': paths, 'source_hashes': {k: provenance.sha256(v) for k, v in paths.items()},
               'unified_paths': unified_paths, 'unified_sha256': {k: provenance.sha256(v) for k, v in unified_paths.items()},
@@ -387,6 +391,8 @@ def test_legitimate_coarse_key_duplicates_keep_distinct_locus_fields(provenance_
     other = loci.copy()
     other['summit'] = 6000
     other['is_change_type'] = 'mixed'
+    other = other.assign(bs_a=0.5, bs_b=0.0, delta_bs=-0.5, direction_evaluable=True, boundary_state='lost_in_B',
+                         insulation_direction='weaker_in_B')
     other['rank_within_region'] = 2
     duplicated = pd.concat([other, loci], ignore_index=True)
     annotated, mapping = attach_point_state(duplicated, tables['a'], tables['b'], 'A', 'B', 'A_vs_B', 4000, 12000)
@@ -402,7 +408,7 @@ def test_legitimate_coarse_key_duplicates_keep_distinct_locus_fields(provenance_
                provenance.verify_compatibility(paths, tables, 'A_vs_B', ('A', 'B'), 4000, 12000))
 
 
-def test_shift_pairing_replays_original_unsorted_order(provenance_fixture):
+def test_neighbouring_loci_replay_in_original_unsorted_order_without_pairing(provenance_fixture):
     paths, tables, *_ = provenance_fixture
     tables['a'] = tables['a'].iloc[:1].copy()
     tables['b'] = tables['b'].iloc[:1].copy()
@@ -411,11 +417,17 @@ def test_shift_pairing_replays_original_unsorted_order(provenance_fixture):
     template = pd.read_csv(paths['primary'], sep='\t').iloc[0].to_dict()
     rows = []
     for rank, point in enumerate((8000, 6000, 10000, 14000), 1):
-        rows.append({**template, 'region_id': f'r{rank}', 'event_start': point,
+        gained = rank % 2 == 0
+        rows.append({**template, 'region_id': f'r{rank}', 'bs_a': 0.5 * (not gained), 'bs_b': 0.5 * gained,
+                     'delta_bs': 0.5 if gained else -0.5, 'direction_evaluable': True,
+                     'is_change_type': 'transition',
+                     'insulation_direction': 'stronger_in_B' if gained else 'weaker_in_B',
+                     'boundary_state': 'gained_in_B' if gained else 'lost_in_B', 'event_start': point,
                      'event_end': point + 4000, 'summit': point, 'rank_within_region': rank})
     annotated, mapping = attach_point_state(pd.DataFrame(rows), tables['a'], tables['b'],
                                            'A', 'B', 'A_vs_B', 4000, 12000)
-    assert annotated['point_shift_partner'].tolist()[:2] == ['10000', '14000']
+    assert annotated['point_state'].tolist() == ['lost_in_B', 'gained_in_B'] * 2
+    assert annotated['point_shift_partner'].eq('').all()
     annotated.to_csv(paths['primary'], sep='\t', index=False)
     annotated.iloc[:0].to_csv(paths['preliminary'], sep='\t', index=False)
     mapping.to_csv(paths['point_map'], sep='\t', index=False)
@@ -490,3 +502,17 @@ def test_corrected_map_cannot_overwrite_original_source(provenance_fixture):
         provenance.verify_compatibility(paths, tables, 'A_vs_B', ('A', 'B'), 4000, 12000,
                                        corrected_map_path=paths['point_map'])
     assert Path(paths['point_map']).read_bytes() == original
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"insulation_direction": "stronger_in_B"}, "insulation_direction disagrees"),
+    ({"bs_a": 0.2, "bs_b": 0.2, "delta_bs": 0.0}, "strengths disagree"),
+    ({"bs_a": 0.5, "bs_b": 0.0, "delta_bs": -0.5, "boundary_state": "lost_in_B",
+      "direction_evaluable": True, "insulation_direction": "weaker_in_B"}, "broad shifts"),
+])
+def test_provenance_rejects_impossible_broad_shift_fields(provenance_fixture, change, message):
+    paths, tables, *_ = provenance_fixture
+    row = pd.read_csv(paths['primary'], sep='\t', keep_default_na=False)
+    row.assign(**change).to_csv(paths['primary'], sep='\t', index=False)
+    with pytest.raises(ValueError, match=message):
+        provenance.verify_compatibility(paths, tables, 'A_vs_B', ('A', 'B'), 4000, 12000)

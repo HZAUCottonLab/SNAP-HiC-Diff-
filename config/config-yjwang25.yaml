@@ -181,6 +181,9 @@ is_change:
   broad_percentile: 0.90
   spatial_cluster_tolerance_bp: 12000
   min_primary_scale_bands: 2
+  boundary_strength:
+    tau: 0.1
+    delta_threshold: 0.05
   scale_bands:
     small: [32000, 60000, 92000]
     medium: [120000, 152000, 180000]

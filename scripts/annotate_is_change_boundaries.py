@@ -92,10 +92,12 @@ def _read_table(path, columns):
 
 
 def _read_loci(path):
-    frame = pd.read_csv(path, sep="\t")
+    # Exact parsing: the verifier recomputes the state from the rewritten strengths.
+    frame = pd.read_csv(path, sep="\t", float_precision="round_trip")
     missing = set(PRIMARY_COLUMNS).difference(frame.columns)
     if missing:
-        raise ValueError(f"IS loci missing columns: {', '.join(sorted(missing))}")
+        raise ValueError(
+            f"IS loci missing columns: {', '.join(sorted(missing))}; rerun call_is_change_loci")
     if frame.columns.duplicated().any():
         raise ValueError("IS loci contain duplicate columns")
     return frame

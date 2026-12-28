@@ -1,18 +1,24 @@
 """Exercise filtering, checkpoint population and rendering in the real DAG."""
 import json
 import os
+from pathlib import Path
+import sys
 
 import pandas as pd
 import yaml
 
 from test_locus_heatmap_isolation import _fixture, _fixture_provenance, _run
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+from boundary_strength_state import blank_state
+
 
 def test_filtered_population_drives_plots_and_percent_changes_reselect(tmp_path):
     root, cfg, loci, figures = _fixture(tmp_path)
     row = pd.read_csv(loci, sep='\t').iloc[0].to_dict()
     rows = [{**row, 'region_id': i + 1} for i in range(5)]
-    rows.append({**row, 'region_id': 6, 'event_start': 20000, 'event_end': 24000, 'summit': 20000})
+    rows.append({**row, 'region_id': 6, 'event_start': 20000, 'event_end': 24000, 'summit': 20000,
+                 **blank_state()})
     pd.DataFrame(rows).to_csv(loci, sep='\t', index=False)
     _fixture_provenance(root, cfg, loci)
     original = loci.read_bytes()
