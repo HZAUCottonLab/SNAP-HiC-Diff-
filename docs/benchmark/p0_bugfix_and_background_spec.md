@@ -193,7 +193,7 @@ support = G(m) / G(1)
 | 循环版与向量化版，随机 50 次 | 逐元素相同 |
 | 常数矩阵加缺失，平滑 | 有效处等于原常数，误差 < 1e-6 |
 | MAD=0 | 全 NaN |
-| joint_fraction 0.29 / 0.31 | 四指标全 NaN / 全有限 |
+| joint_fraction 0.29 / 0.31 | 四指标全 NaN / MSE、Spearman、NCC 有限。有效像素成片时 SSIM 也有限；零散分布时局部支持不足 50%，SSIM 可为 NaN |
 | `build_panels` 与 `sliding_window` 同一输入 | 三个阶段逐元素相同 |
 
 ---

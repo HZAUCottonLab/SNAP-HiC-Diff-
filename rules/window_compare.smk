@@ -66,6 +66,7 @@ rule compare_gaussian_smoothed_windows:
     """Compute Gaussian window metrics for one comparison and scale."""
     input:
         script=SCRIPT_DIR + "/scripts/compare_gaussian_smoothed_windows.py",
+        helper=SCRIPT_DIR + "/scripts/masked_ssim.py",
         covariates=rules.compute_window_pair_covariates.output.covariates,
         checkpoint_a=lambda w: checkpoints.sliding_window.get(
             scale=w.scale, sample=get_pair_samples(w.comparison)[0]

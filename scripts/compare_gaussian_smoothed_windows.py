@@ -24,8 +24,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
-from skimage.metrics import structural_similarity as ssim
 from joblib import Parallel, delayed
+
+from masked_ssim import masked_ssim
+
+METRIC_COLUMNS = ["MSE", "SSIM", "Spearman", "NCC", "joint_valid_fraction"]
+DIAGONAL_SKIP = 1               # pixels with |i - j| <= 1 are never compared
+MIN_JOINT_FRACTION = 0.30
+MIN_JOINT_PIXELS = 100
 
 
 def log(msg, log_file):
@@ -35,89 +41,44 @@ def log(msg, log_file):
             f.write(f"{msg}\n")
 
 
-def load_window_matrix(h5_path: str, window_id: int) -> np.ndarray:
-    """Load a window matrix from gaussian.h5 file."""
+def load_window_matrix(h5_path: str, window_id: int):
+    """Load a window matrix from gaussian.h5, or None if the window is absent."""
     with h5py.File(h5_path, 'r') as f:
         key = f"w{window_id:06d}"
-        matrix = f[key]['matrix'][:]
-    return matrix
+        return f[key]['matrix'][:] if key in f else None
 
 
 def compute_window_metrics(matrix_a: np.ndarray, matrix_b: np.ndarray) -> dict:
-    """Compute MSE, SSIM, Spearman, NCC for two matrices."""
-    # Ensure matrices are the same shape
-    if matrix_a.shape != matrix_b.shape:
-        min_size = min(matrix_a.shape[0], matrix_b.shape[0])
-        matrix_a = matrix_a[:min_size, :min_size]
-        matrix_b = matrix_b[:min_size, :min_size]
+    """Compute MSE, SSIM, Spearman and NCC over one joint mask.
 
-    # Use upper triangle (Hi-C is symmetric)
-    mask = np.triu(np.ones_like(matrix_a, dtype=bool), k=0)
+    The mask holds pixels that are finite in both matrices and off the diagonal
+    band. SSIM uses the full symmetric matrices; the others use the upper
+    triangle. All four are NaN when too few pixels are shared.
+    """
+    if matrix_a.shape != matrix_b.shape or matrix_a.ndim != 2:
+        raise ValueError(f"window shape mismatch: {matrix_a.shape} and {matrix_b.shape}")
+    metrics = dict.fromkeys(METRIC_COLUMNS, np.nan)
+    n = matrix_a.shape[0]
+    i, j = np.indices(matrix_a.shape)
+    joint = np.isfinite(matrix_a) & np.isfinite(matrix_b) & (np.abs(i - j) > DIAGONAL_SKIP)
+    upper = joint & (j > i)
+    n_pixels = int(upper.sum())
+    n_possible = (n - DIAGONAL_SKIP) * (n - DIAGONAL_SKIP - 1) // 2
+    if n_possible > 0:
+        metrics["joint_valid_fraction"] = n_pixels / n_possible
+    if n_pixels < MIN_JOINT_PIXELS or metrics["joint_valid_fraction"] < MIN_JOINT_FRACTION:
+        return metrics
 
-    vals_a = matrix_a[mask].flatten()
-    vals_b = matrix_b[mask].flatten()
-
-    # Remove NaN/Inf
-    valid_mask = np.isfinite(vals_a) & np.isfinite(vals_b)
-    vals_a = vals_a[valid_mask]
-    vals_b = vals_b[valid_mask]
-
-    if len(vals_a) < 10:
-        return {"MSE": np.nan, "SSIM": np.nan, "Spearman": np.nan, "NCC": np.nan}
-
-    # MSE (Mean Squared Error)
-    mse = np.mean((vals_a - vals_b) ** 2)
-
-    # SSIM (Structural Similarity Index) - use 2D image method
-    # Normalize matrices to [0, 1] for SSIM
-    min_val = min(np.nanmin(vals_a), np.nanmin(vals_b))
-    max_val = max(np.nanmax(vals_a), np.nanmax(vals_b))
-    range_val = max(max_val - min_val, 1e-10)
-
-    norm_a = (vals_a - min_val) / range_val
-    norm_b = (vals_b - min_val) / range_val
-
-    # Reshape to 2D for SSIM
-    size = int(np.sqrt(len(vals_a)))
-    if size * size == len(vals_a):
-        img_a = norm_a.reshape(size, size)
-        img_b = norm_b.reshape(size, size)
-        ssim_val = ssim(img_a, img_b, data_range=1.0)
-    else:
-        # Not a perfect square, use simplified SSIM-like metric
-        # Based on mean, variance, and covariance
-        mean_a = np.mean(norm_a)
-        mean_b = np.mean(norm_b)
-        var_a = np.var(norm_a)
-        var_b = np.var(norm_b)
-        cov_ab = np.mean((norm_a - mean_a) * (norm_b - mean_b))
-        c1 = 0.01 ** 2
-        c2 = 0.03 ** 2
-        luminance = (2 * mean_a * mean_b + c1) / (mean_a**2 + mean_b**2 + c1)
-        contrast = (2 * np.sqrt(var_a) * np.sqrt(var_b) + c2) / (var_a + var_b + c2)
-        structure = (cov_ab + c2/2) / (np.sqrt(var_a) * np.sqrt(var_b) + c2/2)
-        ssim_val = luminance * contrast * structure
-
-    # Spearman correlation
-    spearman_r, _ = spearmanr(vals_a, vals_b)
-
-    # NCC (Normalized Cross-Correlation)
-    mean_a = np.mean(vals_a)
-    mean_b = np.mean(vals_b)
-    std_a = np.std(vals_a)
-    std_b = np.std(vals_b)
-
-    if std_a > 0 and std_b > 0:
-        ncc = np.mean((vals_a - mean_a) * (vals_b - mean_b)) / (std_a * std_b)
-    else:
-        ncc = np.nan
-
-    return {
-        "MSE": float(mse),
-        "SSIM": float(ssim_val),
-        "Spearman": float(spearman_r) if not np.isnan(spearman_r) else np.nan,
-        "NCC": float(ncc),
-    }
+    vals_a = matrix_a[upper].astype(np.float64)
+    vals_b = matrix_b[upper].astype(np.float64)
+    metrics["MSE"] = float(np.mean((vals_a - vals_b) ** 2))
+    metrics["SSIM"] = masked_ssim(np.where(joint, matrix_a, np.nan),
+                                  np.where(joint, matrix_b, np.nan))
+    if np.ptp(vals_a) > 0 and np.ptp(vals_b) > 0:
+        metrics["Spearman"] = float(spearmanr(vals_a, vals_b)[0])
+        metrics["NCC"] = float(np.mean((vals_a - vals_a.mean()) * (vals_b - vals_b.mean()))
+                               / (vals_a.std() * vals_b.std()))
+    return metrics
 
 
 def process_single_window(
@@ -133,33 +94,31 @@ def process_single_window(
     chrom = row["chrom"]
     window_id = row["window_id"]
 
-    h5_a = f"{windows_dir}/{sample_a}__{chrom}_gaussian.h5"
-    h5_b = f"{windows_dir}/{sample_b}__{chrom}_gaussian.h5"
+    if h5_a_files and h5_b_files:
+        # Use explicit file lists provided by Snakemake
+        h5_a = next((f for f in h5_a_files if f"/{sample_a}__{chrom}_gaussian.h5" in f), None)
+        h5_b = next((f for f in h5_b_files if f"/{sample_b}__{chrom}_gaussian.h5" in f), None)
+        if not h5_a or not h5_b:
+            raise FileNotFoundError(f"H5 files not found for {chrom}")
+    else:
+        h5_a = f"{windows_dir}/{sample_a}__{chrom}_gaussian.h5"
+        h5_b = f"{windows_dir}/{sample_b}__{chrom}_gaussian.h5"
 
-    try:
-        if h5_a_files and h5_b_files:
-            # Use explicit file lists provided by Snakemake
-            h5_a = None
-            h5_b = None
-            for f in h5_a_files:
-                if f"/{sample_a}__{chrom}_gaussian.h5" in f:
-                    h5_a = f
-                    break
-            for f in h5_b_files:
-                if f"/{sample_b}__{chrom}_gaussian.h5" in f:
-                    h5_b = f
-                    break
-            if not h5_a or not h5_b:
-                raise FileNotFoundError(f"H5 files not found for {chrom}")
-        else:
-            h5_a = f"{windows_dir}/{sample_a}__{chrom}_gaussian.h5"
-            h5_b = f"{windows_dir}/{sample_b}__{chrom}_gaussian.h5"
-
-        matrix_a = load_window_matrix(h5_a, window_id)
-        matrix_b = load_window_matrix(h5_b, window_id)
-        metrics = compute_window_metrics(matrix_a, matrix_b)
-    except Exception as e:
-        metrics = {"MSE": np.nan, "SSIM": np.nan, "Spearman": np.nan, "NCC": np.nan}
+    matrix_a = load_window_matrix(h5_a, window_id)
+    matrix_b = load_window_matrix(h5_b, window_id)
+    # A window that one sample does not have is missing data. Anything else that
+    # goes wrong here is a real error and must stop the run.
+    if matrix_a is None or matrix_b is None:
+        print(f"[WARN] {chrom} window {window_id} is absent from one sample", file=sys.stderr)
+        metrics = dict.fromkeys(METRIC_COLUMNS, np.nan)
+    else:
+        try:
+            metrics = compute_window_metrics(matrix_a, matrix_b)
+        except ValueError as error:
+            raise ValueError(f"{chrom} window {window_id}: {error}") from error
+        if np.isnan(metrics["SSIM"]):
+            print(f"[WARN] {chrom} window {window_id} has no SSIM: shape {matrix_a.shape}, "
+                  f"joint_valid_fraction {metrics['joint_valid_fraction']:.3f}", file=sys.stderr)
 
     return {
         "chrom": chrom,
