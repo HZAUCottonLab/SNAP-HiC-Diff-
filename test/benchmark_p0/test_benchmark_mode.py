@@ -90,6 +90,36 @@ def test_disabled_settings_still_satisfy_the_boundary_parser():
     assert settings.enabled is False
 
 
+@pytest.mark.parametrize("resolutions", [[4000, 8000, 20000], [10000], [2000, 40000], []])
+def test_disabled_tad_resolutions_do_not_reach_the_boundary_parser(resolutions):
+    config = benchmark_config()
+    config["tad"]["resolutions"] = resolutions
+    settings = parse_is_boundary_settings(
+        config, parse_cworld_is_settings(config), parse_tad_settings(config))
+    assert settings.base_bin_bp == 4000 and settings.jitter_fallback_bp == 20000
+
+
+def test_the_boundary_grid_is_still_checked_when_tads_are_disabled():
+    config = benchmark_config()
+    config["is_boundary_annotation"]["base_bin_bp"] = 2000
+    with pytest.raises(ValueError, match="base_bin_bp"):
+        parse_is_boundary_settings(
+            config, parse_cworld_is_settings(config), parse_tad_settings(config))
+
+
+@pytest.mark.parametrize("key, value", [("base_bin_bp", 20000), ("jitter_fallback_bp", 40000)])
+def test_the_boundary_parser_still_checks_enabled_tad_resolutions(key, value):
+    config = repository_config()
+    config["is_boundary_annotation"][key] = value
+    with pytest.raises(ValueError, match=key):
+        parse_is_boundary_settings(
+            config, parse_cworld_is_settings(config), parse_tad_settings(config))
+
+
+def test_conversion_builds_no_8kb_layer():
+    assert repository_config()["convert"]["resolutions"] == [4000, 10000, 20000, 100000]
+
+
 def test_track_sources_need_no_8kb_boundary_files(tmp_path):
     paths = track_source_paths(tmp_path, "A", "B", ["chr1"], 32000, resolve_bedgraphs=False)
     boundaries = [Path(value).name for key, value in paths.items() if key.endswith("/boundary")]

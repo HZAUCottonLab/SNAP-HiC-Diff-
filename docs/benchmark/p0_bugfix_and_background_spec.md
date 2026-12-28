@@ -524,7 +524,7 @@ rebuilt, mapping = attach_point_state(...)          # 参数不变
 
 棉花 12D `.mcool` 只有 2、4、10、20、40、100 kb，没有 8 kb **[实测，301 个文件]**。v2 不需要 3DNetMod，所以基准运行直接关闭它，不补算 8 kb。
 
-**主线同步（主人已批准）**：普通运行也永久去掉 8 kb，3DNetMod 只跑 4 kb 和 20 kb。允许的集合由 `tad_config.TAD_RESOLUTIONS = (4000, 20000)` 一处定义；仍写 8000 的旧配置会报错，而不是静默忽略。`convert.resolutions` 中的 8000 层保留，不影响结果。
+**主线同步（主人已批准）**：普通运行也永久去掉 8 kb，3DNetMod 只跑 4 kb 和 20 kb。允许的集合由 `tad_config.TAD_RESOLUTIONS = (4000, 20000)` 一处定义；仍写 8000 的旧配置会报错，而不是静默忽略。`convert.resolutions` 也去掉 8000，改为 `[4000, 10000, 20000, 100000]`。
 
 所有物种都用同一模式：
 
@@ -541,7 +541,7 @@ locus_heatmap: {enabled: false}
 | `scripts/tad_config.py` | `TadSettings`（`:19-30`）加 `enabled: bool`。读取 `section.get("enabled", True)`，非布尔值报错。`enabled` 为假时跳过 `:55` 的分辨率集合检查和 `:57` 的 `convert.resolutions` 检查；为真时分辨率必须恰为 {4000, 20000}，且都在 `convert.resolutions` 中 |
 | `is_boundary_unification.py`、`unify_tad_boundaries.py`、`locus_heatmap_tracks.py` | 原先各自写死 {4000, 8000, 20000}，改用 `TAD_RESOLUTIONS` |
 | `Snakefile` | `:29` 之后加检查：`TAD.enabled` 为假而 `IS_BOUNDARY.enabled` 为真时抛 `ERROR[TAD_CONFIG_INVALID]`。`TAD_ALL_OUTPUTS`（`:324-338`）整体改为 `(...) if TAD.enabled else []`。`:340-421` 的三组输出已有各自开关，不改。`:224-225` 的 include 保留，规则没有目标就不会运行 |
-| `scripts/is_boundary_config.py` | 不改。默认的 `tad.resolutions` 仍在配置中，`:112` 与 `:151` 的检查照常通过 |
+| `scripts/is_boundary_config.py` | `tad.enabled` 为假时，`:112` 与 `:151` 不再拿 `tad.resolutions` 的最小、最大值来检查；`base_bin_bp` 仍须等于 IS 分辨率 |
 | `scripts/tad_from_mcool.py` | 不改。`:117-136` 的缺层检查对启用 3DNetMod 的普通运行仍然正确；基准模式不会调用它 |
 | `rules/is_change.smk:85-124` | 不改。注释关闭时已改读 `*_is_change_loci.tsv` |
 
