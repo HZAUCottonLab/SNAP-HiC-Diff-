@@ -128,11 +128,6 @@ rule plot_is_change_loci:
             if IS_BOUNDARY.enabled
             else ""
         ),
-        all_regions=lambda w: (
-            "--all-regions"
-            if config.get("is_change", {}).get("diagnostic_plot_all_regions", False)
-            else ""
-        ),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -151,7 +146,6 @@ rule plot_is_change_loci:
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \
             --manifest "{output.manifest}" \
-            {params.all_regions} \
             {params.boundary_events} \
             >> "{log}" 2>&1
         """

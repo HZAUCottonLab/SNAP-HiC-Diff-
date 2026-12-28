@@ -40,14 +40,6 @@ def parse_args():
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--boundary-events", default=None)
-    parser.add_argument(
-        "--all-regions",
-        action="store_true",
-        help=(
-            "Render one diagnostic figure per unique candidate region, matching "
-            "the production region_id mode. The default remains the ranked 50-locus mode."
-        ),
-    )
     return parser.parse_args()
 
 
@@ -617,10 +609,9 @@ def main():
     sample_a, sample_b = args.sample_a, args.sample_b
     coolers_a = open_coolers_by_chrom(args.cool_a, sample_a)
     coolers_b = open_coolers_by_chrom(args.cool_b, sample_b)
-    top = (
-        select_plot_regions(primary)
-        if args.all_regions
-        else select_plot_loci(primary, settings.diagnostic_plot_top_n)
+    all_regions = settings.diagnostic_plot_top_n == 0
+    top = select_plot_regions(primary) if all_regions else select_plot_loci(
+        primary, settings.diagnostic_plot_top_n
     )
     output_dir = Path(args.outdir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -650,7 +641,7 @@ def main():
                              sample_a=sample_a, sample_b=sample_b))
         return rows
 
-    if boundary_events is not None and not args.all_regions:
+    if boundary_events is not None and not all_regions:
         for locus_number, (_, locus) in enumerate(top.iterrows(), start=1):
             region = regions.loc[regions.region_id == locus.region_id]
             if len(region) != 1:
@@ -667,10 +658,9 @@ def main():
             "region_id", "chrom", "locus_id", "boundary_event_id", *plot_columns,
         ]), args.manifest)
         return
-    if args.all_regions:
-        # Production-style mode deliberately collapses every primary row in a
-        # region to one figure. It does not turn every annotated locus into a
-        # separate image and does not alter the scientific tables.
+    if all_regions:
+        # A zero limit deliberately collapses every primary row in a region to
+        # one figure, matching the production region_id selection semantics.
         for region_id in top.region_id.drop_duplicates():
             region = regions.loc[regions.region_id == region_id]
             if len(region) != 1:

@@ -68,6 +68,14 @@ def test_zero_diagnostic_plot_limit_means_plot_all_regions(valid_config):
     assert settings.diagnostic_plot_top_n == 0
 
 
+@pytest.mark.parametrize("value", [-1, 1.0, True, "0"])
+def test_diagnostic_plot_limit_rejects_negative_noninteger_or_boolean(valid_config, value):
+    valid_config["is_change"]["diagnostic_plot_top_n"] = value
+
+    with pytest.raises(ConfigError, match="diagnostic_plot_top_n"):
+        parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config))
+
+
 def test_repository_config_uses_exact_two_of_three_local_fraction():
     with (REPO / "config" / "config.yaml").open() as handle:
         config = yaml.safe_load(handle)

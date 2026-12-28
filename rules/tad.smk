@@ -9,6 +9,14 @@ wildcard_constraints:
     signal="|".join(TAD_SIGNALS)
 
 
+if TAD.method == "staged":
+    raise ValueError(
+        "tad.method: staged is temporarily unavailable in this integration branch. "
+        "The production staged backend still requires isolated 3DNetMod interfaces; "
+        "the default legacy backend remains unchanged."
+    )
+
+
 if TAD.method == "legacy":
     rule prepare_tad:
         input:

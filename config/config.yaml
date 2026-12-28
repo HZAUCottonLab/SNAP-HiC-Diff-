@@ -184,7 +184,6 @@ is_change:
     medium: [120000, 152000, 180000]
     large: [212000, 240000, 272000, 300000]
   diagnostic_plot_top_n: 50
-  diagnostic_plot_all_regions: false  # optional production-style one-figure-per-region mode
 
 # ============================================================================
 # IS boundary annotation Parameters
