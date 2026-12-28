@@ -131,8 +131,9 @@ See [docs/dsub_hpc_standard.md](docs/dsub_hpc_standard.md) for HPC setup details
 
 ## 3DNetMod TADs and boundary regions
 
-The default workflow runs raw and balanced 3DNetMod D calls at 4 kb, 8 kb,
-and 20 kb for every manifest sample. Raw calls use positive pixel counts;
+The default workflow runs raw and balanced 3DNetMod D calls at 4 kb and 20 kb
+for every manifest sample. Set `tad.enabled: false`, together with
+`is_boundary_annotation.enabled: false`, to skip 3DNetMod altogether. Raw calls use positive pixel counts;
 balanced calls use `count * weight1 * weight2` rescaled by one constant to raw-count depth. No chromosome is excluded by
 default.
 
@@ -148,14 +149,14 @@ Compute nodes do not create environments or access Conda channels.
 Stable outputs are:
 
 ```text
-results/tads/{sample}.{4kb|8kb|20kb}.{raw|balanced}.3dnetmod.bed
-results/tads/{sample}.{4kb|8kb|20kb}.{raw|balanced}.3dnetmod.bedpe
-results/tad_boundaries/{sample}.{4kb|8kb|20kb}.{raw|balanced}.boundaries.bed
+results/tads/{sample}.{4kb|20kb}.{raw|balanced}.3dnetmod.bed
+results/tads/{sample}.{4kb|20kb}.{raw|balanced}.3dnetmod.bedpe
+results/tad_boundaries/{sample}.{4kb|20kb}.{raw|balanced}.boundaries.bed
 results/tad_boundaries/{sample}.multires.{raw|balanced}.boundaries.bed
 ```
 
 Run one sample by targeting its two merged boundary files; Snakemake will pull
-the six required TAD calls:
+the four required TAD calls:
 
 ```bash
 snakemake --use-conda --conda-prefix "$PWD/.snakemake/conda" \

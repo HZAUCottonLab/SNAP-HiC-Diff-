@@ -74,6 +74,6 @@ def test_relative_cold_dependencies_match_actual_main_producer_patterns(tmp_path
         env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True, timeout=120)
     text = result.stdout + result.stderr
     assert result.returncode == 0, text
-    assert re.search(r'boundary\s+12', text) and re.search(r'manifest\s+2', text)
+    assert re.search(r'boundary\s+8', text) and re.search(r'manifest\s+2', text)
     assert 'MissingInputException' not in text
     assert not (tmp_path / 'results').exists() and not (tmp_path / 'snapshot.json').exists()

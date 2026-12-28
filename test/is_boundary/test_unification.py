@@ -239,7 +239,7 @@ def test_sensitivity_views_keep_source_inputs_and_drop_leave_one_resolution_out(
     assert observed.columns.tolist() == list(BOUNDARY_VIEW_COLUMNS)
     assert set(observed["view"]) == {
         "unified", "raw_only_input", "balanced_only_input", "leave_r4000_out",
-        "leave_r8000_out", "leave_r20000_out",
+        "leave_r20000_out",
     }
     raw_input = observed[observed["view"] == "raw_only_input"]
     assert raw_input[["start", "end", "raw_boundary_ids", "balanced_boundary_ids"]].to_dict("records") == [
@@ -248,7 +248,6 @@ def test_sensitivity_views_keep_source_inputs_and_drop_leave_one_resolution_out(
         {"start": 32000, "end": 40000, "raw_boundary_ids": "raw_20", "balanced_boundary_ids": ""},
     ]
     assert not ((observed["view"] == "leave_r4000_out") & (observed["start"] == 0)).any()
-    assert ((observed["view"] == "leave_r8000_out") & (observed["start"] == 0)).any()
     assert ((observed["view"] == "leave_r20000_out") & (observed["start"] == 0)).any()
 
 
@@ -426,7 +425,7 @@ def test_cli_writes_stable_tables_without_temporary_files(tmp_path):
         ("A02", 4000, 12000, "balanced_1", "4000", 1, 1),
     ])
     raw_paths, balanced_paths = [], []
-    for resolution, start in ((4000, 0), (8000, 16000), (20000, 32000)):
+    for resolution, start in ((4000, 0), (20000, 32000)):
         raw_paths.append(write_bed6(tmp_path / f"raw.{resolution}.bed", [
             ("A02", start, start + 8000, f"raw_{resolution}", resolution, 1),
         ]))
@@ -458,7 +457,7 @@ def test_cli_writes_stable_tables_without_temporary_files(tmp_path):
     assert unified["unified_boundary_id"].tolist() == ["unified_boundary_000001"]
     assert set(views["view"]) == {
         "unified", "raw_only_input", "balanced_only_input", "leave_r4000_out",
-        "leave_r8000_out", "leave_r20000_out",
+        "leave_r20000_out",
     }
     assert pd.read_csv(output_offsets, sep="\t").columns.tolist()[0] == "sample"
     assert pd.read_csv(output_tad_unevaluable, sep="\t").columns.tolist() == list(

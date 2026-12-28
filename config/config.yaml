@@ -220,7 +220,8 @@ is_boundary_annotation:
 # TAD Parameters
 # ============================================================================
 tad:
-  resolutions: [4000, 8000, 20000]
+  enabled: true               # false skips 3DNetMod; is_boundary_annotation must then be off too
+  resolutions: [4000, 20000]
   signals: [raw, balanced]
   threads: 20
   parameter_set: D

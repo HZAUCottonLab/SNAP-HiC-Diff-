@@ -17,7 +17,7 @@ def repository_config():
 
 def test_repository_tad_contract_is_exact():
     settings = parse_tad_settings(repository_config())
-    assert settings.resolutions == (4000, 8000, 20000)
+    assert settings.resolutions == (4000, 20000)
     assert settings.signals == ("raw", "balanced")
     assert settings.threads == 20
     assert settings.excluded_chromosomes == ()
@@ -29,7 +29,7 @@ def test_repository_tad_contract_is_exact():
 @pytest.mark.parametrize(
     "mutate,match",
     [
-        (lambda config: config["tad"].update(resolutions=[4000, 20000]), "resolutions"),
+        (lambda config: config["tad"].update(resolutions=[4000, 8000, 20000]), "resolutions"),
         (lambda config: config["tad"].update(signals=["raw"]), "signals"),
         (lambda config: config["tad"].update(threads=0), "threads"),
         (lambda config: config["tad"].update(parameter_set="A"), "parameter_set"),

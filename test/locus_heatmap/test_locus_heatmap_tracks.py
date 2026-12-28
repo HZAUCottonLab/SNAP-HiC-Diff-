@@ -52,7 +52,7 @@ def test_is_grid_and_alignment(tmp_path):
 def test_paths_fingerprint_and_cache(tmp_path, monkeypatch):
     for sample in ['a', 'b']:
         for signal in ['raw', 'balanced']:
-            for res, label in [(4000, '4kb'), (8000, '8kb'), (20000, '20kb')]:
+            for res, label in [(4000, '4kb'), (20000, '20kb')]:
                 p = tmp_path / 'tad_boundaries' / f'{sample}.{label}.{signal}.boundaries.bed'
                 p.parent.mkdir(exist_ok=True); p.write_text(f'chr1\t0\t8000\tid\t{res}\t1\nchr2\t0\t8000\tid\t{res}\t1\n')
         for chrom in ['chr1', 'chr2']:
@@ -60,7 +60,7 @@ def test_paths_fingerprint_and_cache(tmp_path, monkeypatch):
             (d / f'{chrom}.bg').write_text(f'{chrom}\t0\t4000\t1\n{chrom}\t4000\t8000\t2\n')
             (d / f'{sample}__{chrom}.is_manifest.tsv').write_text(f'32000\t{chrom}.bg\n')
     paths = track_source_paths(tmp_path, 'a', 'b', ['chr1', 'chr2'], 32000)
-    assert len(paths) == 20
+    assert len(paths) == 16
     digest = track_inputs_sha256(paths)
     assert digest == track_inputs_sha256(dict(reversed(list(paths.items()))))
     changed = dict(paths)
@@ -91,7 +91,7 @@ def test_paths_fingerprint_and_cache(tmp_path, monkeypatch):
     cache.for_locus('chr1', 0, 4000)
     assert calls == [('a', 'chr1'), ('b', 'chr1')]
     assert result['boundaries_a'].empty  # center equals right edge
-    assert len(result['audit_a']) == 6
+    assert len(result['audit_a']) == 4
     cache.for_locus('chr2', 0, 4000)
     assert calls == [('a', 'chr1'), ('b', 'chr1'), ('a', 'chr2'), ('b', 'chr2')]
     assert all(key[1] == 'chr2' for key in cache._is_cache)

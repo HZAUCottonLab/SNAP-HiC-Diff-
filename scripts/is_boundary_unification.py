@@ -7,6 +7,8 @@ from is_boundary_io import (
     MULTIRES_INPUT_COLUMNS,
     UNIFIED_BOUNDARY_COLUMNS,
 )
+from tad_config import TAD_RESOLUTIONS
+
 JITTER_OFFSET_COLUMNS = (
     "sample", "chrom", "source", "comparison", "resolution_a", "resolution_b",
     "boundary_a_id", "boundary_b_id", "center_a", "center_b", "offset_bp", "eligible",
@@ -501,7 +503,7 @@ def build_sensitivity_views(sample, raw, balanced, per_resolution, settings) -> 
         _view_rows(sample, "raw_only_input", unify_boundaries(raw, empty, tie_tolerance_bp)),
         _view_rows(sample, "balanced_only_input", unify_boundaries(empty, balanced, tie_tolerance_bp)),
     ]
-    for resolution in (4000, 8000, 20000):
+    for resolution in TAD_RESOLUTIONS:
         views.append(_view_rows(
             sample,
             f"leave_r{resolution}_out",

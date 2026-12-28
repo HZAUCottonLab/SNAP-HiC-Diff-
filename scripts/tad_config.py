@@ -16,6 +16,10 @@ REQUIRED_D_KEYS = {
 }
 
 
+# 3DNetMod runs at these resolutions. The cotton 12D mcools have no 8 kb layer.
+TAD_RESOLUTIONS = (4000, 20000)
+
+
 @dataclass(frozen=True)
 class TadSettings:
     resolutions: tuple
@@ -28,6 +32,7 @@ class TadSettings:
     bad_region_bed: object
     excluded_chromosomes: tuple
     d: dict
+    enabled: bool = True
 
 
 def parse_tad_settings(config):
@@ -52,9 +57,16 @@ def _parse_tad_settings(config):
     except (KeyError, TypeError) as error:
         raise TadConfigError(f"ERROR[TAD_CONFIG_INVALID] missing={error}") from error
 
-    if set(resolutions) != {4000, 8000, 20000} or len(resolutions) != 3:
-        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions must be 4000,8000,20000")
-    if any(resolution not in config["convert"]["resolutions"] for resolution in resolutions):
+    enabled = section.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.enabled must be boolean")
+    # Without 3DNetMod no TAD layer is read, so the layers need not exist.
+    if enabled and sorted(resolutions) != list(TAD_RESOLUTIONS):
+        raise TadConfigError(
+            "ERROR[TAD_CONFIG_INVALID] tad.resolutions must be "
+            + ",".join(map(str, TAD_RESOLUTIONS))
+        )
+    if enabled and any(resolution not in config["convert"]["resolutions"] for resolution in resolutions):
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions require convert.resolutions")
     if set(signals) != {"raw", "balanced"} or len(signals) != 2:
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.signals must be raw,balanced")
@@ -86,4 +98,5 @@ def _parse_tad_settings(config):
         bad_region_bed=bad_region_bed,
         excluded_chromosomes=tuple(excluded),
         d=d,
+        enabled=enabled,
     )

@@ -20,13 +20,17 @@ from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from locus_heatmap_config import parse_locus_heatmap_settings
 from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli
-from tad_config import parse_tad_settings
+from tad_config import TadConfigError, parse_tad_settings
 from window_scale_config import build_window_scales
 
 config = normalize_heatmap_cli(config, workflow.config_settings.config)
 CWORLD_IS = parse_cworld_is_settings(config)
 TAD = parse_tad_settings(config)
 IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)
+if IS_BOUNDARY.enabled and not TAD.enabled:
+    raise TadConfigError(
+        "ERROR[TAD_CONFIG_INVALID] is_boundary_annotation.enabled requires tad.enabled"
+    )
 LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
 KNN_HEATMAP_ENABLED = config.get("knn_significant_heatmap", {}).get("enabled", False)
 if LOCUS_HEATMAP.enabled and not IS_BOUNDARY.enabled:
@@ -336,6 +340,8 @@ TAD_ALL_OUTPUTS = [
     for sample in SAMPLES
     for signal in TAD_SIGNALS
 ]
+if not TAD.enabled:
+    TAD_ALL_OUTPUTS = []
 
 IS_BOUNDARY_ALL_OUTPUTS = (
     expand(

@@ -6,7 +6,7 @@ def seed_tracks(source, samples=('H1398', 'L134'), chroms=('chr1',), size=100000
     source = Path(source)
     for sample in samples:
         for signal in ('raw', 'balanced'):
-            for resolution in (4000, 8000, 20000):
+            for resolution in (4000, 20000):
                 path = source / 'tad_boundaries' / f'{sample}.{resolution // 1000}kb.{signal}.boundaries.bed'
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(''.join(f'{chrom}\t4000\t12000\tb\t{resolution}\t1\n' for chrom in chroms))
