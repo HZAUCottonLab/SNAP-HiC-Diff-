@@ -12,6 +12,7 @@ import yaml
 from cworld_is_config import parse_cworld_is_settings
 from is_change_candidates import merge_candidate_windows, select_final_windows
 from is_change_config import parse_is_change_settings
+from knn_screen import CandidateScreen
 
 
 def parse_args():
@@ -19,6 +20,8 @@ def parse_args():
     parser.add_argument("--knn-enriched", nargs="+", required=True)
     parser.add_argument("--meltron-merged", nargs="+", required=True)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--pvalue-threshold", type=float, required=True)
+    parser.add_argument("--min-metrics", type=int, required=True)
     parser.add_argument("--out-candidates", required=True)
     parser.add_argument("--out-union-tsv", required=True)
     parser.add_argument("--out-union-bed", required=True)
@@ -54,6 +57,7 @@ def main():
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
+    screen = CandidateScreen(args.pvalue_threshold, args.min_metrics)
     if len(args.knn_enriched) != len(args.meltron_merged):
         raise ValueError("KNN and Meltron input lists must have equal lengths")
     selected_scales = []
@@ -62,6 +66,7 @@ def main():
             pd.read_csv(knn_path, sep="\t"),
             pd.read_csv(meltron_path, sep="\t"),
             settings,
+            screen,
             return_audit=True,
         )
         selected_scales.append(selected)

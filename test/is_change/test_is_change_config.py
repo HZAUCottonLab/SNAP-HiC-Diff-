@@ -27,7 +27,6 @@ def valid_config():
             }
         },
         "is_change": {
-            "raw_knn_pvalue_threshold": 0.05,
             "meltron_score_threshold": 5.0,
             "merge_gap_bp": 0,
             "context_bp": 300000,
@@ -70,6 +69,14 @@ def test_repository_config_uses_exact_two_of_three_local_fraction():
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
+        (
+            lambda c: c["is_change"].update(raw_knn_pvalue_threshold=0.05),
+            "candidate_screen.pvalue_threshold",
+        ),
+        (
+            lambda c: c["meltron"].update(min_significant=1),
+            "candidate_screen.min_metrics",
+        ),
         (lambda c: c["is_change"].update(merge_gap_bp=1), "merge_gap_bp"),
         (lambda c: c["is_change"].update(high_percentile=1.0), "high_percentile"),
         (

@@ -20,6 +20,8 @@ rule build_is_change_candidates:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/candidates.log",
     params:
         script=SCRIPT_DIR + "/scripts/build_is_change_candidates.py",
+        pvalue_threshold=CANDIDATE_SCREEN.pvalue_threshold,
+        min_metrics=CANDIDATE_SCREEN.min_metrics,
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -30,6 +32,8 @@ rule build_is_change_candidates:
             --knn-enriched {input.knn_enriched} \
             --meltron-merged {input.meltron_merged} \
             --config config/config.yaml \
+            --pvalue-threshold {params.pvalue_threshold} \
+            --min-metrics {params.min_metrics} \
             --out-candidates "{output.candidates}" \
             --out-union-tsv "{output.union_tsv}" \
             --out-union-bed "{output.union_bed}" \

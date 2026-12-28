@@ -4,19 +4,21 @@ Prepare Meltron genomic intervals from KNN enriched windows.
 
 Steps:
 1. Read knn_enriched.tsv
-2. Compute BH-FDR for 5 empirical p-value columns
-3. Filter: windows with >= min_significant metrics FDR < fdr_threshold
+2. Screen: keep windows with >= min_metrics raw p-values < pvalue_threshold
+   (scripts/knn_screen.py; both settings come from candidate_screen in the config)
+3. Compute window-level BH values of each metric as description only
 4. Output strict 4-col Meltron interval format
-5. Output separate interval_map.tsv for downstream join
-6. Output *_screen.json with n_tests, the number of windows with at least one
-   finite empirical p-value; Meltron uses it as its fixed number of tests
+5. Output separate interval_map.tsv for downstream join, with the screen count
+   n_significant and the *_window_BH_descriptive columns
+6. Output *_screen.json with the screen and its window counts; n_tests, the number
+   of windows with a finite p-value, is the fixed number of tests for Meltron
 
 Usage:
     python scripts/prepare_meltron_intervals.py \
         --enriched results/knn_empirical_pvalue/Mutant1_vs_Mutant2/Mutant1_vs_Mutant2_knn_enriched.tsv \
         --out results/meltron/Mutant1_vs_Mutant2/Mutant1_vs_Mutant2_intervals.tsv \
-        --min-significant 1 \
-        --fdr-threshold 0.05 \
+        --pvalue-threshold 0.05 \
+        --min-metrics 1 \
         --log-file results/logs/meltron/Mutant1_vs_Mutant2.log
 """
 
@@ -27,6 +29,16 @@ import sys
 
 import numpy as np
 import pandas as pd
+
+from knn_screen import (
+    PVALUE_SUFFIX,
+    CandidateScreen,
+    check_pvalues,
+    count_passing_metrics,
+    count_tested_windows,
+    pvalue_columns,
+    screen_mask,
+)
 
 
 SCALE_COLUMNS = [
@@ -47,35 +59,19 @@ def log(msg, log_file):
 
 def benjamini_hochberg(p_values):
     """
-    Benjamini-Hochberg FDR correction.
+    Benjamini-Hochberg adjusted p-values of the finite entries.
 
-    Parameters
-    ----------
-    p_values : array-like
-        Unadjusted p-values.
-
-    Returns
-    -------
-    q_values : np.ndarray
-        BH-adjusted q-values (FDR).
+    Missing p-values stay missing and do not count as tests.
     """
-    p = np.asarray(p_values)
-    n = len(p)
-    if n == 0:
-        return np.array([])
-
-    order = np.argsort(p, kind="quicksort")
-    sorted_p = p[order]
-    # BH formula: q_i = p_i * n / rank_i
-    q = sorted_p * n / np.arange(1, n + 1)
-    # Cumulative minimum from the largest q-value backward
-    q_cummin = np.minimum.accumulate(q[::-1])[::-1]
-    # Map back to original order
-    q_values = np.empty(n)
-    q_values[order] = q_cummin
-    # Cap at 1
-    q_values = np.minimum(q_values, 1.0)
-    return q_values
+    p = check_pvalues(p_values)
+    finite = np.flatnonzero(np.isfinite(p))
+    order = finite[np.argsort(p[finite], kind="stable")]
+    m = len(order)
+    q = p[order] * m / np.arange(1, m + 1)
+    # Cumulative minimum from the largest p-value backward
+    adjusted = np.full(len(p), np.nan)
+    adjusted[order] = np.minimum(np.minimum.accumulate(q[::-1])[::-1], 1.0)
+    return adjusted
 
 
 def run():
@@ -91,18 +87,19 @@ def run():
         help="Path to output Meltron intervals TSV (4 cols: chrom, start, end, ID)"
     )
     parser.add_argument(
-        "--min-significant", type=int, default=1,
-        help="Minimum number of metrics with FDR < fdr-threshold (default: 1)"
+        "--pvalue-threshold", type=float, required=True,
+        help="A metric passes when its raw empirical p-value is strictly below this"
     )
     parser.add_argument(
-        "--fdr-threshold", type=float, default=0.05,
-        help="FDR threshold for significance (default: 0.05)"
+        "--min-metrics", type=int, required=True,
+        help="Minimum number of passing metrics for a window to enter Meltron"
     )
     parser.add_argument(
         "--log-file",
         help="Log file path"
     )
     args = parser.parse_args()
+    screen = CandidateScreen(args.pvalue_threshold, args.min_metrics)
 
     log(f"[prepare_meltron_intervals] Input: {args.enriched}", args.log_file)
 
@@ -133,40 +130,35 @@ def run():
     if missing_scale:
         parser.error(f"input missing scale columns: {', '.join(missing_scale)}")
 
-    # Identify p-value columns (empirical p-values from KNN comparison)
-    pval_cols = [c for c in df.columns if "_empirical_pvalue" in c]
-    if not pval_cols:
-        log("[WARN] No p-value columns found — treating all windows as candidates", args.log_file)
-        pval_cols = []
-        df["n_significant"] = 0
-    else:
-        log(f"[INFO] P-value columns: {pval_cols}", args.log_file)
+    pval_cols = pvalue_columns(df)
+    log(f"[INFO] P-value columns: {pval_cols}", args.log_file)
 
-        # Compute BH-FDR for each p-value column
-        for col in pval_cols:
-            q_col = col.replace("_pvalue", "_FDR")
-            if q_col not in df.columns:
-                df[q_col] = benjamini_hochberg(df[col].values)
+    # Window-level BH describes the scale; the screen below does not use it
+    descriptive_cols = []
+    for col in pval_cols:
+        q_col = col.replace(PVALUE_SUFFIX, "_window_BH_descriptive")
+        df[q_col] = benjamini_hochberg(df[col])
+        descriptive_cols.append(q_col)
 
-        fdr_cols = [c.replace("_pvalue", "_FDR") for c in pval_cols]
-        # Count how many metrics are FDR < threshold
-        fdr_mask = df[fdr_cols] < args.fdr_threshold
-        df["n_significant"] = fdr_mask.sum(axis=1)
+    df["n_significant"] = count_passing_metrics(df, screen.pvalue_threshold)
+    df_filtered = df[screen_mask(df, screen.pvalue_threshold, screen.min_metrics)].copy()
+    n_after = len(df_filtered)
+    summary = {
+        "pvalue_threshold": screen.pvalue_threshold,
+        "min_metrics": screen.min_metrics,
+        "n_windows": len(df),
+        "n_tests": count_tested_windows(df),
+        "n_screened": n_after,
+    }
+    log(f"[INFO] Screen: {summary}", args.log_file)
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
-    screen = {"n_tests": int(np.isfinite(df[pval_cols]).any(axis=1).sum())}
     with open(args.out.replace("_intervals.tsv", "_screen.json"), "w") as handle:
-        json.dump(screen, handle, indent=2, sort_keys=True)
+        json.dump(summary, handle, indent=2, sort_keys=True)
         handle.write("\n")
 
-    # Filter by min_significant
-    n_before = len(df)
-    df_filtered = df[df["n_significant"] >= args.min_significant].copy()
-    n_after = len(df_filtered)
-    log(f"[INFO] Filtered: {n_before} -> {n_after} (n_significant >= {args.min_significant})", args.log_file)
-
     if n_after == 0:
-        log("[WARN] No windows pass filter — outputting empty intervals file", args.log_file)
+        log("[WARN] No windows pass the screen — outputting empty intervals file", args.log_file)
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
         interval_cols = ["chrom", "start", "end", "ID"]
         pd.DataFrame(columns=interval_cols).to_csv(args.out, sep="\t", index=False)
@@ -175,6 +167,7 @@ def run():
             *SCALE_COLUMNS,
             "chrom", "interval_start", "interval_end",
             "window_start", "window_end", "window_id", "ID", "n_significant",
+            *descriptive_cols,
         ]
         pd.DataFrame(columns=empty_map_columns).to_csv(
             map_out, sep="\t", index=False
@@ -192,7 +185,7 @@ def run():
     interval_map_columns = [
         *SCALE_COLUMNS,
         "chrom", "start", "end", "window_start", "window_end",
-        "window_id", "ID", "n_significant",
+        "window_id", "ID", "n_significant", *descriptive_cols,
     ]
     interval_map = df_filtered[interval_map_columns].rename(
         columns={"start": "interval_start", "end": "interval_end"}
