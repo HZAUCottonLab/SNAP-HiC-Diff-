@@ -15,7 +15,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
-import tad_from_mcool as current
+from staged_backend import tad_from_mcool as current
 from tad_window_inputs import read_cis_pixels
 
 

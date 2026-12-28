@@ -761,7 +761,7 @@ def prepare(config, experiment):
     # Preserve the pre-change snapshot separately; freeze the actual N for execution.
     candidate = root / "sources/candidate"
     candidate.mkdir()
-    for item in (REPO / CODE_SUBDIR).iterdir():
+    for item in (REPO / "scripts/staged_backend/python3_3dnetmod").iterdir():
         if item.suffix == ".py" or item.name == "gen_louvain_100_seeds.txt":
             shutil.copyfile(item, candidate / item.name)
     manifest["code_dir"] = str(candidate)

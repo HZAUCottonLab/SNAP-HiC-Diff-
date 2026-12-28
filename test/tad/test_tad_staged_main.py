@@ -121,6 +121,7 @@ def main_case(tmp_path):
     for name in ("cworld_is_config.py", "window_scale_config.py", "tad_config.py", "tad_d_config.py", "tad_errors.py",
                  "tad_staged_config.py", "tad_from_mcool.py", "tad_window_inputs.py", "run_3dnetmod.py", "benchmark_3dnetmod_staged.py"):
         shutil.copyfile(PROJECT / "scripts" / name, fixture / "scripts" / name)
+    shutil.copytree(PROJECT / "scripts/staged_backend", fixture / "scripts/staged_backend")
     spec = importlib.util.spec_from_file_location("recovery_fixture_text", PROJECT / "test/tad/test_tad_staged_workflow_recovery.py")
     recovery = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recovery)

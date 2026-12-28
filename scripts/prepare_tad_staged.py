@@ -46,7 +46,8 @@ def source_stat(path):
 
 def producer_inputs():
     return [artifact(SCRIPT.parent / name) for name in
-            ("prepare_tad_staged.py", "tad_from_mcool.py", "tad_config.py", "tad_d_config.py", "tad_errors.py")]
+            ("prepare_tad_staged.py", "staged_backend/tad_from_mcool.py", "staged_backend/__init__.py",
+             "tad_config.py", "tad_d_config.py", "tad_errors.py")]
 
 
 def verify_records(records):
@@ -92,7 +93,7 @@ def read_scale(path, identity, uri, resolution):
     if len(identity["stat"]) != 4:
         raise ValueError("scale requires portable [inode, size, mtime_ns, ctime_ns] source identity")
     value = read_published(path)
-    if value["producer_inputs"] != producer_inputs() or value["source_code_sha256"] != sha256(SCRIPT.parent / "tad_from_mcool.py"):
+    if value["producer_inputs"] != producer_inputs() or value["source_code_sha256"] != sha256(SCRIPT.parent / "staged_backend/tad_from_mcool.py"):
         raise ValueError("scale producer/source code identity changed")
     verify_records(value["producer_inputs"])
     expected = {"signal": "balanced", "status": "ready", "input_uri": uri,
@@ -132,7 +133,7 @@ def scale(mcool, sample, resolution, output):
 def _scale(mcool, sample, resolution, output):
     require_compute_node()
     import cooler
-    from tad_from_mcool import global_scale_artifact, validate_mcool_resolution
+    from staged_backend.tad_from_mcool import global_scale_artifact, validate_mcool_resolution
     from tad_errors import TadError
     path = Path(mcool).resolve()
     before = source_stat(path)
@@ -241,7 +242,7 @@ def manifest(config, mcool, sample, signal, resolution, run_root, output, settin
     import cooler
     import yaml
     from tad_config import parse_tad_settings
-    from tad_from_mcool import render_settings, validate_mcool_resolution
+    from staged_backend.tad_from_mcool import render_settings, validate_mcool_resolution
     from tad_errors import TadError
     config = Path(config).resolve()
     cfg = parse_tad_settings(yaml.safe_load(config.read_text()))
@@ -254,7 +255,9 @@ def manifest(config, mcool, sample, signal, resolution, run_root, output, settin
     root, output, settings_output = map(writable, (run_root, output, settings_output))
     if len({output, receipt_path(output), settings_output}) != 3 or output == receipt_path(settings_output):
         raise ValueError("settings and manifest destinations must differ")
-    code = Path(cfg.code_dir).resolve()
+    # This producer also accepts a stock configuration without a method key.
+    from staged_backend import staged_code_dir
+    code = Path(staged_code_dir(cfg.code_dir)).resolve()
     path = Path(mcool).resolve()
     before = source_stat(path)
     identity = source_identity(path)

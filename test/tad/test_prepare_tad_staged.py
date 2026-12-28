@@ -54,7 +54,7 @@ def configuration(tmp_path):
     project = Path(prep.__file__).resolve().parents[1]
     # The complete compute overlay must retain the canonical production config.
     config = yaml.safe_load((project / "config/config-yjwang25.yaml").read_text())
-    config["tad"]["code_dir"] = str(project / "scripts/python3_3dnetmod")
+    config["tad"]["code_dir"] = str(project / "scripts/staged_backend/python3_3dnetmod")
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
     return path
@@ -84,7 +84,7 @@ def test_scale_matches_frozen_original_with_trans_and_excluded_chrom(source, tmp
 def test_raw_without_weights_never_computes_scale(source, tmp_path, configuration, monkeypatch, oracle):
     with h5py.File(source, "r+") as handle:
         del handle["resolutions/4000/bins/weight"]
-    import tad_from_mcool
+    from staged_backend import tad_from_mcool
     monkeypatch.setattr(tad_from_mcool, "global_scale_artifact", lambda *a, **k: pytest.fail("raw computed a factor"))
     run = build(tmp_path, source, configuration)
     assert run["purpose"] == "production" and "reference_code_dir" not in run
@@ -402,7 +402,7 @@ def test_portable_identity_reuses_scale_manifest_and_runner_fingerprints(source,
     for full in (True, False):
         assert prep.validate_production(saved, full_content=full) == saved["source_identity"]
     if scale:
-        import tad_from_mcool
+        from staged_backend import tad_from_mcool
         monkeypatch.setattr(tad_from_mcool, "global_scale_artifact", lambda *_: pytest.fail("device-only change recomputed scale"))
         assert prep.scale(source, "S", 4000, scale) == scale
         value = prep.read_scale(scale, prep.source_identity(source), saved["input_uri"], 4000)

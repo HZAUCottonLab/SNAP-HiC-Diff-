@@ -86,13 +86,17 @@ def _parse_tad_settings(config):
     bad_region_bed = section.get("bad_region_bed")
     if badregionfilter and not bad_region_bed:
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] bad_region_bed is required")
+    code_dir = section["code_dir"]
+    if method == "staged":
+        from staged_backend import staged_code_dir
+        code_dir = staged_code_dir(code_dir)
     return TadSettings(
         resolutions=tuple(sorted(resolutions)),
         signals=tuple(signal for signal in ("raw", "balanced") if signal in signals),
         threads=threads,
         parameter_set=parameter_set,
         run_root=section["run_root"],
-        code_dir=section["code_dir"],
+        code_dir=code_dir,
         badregionfilter=badregionfilter,
         bad_region_bed=bad_region_bed,
         excluded_chromosomes=tuple(excluded),

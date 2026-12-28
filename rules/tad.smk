@@ -9,14 +9,6 @@ wildcard_constraints:
     signal="|".join(TAD_SIGNALS)
 
 
-if TAD.method == "staged":
-    raise ValueError(
-        "tad.method: staged is temporarily unavailable in this integration branch. "
-        "The production staged backend still requires isolated 3DNetMod interfaces; "
-        "the default legacy backend remains unchanged."
-    )
-
-
 if TAD.method == "legacy":
     rule prepare_tad:
         input:
@@ -290,7 +282,8 @@ if TAD.method == "staged":
                 tad_staged_run_wildcards(wc)
             paths = [TAD_STAGED_PRODUCER, TAD_STAGED_RUNNER, TAD_STAGED_HELPER]
             paths += [str(Path(SCRIPT_DIR) / "scripts" / name) for name in
-                      ("tad_from_mcool.py", "tad_config.py", "tad_d_config.py", "tad_errors.py", "tad_window_inputs.py")]
+                      ("staged_backend/tad_from_mcool.py", "staged_backend/__init__.py",
+                       "tad_config.py", "tad_d_config.py", "tad_errors.py", "tad_window_inputs.py")]
             paths += [str(path) for path in Path(TAD.code_dir).iterdir() if path.is_file() and path.suffix in (".py", ".txt")]
             if TAD.bad_region_bed and str(TAD.bad_region_bed) != "None":
                 bad = Path(TAD.bad_region_bed)
