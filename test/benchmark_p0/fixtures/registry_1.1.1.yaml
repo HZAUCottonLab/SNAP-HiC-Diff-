@@ -1,0 +1,98 @@
+# Registry fields from 47e71a04cac269d0b638d2db7ca19cdc3750699a:docs/benchmark/benchmark_contract.yaml
+contract: {version: 1.1.1}
+changelog:
+- {version: 1.1.1}
+samples:
+  external_inputs: {manifest: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/data/benchmark_external/MANIFEST.tsv,
+    manifest_sha256: d18ee641549004381819e34cce90d8fa5a97967c7ad27056bc8395f2c686b0cb, mcool_files: 36}
+candidate_gate:
+  knn_screen:
+    values: {pvalue_threshold: 0.05, min_metrics: 1}
+  meltron: {score_threshold: 5.0}
+background:
+  rebuild: {status: blocked}
+  pools:
+    human_hic:
+      pairs_without_hct116: 6
+      registered_pairs:
+      - id: GM12878_bio3_bio5
+        exclusion_unit: GM12878
+        experiment_set: 4DNES3JX38V5
+        a: [4DNFI24MDDBZ, 4DNFIATMYDMG]
+        b: [4DNFIROARX7U, 4DNFI1CMC4NQ]
+        cis_contacts_m: [397.1, 376.5]
+        cis_ratio: 1.05
+      - id: GM12878_bio6_bio7
+        exclusion_unit: GM12878
+        experiment_set: 4DNES3JX38V5
+        a: [4DNFIFQL2K6N]
+        b: [4DNFI7ICGXY9, 4DNFIXR9BRGT]
+        cis_contacts_m: [190.4, 123.1]
+        cis_ratio: 1.55
+      - id: IMR90_bio1_bio2
+        exclusion_unit: IMR90
+        experiment_set: 4DNES1ZEJNRU
+        a: [4DNFIW2BKSNF, 4DNFIH1ZQWOM, 4DNFIGSQVM9I, 4DNFIMU9T2QI, 4DNFIAAUZ7EP]
+        b: [4DNFIPAEWHQC, 4DNFIHUVCM35]
+        cis_contacts_m: [553.1, 348.3]
+        cis_ratio: 1.59
+      - id: K562_bio1_bio2
+        exclusion_unit: K562
+        experiment_set: 4DNESI7DEJTM
+        a: [4DNFI9G9FRJJ, 4DNFI4DGNY7J]
+        b: [4DNFIRHH2E7D, 4DNFID8N3SCC, 4DNFIKFV5Y88, 4DNFI7CIF2JL]
+        cis_contacts_m: [548.4, 154.1]
+        cis_ratio: 3.56
+      - id: HFFc6_bio1_bio2
+        exclusion_unit: HFFc6
+        experiment_set: 4DNES2R6PUEK
+        a: [4DNFIAIBSEAG]
+        b: [4DNFI7HPMW1O]
+        cis_contacts_m: [1014.0, 994.7]
+        cis_ratio: 1.02
+      - id: HAP1_bio2_bio3
+        exclusion_unit: HAP1
+        experiment_set: 4DNESUTEOMGQ
+        a: [4DNFISQCBGL1]
+        b: [4DNFIMYACUIM]
+        cis_contacts_m: [112.9, 114.1]
+        cis_ratio: 1.01
+      hct116_null_pair:
+        id: HCT116_RAD21_UT_bio1_bio2
+        exclusion_unit: HCT116
+        files: see samples.authoritative_inputs.rad21_replicates.UT
+        cis_contacts_m: [1026.6, 717.9]
+        cis_ratio: 1.43
+        role: human null comparison for E1 and equal_fpr, scored against the 6 pairs above
+        never: background for any HCT116 comparison
+    drosophila_microc:
+      null_genotypes_for_wt_vs_sf1: [SF2_del, Dfd_3Ins, Scr_DTE, AntpDTE1, AntpII1, ScrEE]
+      registered_pairs:
+      - exclusion_unit: SF2_del
+        samples: [SF2_del1, SF2_del2]
+        cis_contacts_m: [156.7, 184.5]
+        cis_ratio: 1.18
+      - exclusion_unit: Dfd_3Ins
+        samples: [Dfd_3Ins_1, Dfd_3Ins_2]
+        cis_contacts_m: [286.7, 186.5]
+        cis_ratio: 1.54
+      - exclusion_unit: Scr_DTE
+        samples: [Scr_DTE_1, Scr_DTE_2]
+        cis_contacts_m: [194.8, 179.2]
+        cis_ratio: 1.09
+      - exclusion_unit: AntpDTE1
+        samples: [AntpDTE1_1, AntpDTE1_2]
+        cis_contacts_m: [185.3, 222.7]
+        cis_ratio: 1.2
+      - exclusion_unit: AntpII1
+        samples: [AntpII1_1, AntpII1_2]
+        cis_contacts_m: [242.6, 89.3]
+        cis_ratio: 2.72
+      - exclusion_unit: ScrEE
+        samples: [ScrEE1, ScrEE2]
+        cis_contacts_m: [214.0, 149.4]
+        cis_ratio: 1.43
+# Version and external manifest digest from p0_bugfix_and_background_spec.md at the same commit.
+specification: |
+  - 版本：1.1.1
+  d18ee641549004381819e34cce90d8fa5a97967c7ad27056bc8395f2c686b0cb
