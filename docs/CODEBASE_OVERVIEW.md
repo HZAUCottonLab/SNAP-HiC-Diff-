@@ -103,7 +103,7 @@ meltron.smk (per comparison; reads the unchanged TSV contract for both samples)
 | `compute_gap_qc.py` | 梯度断点检测 + 动态 P20 QC 阈值；import `detect_breakpoint_by_nan_density` |
 | `sliding_window.py` | 4 stage：`ln_oe` → `gap_filled`（2D 插值）→ `zscore`（global robust MAD）→ `gaussian`（高斯平滑）|
 | `compare_gaussian_smoothed_windows.py` | MSE、SSIM、Spearman、NCC（从 gaussian.h5）|
-| `compare_iced_windows_tw.py` | Tracy-Widom 检验（从 iced.cool）；`normdiff_by_mean_sd` 归一化 |
+| `compare_iced_windows_tw.py` | Tracy-Widom 检验（从 iced.cool）；`log_difference` 取 ln A − ln B，`standardize_diagonals` 归一化 |
 | `detect_breakpoint_by_nan_density.py` | 5×5 滑动窗口 NaN 密度断点检测；被 `compute_gap_qc.py` 调用 |
 | `compute_window_pair_covariates.py` | EC（调和均值 CPM）、IB（|log2 比率|）、SP（nz_frac 均值）|
 | `merge_window_pair_metrics.py` | 合并 3 路指标 + 加 comparison 元数据 |
@@ -129,7 +129,7 @@ meltron.smk (per comparison; reads the unchanged TSV contract for both samples)
 
 1. **`sliding_window.py`** — gap fill 算法（`_fill_gaps_2d_nearest`）、`_build_2d_gap_masks` 的 1D→2D 转换语义；`global_robust_zscore` 是全局 MAD z-score（**不是** distance-stratified）
 2. **`compute_gap_qc.py`** — 动态 P20 阈值逻辑（per-chrom 应用）、`detect_breakpoint_by_nan_density` 的 5×5 扫描断点算法
-3. **`compare_iced_windows_tw.py`** — `normdiff_by_mean_sd`（按距离分层归一化）和 Tracy-Widom 统计量的计算公式
+3. **`compare_iced_windows_tw.py`** — `standardize_diagonals`（按距离分层归一化）和 Tracy-Widom 统计量的计算公式
 4. **`compute_window_pair_covariates.py`** — sample 名称解析的 `_rep1`/`_rep2` 字符串 hack（`split("_rep1")[0]`）
 
 ## 7. 扩展建议
