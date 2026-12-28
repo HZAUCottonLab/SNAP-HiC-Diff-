@@ -136,7 +136,9 @@ source  = 有限，且非 hard、非对角           # 值为 0 也可以当源
 - `fill_gaps_vectorized` 和 `fill_gaps_classified` 同步改：`:285` 与 `:323` 不再把非 gap 的 NaN 列为目标。
 - **短 gap 上限统一为 2 个 bin**，与 `sliding_window.py:117` 的 `max_fill_bins=2` 一致。四处都要改：`config/config.yaml:281`（`max_fill_gap_bins: 3` → `2`）、`scripts/locus_heatmap_config.py:94`（默认值 3 → 2）、同文件 `:149`（`raw.get(..., 3)` → `2`）、`test/locus_heatmap/test_locus_heatmap_config.py:41`（断言改为 2）。`plot_locus_heatmap.py:771,777` 与 `plot_aggregate_loci.py:111` 从设置读取，不改。
 - `test_locus_heatmap_redesign.py:13,45,46` 显式传入 3，测的是参数本身，可保留。
-- 要更新的旧测试在 `test/locus_heatmap/test_plot_locus_heatmap.py`：`test_vectorized_fill_matches_the_reference_loop`、`test_weighted_fill_prefers_unique_same_row_minimum`（设 `gap[10]=True`）、`test_weighted_fill_empty_zero_and_exact_masks`。
+- 要更新的旧测试在 `test/locus_heatmap/test_plot_locus_heatmap.py`：`test_vectorized_fill_matches_the_reference_loop`、`test_weighted_fill_prefers_unique_same_row_minimum`（设 `gap[10]=True`）、`test_weighted_fill_empty_zero_and_exact_masks`；`test_locus_heatmap_redesign.py` 的 `test_explicit_sources` 与 `test_fill_negative_infinity_and_short_hard_intersection`，它们原先要求填充非 gap 的缺失像素。
+- gap 连续段在**全染色体**上分类，再切到窗口，与热图一致；否则窗口边缘会把 3 个 bin 的长 gap 切成可填充的短 gap。
+- 等距的源取行优先顺序的第一个；对称矩阵只填上三角再镜像，保证输出对称。
 
 ### 2.3 `global_robust_zscore` [规定]
 

@@ -278,7 +278,7 @@ locus_heatmap:
     Zebrafish_sperm_vs_24hpf_HiC: [Sperm, 24 hpf]
   gap_scale: w100             # window scale supplying the gap mask
   max_bins: 2000              # refuse absurdly wide windows
-  max_fill_gap_bins: 3
+  max_fill_gap_bins: 2
   is_window_bp: 32000
   aggregate_half_width_bp: 200000  # half-span on each side of point_bp, in complete bins
   drop_lowest_delta_is_percent: 20.0  # rank |IS_B-IS_A|; drop weakest 20% of boundary loci

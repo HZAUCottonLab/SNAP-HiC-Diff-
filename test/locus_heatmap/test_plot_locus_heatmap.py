@@ -1038,6 +1038,7 @@ def test_weighted_fill_prefers_unique_same_row_minimum():
     matrix[5, 13] = matrix[13, 5] = 1.0
     matrix[7, 12] = matrix[12, 7] = 2.0
     gap = np.zeros(16, dtype=bool)
+    gap[10] = True          # only short-gap pixels are filled
     assert _fill_gaps_2d_nearest(matrix, gap)[5, 10] == 1.0
     assert plotter.fill_gaps_vectorized(matrix, gap)[5, 10] == 1.0
 

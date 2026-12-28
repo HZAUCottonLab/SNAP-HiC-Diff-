@@ -22,7 +22,6 @@ from matplotlib.textpath import TextToPath
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.ndimage import gaussian_filter
 import cooler
 
 from locus_heatmap_common import MANIFEST_COLUMNS, write_atomic, output_paths
@@ -30,7 +29,10 @@ from locus_heatmap_config import parse_locus_heatmap_settings
 from locus_heatmap_tracks import TrackCache, track_inputs_sha256, track_source_paths
 from locus_heatmap_common import write_json_if_changed
 from verify_locus_heatmap_provenance import validate_report, source_paths, sha256
-from sliding_window import _build_2d_gap_masks, classify_gap_bins, global_robust_zscore
+from sliding_window import (
+    DIAGONAL_SKIP, _build_2d_gap_masks, _nearest_source_indices, classify_gap_bins,
+    densify_ln_oe, fill_gaps_classified, global_robust_zscore, normalized_gaussian,
+)
 
 plt.rcParams['ps.fonttype'] = 42
 plt.rcParams['pdf.fonttype'] = 42
@@ -42,7 +44,6 @@ DIVERGING_CMAP = "RdBu_r"
 MASKED_COLOUR = "0.85"
 BOUNDARY_COLOUR = "white"
 POINT_COLOUR = "black"
-DIAGONAL_SKIP = 1
 
 
 class MissingWeightError(RuntimeError):
@@ -182,8 +183,8 @@ def locus_interval(locus, settings, chrom_sizes):
 def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None, *, diagnostics=None):
     """Slice one chromosome's sparse ln(O/E) and mark presence explicitly.
 
-    The stored matrix holds only pixels where O/E was computable and positive;
-    a zero in the densified array means "absent", not "ln(O/E) = 0".
+    The stored matrix holds only pixels where O/E was computable and positive.
+    Absent pixels are NaN; a stored zero is ln(O/E) = 0.
     """
     if cache is not None:
         matrix = cache.oe_matrix(path, chrom)
@@ -198,14 +199,13 @@ def _densify_ln_oe(path, chrom, lo, hi, resolution, cache=None, *, diagnostics=N
             f"source shape {matrix.shape} does not cover the requested complete bins"
         )
     block = matrix[lo_bin:hi_bin, lo_bin:hi_bin].tocoo()
-    dense = np.zeros(block.shape, dtype=float)
+    dense = densify_ln_oe(block, dtype=float)
     presence = np.zeros(block.shape, dtype=bool)
-    dense[block.row, block.col] = block.data
     presence[block.row, block.col] = True
     if diagnostics is not None:
         diagnostics.update(sparse_unstored_pixels=int((~presence).sum()),
                            stored_nonfinite_pixels=int((presence & ~np.isfinite(dense)).sum()))
-    return np.where(presence, dense, np.nan)
+    return dense
 
 
 def _mask_diagonal(matrix, skip):
@@ -233,102 +233,9 @@ def _gap_bin_mask(path, chrom, lo, hi, resolution, n_bins):
     return mask
 
 
-def _nearest_source_indices(source_mask, target_mask):
-    """Minimise the reference Euclidean score with 0.5 row/column discounts.
-
-    An ordinary EDT candidate covers all unaligned sources. Only a source on
-    the target's row or column can improve it through a discount; directional
-    scans provide those candidates. Work and memory stay O(matrix cells),
-    rather than O(targets * sources). Equal weighted minima may break ties
-    differently from the reference's row-major scan.
-    """
-    from scipy.ndimage import distance_transform_edt
-
-    indices = distance_transform_edt(~source_mask, return_distances=False, return_indices=True)
-    y, x = np.where(target_mask)
-    best_y, best_x = indices[0][target_mask], indices[1][target_mask]
-    best_score = (np.hypot(y - best_y, x - best_x)
-                  - 0.5 * (y == best_y) - 0.5 * (x == best_x))
-    for axis in (0, 1):
-        size = source_mask.shape[axis]
-        coordinate = np.arange(size).reshape((-1, 1) if axis == 0 else (1, -1))
-        before = np.maximum.accumulate(np.where(source_mask, coordinate, -size), axis=axis)
-        after = np.flip(np.minimum.accumulate(
-            np.flip(np.where(source_mask, coordinate, 2 * size), axis=axis), axis=axis), axis=axis)
-        target_coordinate = y if axis == 0 else x
-        for candidates in (before, after):
-            candidate = candidates[target_mask]
-            score = np.abs(target_coordinate - candidate) - 0.5
-            better = (candidate >= 0) & (candidate < size) & (score < best_score)
-            best_y[better] = candidate[better] if axis == 0 else y[better]
-            best_x[better] = x[better] if axis == 0 else candidate[better]
-            best_score[better] = score[better]
-    return best_y, best_x
-
-
 def fill_gaps_vectorized(sub_oe, gap_mask):
-    """Replicate `_fill_gaps_2d_nearest` with a vectorised nearest lookup."""
-    n = sub_oe.shape[0]
-    idx = np.arange(n)
-    diag_skip = np.abs(idx[:, None] - idx[None, :]) <= DIAGONAL_SKIP
-    fill_cand, hard = _build_2d_gap_masks(gap_mask, n)
-    nan_mask = np.isnan(sub_oe)
-
-    fill_input = sub_oe.copy()
-    fill_input[nan_mask] = 0.0
-    if gap_mask.any():
-        fill_input[diag_skip] = 0.0
-    fill_input[hard] = 0.0
-
-    target = np.zeros((n, n), dtype=bool)
-    target[fill_cand] = True
-    target[nan_mask] = True
-
-    def _finalize(values):
-        result = values.copy()
-        result[hard] = np.nan
-        result[diag_skip & ~hard] = np.nan
-        return result
-
-    if not target.any():
-        return _finalize(fill_input)
-
-    source = fill_input != 0.0
-    if not source.any():
-        result = fill_input.copy()
-        result[target] = 0.0
-        return _finalize(result)
-
-    yy, xx = _nearest_source_indices(source, target)
-    result = fill_input.copy()
-    result[target] = fill_input[yy, xx]
-    return _finalize(result)
-
-
-def fill_gaps_classified(ln_oe, short_bins, hard_bins):
-    values = np.asarray(ln_oe, dtype=float)
-    n = len(short_bins)
-    if values.shape != (n, n) or len(hard_bins) != n:
-        raise ValueError("classified gap grid mismatch")
-    short_bins = np.asarray(short_bins, dtype=bool)
-    hard_bins = np.asarray(hard_bins, dtype=bool)
-    if np.any(short_bins & hard_bins):
-        raise ValueError("short and hard gap bins overlap")
-    hard = hard_bins[:, None] | hard_bins[None, :]
-    short = short_bins[:, None] | short_bins[None, :]
-    positions = np.arange(n)
-    diagonal = np.abs(positions[:, None] - positions[None, :]) <= DIAGONAL_SKIP
-    excluded = hard | diagonal
-    sources = np.isfinite(values) & ~excluded
-    targets = (short | ~np.isfinite(values)) & ~excluded
-    result = values.copy()
-    result[~np.isfinite(result) | excluded] = np.nan
-    if sources.any() and targets.any():
-        yy, xx = _nearest_source_indices(sources, targets)
-        result[targets] = values[yy, xx]
-    elif targets.any():
-        result[targets] = np.nan
-    return result
+    """Gap fill with the default short-gap limit, as sliding_window does."""
+    return fill_gaps_classified(sub_oe, *classify_gap_bins(gap_mask))
 
 
 def build_panels(ln_oe, gap_mask, sigma, *, gap_classes=None):
@@ -336,11 +243,7 @@ def build_panels(ln_oe, gap_mask, sigma, *, gap_classes=None):
     filled = (fill_gaps_vectorized(ln_oe, gap_mask) if gap_classes is None
               else fill_gaps_classified(ln_oe, *gap_classes))
     zscore = global_robust_zscore(filled)
-    nan_mask = np.isnan(zscore)
-    temp = zscore.copy()
-    temp[nan_mask] = 0.0
-    smoothed = gaussian_filter(temp, sigma=sigma, mode="constant", cval=0.0)
-    smoothed[nan_mask] = np.nan
+    smoothed = normalized_gaussian(zscore, sigma)
     return filled, zscore, smoothed
 
 
