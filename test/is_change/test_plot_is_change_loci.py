@@ -513,8 +513,8 @@ def test_plot_manifest_contains_existing_pngs(tmp_path, recovered_primary_row):
     assert all(Path(path).is_file() for path in paths)
 
 
-@pytest.mark.parametrize("limit", [2, 0])
-def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, recovered_primary_row, limit):
+@pytest.mark.parametrize("limit, options", [(2, []), (0, []), (2, ["--diagnostic-plot-top-n", "0"])])
+def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, recovered_primary_row, limit, options):
     config = write_config(tmp_path)
     config_data = yaml.safe_load(config.read_text())
     config_data["is_change"]["diagnostic_plot_top_n"] = limit
@@ -554,13 +554,13 @@ def test_annotated_boundary_plots_write_one_png_per_primary_locus(tmp_path, reco
             "--is-a", str(tmp_path / "is_a.tsv"), "--is-b", str(tmp_path / "is_b.tsv"),
             "--cool-a", str(tmp_path / "a_iced.cool"), "--cool-b", str(tmp_path / "b_iced.cool"),
             "--config", str(config), "--outdir", str(tmp_path / "plots"),
-            "--manifest", str(tmp_path / "plots" / "manifest.tsv"),
+            "--manifest", str(tmp_path / "plots" / "manifest.tsv"), *options,
         ], text=True, capture_output=True, check=False,
     )
 
     assert result.returncode == 0, result.stderr
     manifest = pd.read_csv(tmp_path / "plots" / "manifest.tsv", sep="\t")
-    if limit == 0:
+    if limit == 0 or options:
         assert manifest.region_id.tolist() == [1]
         assert sorted((tmp_path / "plots").glob("*.png")) == [Path(manifest.plot_path.iloc[0])]
         assert Path(manifest.plot_path.iloc[0]).name == f"{first['comparison']}_region_1.png"
