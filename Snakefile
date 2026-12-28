@@ -141,12 +141,22 @@ def get_sample_mcool(sample):
     otherwise falls back to the original config manifest.
     Raises KeyError if sample not found in the active manifest.
     """
-    if os.path.exists("data/manifest_mcool.tsv"):
-        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
+    manifest_path = get_mcool_manifest_path()
+    if os.path.exists(manifest_path):
+        manifest = pd.read_csv(manifest_path, sep="\t")
     else:
         manifest = pd.read_csv(config["manifest"], sep="\t")
     row = manifest[manifest["sample_id"] == sample].iloc[0]
     return row["cool_uri"]
+
+
+def get_mcool_manifest_path():
+    """Resolve the effective mcool manifest used by all metadata readers."""
+    configured = config.get("mcool_manifest") or config.get("manifest_mcool")
+    if configured:
+        return configured
+    default = "data/manifest_mcool.tsv"
+    return default if os.path.exists(default) else config["manifest"]
 
 
 
@@ -226,6 +236,7 @@ include: "rules/is_boundary_annotation.smk"
 if LOCUS_HEATMAP.enabled:
     LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
     include: "rules/locus_heatmap.smk"
+    include: "rules/locus_heatmap_provenance.smk"
 
 # ==============================================================================
 # Default Rules

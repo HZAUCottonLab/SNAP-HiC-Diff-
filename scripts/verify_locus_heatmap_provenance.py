@@ -187,9 +187,14 @@ def event_differences(events, boundaries, comparison, samples):
     return diffs
 
 
-def resolve_mcool(config, sample, resolution, repo_root=None):
+def resolve_mcool(config, sample, resolution, repo_root=None, manifest_path=None):
     repo_root = Path(repo_root) if repo_root is not None else REPO
-    manifest = Path(repo_root) / 'data/manifest_mcool.tsv'
+    manifest = Path(manifest_path) if manifest_path else Path(
+        config.get('mcool_manifest') or config.get('manifest_mcool') or
+        Path(repo_root) / 'data/manifest_mcool.tsv'
+    )
+    if not manifest.is_absolute():
+        manifest = Path(repo_root) / manifest
     if not manifest.exists():
         manifest = Path(config['manifest'])
         if not manifest.is_absolute():
@@ -208,7 +213,7 @@ def resolve_mcool(config, sample, resolution, repo_root=None):
             'group': f'/resolutions/{resolution}', 'resolution': resolution}
 
 
-def scientific_configuration(config_path, matching_qc, samples, repo_root=None):
+def scientific_configuration(config_path, matching_qc, samples, repo_root=None, manifest_path=None):
     config, settings, config_dir = _settings(config_path)
     qc = _table(matching_qc, ('metric', 'value'))
     threshold = qc.loc[qc['metric'].eq('jitter_threshold_bp'), 'value']
@@ -226,7 +231,7 @@ def scientific_configuration(config_path, matching_qc, samples, repo_root=None):
                 'shift_tolerance_bp': tolerance, 'badregionfilter': active,
                 'bad_region_path': str(Path(bad).resolve()) if bad else None,
                 'bad_region_sha256': sha256(bad) if bad else None,
-                'mcool': {sample: resolve_mcool(config, sample, settings.base_bin_bp, repo_root)
+                'mcool': {sample: resolve_mcool(config, sample, settings.base_bin_bp, repo_root, manifest_path)
                           for sample in samples}}
     return relevant, config, settings, bad
 
@@ -348,8 +353,16 @@ def reuse_recovery(report, baseline_path, output, samples):
 def recover(args):
     output = Path(args.output_dir).resolve()
     source = Path(args.source_outdir).resolve()
-    if output.is_relative_to(source) or Path(args.report).resolve().is_relative_to(source):
-        raise ValueError('recovery output/report must be outside the read-only source tree')
+    if output.is_relative_to(source):
+        raise ValueError('recovery output must be outside the read-only source tree')
+    expected_unified = {
+        'a': Path(args.downstream_unified_a).resolve() if args.downstream_unified_a else None,
+        'b': Path(args.downstream_unified_b).resolve() if args.downstream_unified_b else None,
+    }
+    if (expected_unified['a'] is None) != (expected_unified['b'] is None):
+        raise ValueError('both downstream unified boundary paths are required together')
+    if any(path is not None and not path.is_file() for path in expected_unified.values()):
+        raise FileNotFoundError('downstream unified boundary input is missing')
     baseline = getattr(args, 'reuse_recovery_report', None)
     if baseline and Path(baseline).resolve() == Path(args.report).resolve():
         raise ValueError('preserve recovery baseline by writing a separate compatibility report')
@@ -372,16 +385,26 @@ def recover(args):
         context = heatmap_context(config, REPO)
         samples = context['COMPARISON_SAMPLES'][args.comparison]
         report.update(sample_a=samples[0], sample_b=samples[1])
+        boundary_root = Path(args.boundaries_dir).resolve() if args.boundaries_dir else source / 'tad_boundaries'
         paths = source_paths(args.source_outdir, args.comparison, config['resolution'])
         for sample in samples:
             for signal in ('raw', 'balanced'):
-                paths[f'{sample}_{signal}'] = str(source / 'tad_boundaries' / f'{sample}.multires.{signal}.boundaries.bed')
+                paths[f'{sample}_{signal}'] = str(boundary_root / f'{sample}.multires.{signal}.boundaries.bed')
         initial_hashes = {key: sha256(path) for key, path in paths.items()}
-        relevant, config, settings, bad = scientific_configuration(args.config, paths['matching_qc'], samples)
+        relevant, config, settings, bad = scientific_configuration(
+            args.config, paths['matching_qc'], samples, manifest_path=args.mcool_manifest
+        )
         report.update(source_paths=paths, config_sha256=sha256(args.config),
                       scientific_config=relevant, scientific_config_sha256=_json_hash(relevant))
         report['source_hashes'] = initial_hashes
         report['mcool_hashes'] = {}
+        if all(path is not None for path in expected_unified.values()):
+            report['downstream_unified_paths'] = {
+                side: str(path) for side, path in expected_unified.items()
+            }
+            report['downstream_unified_sha256'] = {
+                side: sha256(path) for side, path in expected_unified.items()
+            }
         boundaries = reuse_recovery(report, baseline, output, samples) if baseline else {}
         for side, sample in (() if baseline else zip(('a', 'b'), samples)):
             metadata = relevant['mcool'][sample]
@@ -395,7 +418,7 @@ def recover(args):
             bad_regions = _read_bad_regions(bad)
             inputs = {}
             for signal in ('raw', 'balanced'):
-                path = Path(args.source_outdir).resolve() / 'tad_boundaries' / f'{sample}.multires.{signal}.boundaries.bed'
+                path = boundary_root / f'{sample}.multires.{signal}.boundaries.bed'
                 key = f'{sample}_{signal}'
                 paths[key] = str(path)
                 frame = _sort_for_chromosomes(read_multires_boundaries(path, signal), order)
@@ -403,9 +426,22 @@ def recover(args):
             unified = unify_boundaries(inputs['raw'], inputs['balanced'], settings.match_tie_tolerance_bp, chrom_order=order)
             path = output / f'{sample}.multires.unified.boundaries.tsv'
             atomic_write_tsv(unified, path, UNIFIED_BOUNDARY_COLUMNS)
-            boundaries[side] = read_unified_boundaries(path)
-            report['unified_paths'][side] = str(path)
-            report['unified_sha256'][side] = sha256(path)
+            recovered = read_unified_boundaries(path)
+            expected = expected_unified[side]
+            if expected is not None:
+                differences = compare_frames(
+                    read_unified_boundaries(expected), recovered,
+                    UNIFIED_BOUNDARY_COLUMNS, ('unified_boundary_id',), 'unified'
+                )
+                if differences:
+                    raise ValueError(f'downstream unified boundaries mismatch: {side}')
+                boundaries[side] = read_unified_boundaries(expected)
+                report['unified_paths'][side] = str(expected)
+                report['unified_sha256'][side] = sha256(expected)
+            else:
+                boundaries[side] = recovered
+                report['unified_paths'][side] = str(path)
+                report['unified_sha256'][side] = sha256(path)
             _write_report(report_path, report)
         report['stage'] = 'checking_compatibility'
         _write_report(report_path, report)
@@ -418,6 +454,12 @@ def recover(args):
             metadata=report, corrected_map_path=report_path.with_suffix('.corrected-point-map.tsv'))
         if {key: sha256(path) for key, path in paths.items()} != initial_hashes:
             raise ValueError('source tables changed during compatibility checking')
+        if all(path is not None for path in expected_unified.values()):
+            current_expected_hashes = {
+                side: sha256(path) for side, path in expected_unified.items()
+            }
+            if current_expected_hashes != report['downstream_unified_sha256']:
+                raise ValueError('downstream unified boundaries changed during verification')
         checks = Counter(row[0] for row in diffs)
         report.update(point_state_equal=not (checks['primary'] or checks['preliminary']),
                       point_map_equal=not checks['point_map'], event_members_equal=not checks['events'],
@@ -439,6 +481,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ('config', 'source-outdir', 'comparison', 'output-dir', 'report'):
         parser.add_argument('--' + option, required=True)
+    parser.add_argument('--downstream-unified-a')
+    parser.add_argument('--downstream-unified-b')
+    parser.add_argument('--boundaries-dir')
+    parser.add_argument('--mcool-manifest')
     parser.add_argument('--code-provenance', help='submission snapshot directory for workers without Git')
     parser.add_argument('--reuse-recovery-report', help='verify small tables using an explicitly bound existing recovery baseline')
     parser.add_argument('--point-map-edge-distance-convention', choices=('nearest', 'legacy_min_endpoint'),
