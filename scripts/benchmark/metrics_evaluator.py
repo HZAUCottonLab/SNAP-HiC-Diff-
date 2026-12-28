@@ -214,6 +214,8 @@ def e4_rows(gap_table):
 def gap_fails(gap_table):
     """Contract rule: the lower 95% bound of Obs/Exp exceeds 1.5 in any gap tier at the 20 kb flank."""
     primary = gap_table[gap_table["flank_bp"].eq(20000)]
+    if "universe" in primary:
+        primary = primary[primary["universe"].eq("tool_evaluable")]
     return bool((primary["obs_exp_ci_low"] > 1.5).any())
 
 

@@ -8,6 +8,8 @@ log2(O/E) definition, because an interval needs one value per locus.
   BC = W - X   W: O/E within the two flanks, X: O/E across the point (log2 of means)
   E  = d * (BC_B - BC_A), d = +1 strengthened, -1 weakened
   DS = O/E inside a domain - O/E between the domain and its flanks (log2 of means)
+
+Both modes subtract a matched background whose strata use the calling matrix of A only.
 """
 import argparse
 import json
@@ -168,13 +170,50 @@ def domain_score(oe, chrom, start, end):
     return float(_log2(means[0]) - _log2(means[1]))
 
 
+def domain_score_track(oe, chrom, length, max_length=None):
+    """DS of an interval of ``length`` bins starting in every bin, equal to ``domain_score``.
+
+    NaN where one interval length does not fit on both sides.
+    """
+    band = oe.band(chrom, 2 * (max_length or length))
+    n = band.shape[1]
+    starts, result = np.arange(length, n - 2 * length + 1), np.full(n, np.nan)
+    if not len(starts):
+        return result
+    totals = {"within": np.zeros(len(starts)), "between": np.zeros(len(starts))}
+    valid = {"within": np.zeros(len(starts)), "between": np.zeros(len(starts))}
+    possible = {"within": 0, "between": 0}
+    for distance in range(1, 2 * length):
+        values = band[distance]
+        good = np.isfinite(values)
+        total = np.append(0, np.cumsum(np.where(good, values, 0)))
+        count = np.append(0, np.cumsum(good))
+        # Offsets of the first bin of a pixel: inside the interval, across its start, across its end.
+        spans = [("within", 0, length - distance)] if distance >= oe.ignore else []
+        spans += [("between", max(-length, -distance), min(0, length - distance)),
+                  ("between", max(0, length - distance), min(length, 2 * length - distance))]
+        for part, low, high in spans:
+            if high > low:
+                possible[part] += high - low
+                totals[part] += total[starts + high] - total[starts + low]
+                valid[part] += count[starts + high] - count[starts + low]
+    fraction = load_contract()["ata"]["boundary_ata"]["min_valid_pixel_fraction"]
+    means = [np.where(valid[part] >= max(1, fraction * possible[part]), totals[part] / np.maximum(valid[part], 1),
+                      np.nan) for part in ("within", "between")]
+    result[starts] = _log2(means[0]) - _log2(means[1])
+    return result
+
+
 # ── mode A ───────────────────────────────────────────────────────────────────
 
-def _quintile(values):
+def _quintile(values, reference=None):
+    """Quintile 0..4 of each value, -1 when missing; the edges come from ``reference`` when given."""
+    values = np.asarray(values, float)
+    reference = values if reference is None else np.asarray(reference, float)
     result = np.full(len(values), -1)
-    good = np.isfinite(values)
-    if good.any():
-        edges = np.unique(np.quantile(values[good], [0.2, 0.4, 0.6, 0.8]))
+    good, known = np.isfinite(values), reference[np.isfinite(reference)]
+    if len(known):
+        edges = np.unique(np.quantile(known, [0.2, 0.4, 0.6, 0.8]))
         result[good] = np.searchsorted(edges, values[good], side="right")
     return result
 
@@ -269,13 +308,97 @@ def usable_domains(domains, chrom_sizes):
     return domains[length.between(settings["min_domain_bp"], settings["max_domain_bp"]) & room]
 
 
-def domain_scores(domains, scoring_a, scoring_b):
-    table = domains[["domain_id", "chrom", "start", "end", "direction", "score", "rank"]].copy()
-    for label, oe in (("a", scoring_a), ("b", scoring_b)):
-        table[f"ds_{label}"] = [domain_score(oe, row.chrom, row.start, row.end) for row in table.itertuples()]
+def _spaced_windows(starts, length, taken):
+    """Greedy choice, left to right, of windows that overlap neither each other nor ``taken`` intervals."""
+    chosen, reached = [], -1
+    for start in starts:
+        if start >= reached and not any(start < end and first < start + length for first, end in taken):
+            chosen.append(start)
+            reached = start + length
+    return np.array(chosen, dtype=int)
+
+
+def domain_scores(domains, scoring_a, scoring_b, calling_a, neutral, called=None, seed=None):
+    """Per-domain delta DS on the scoring matrices with matched background controls.
+
+    Controls are neutral TADs of the same chromosome that are not called, from the same quintile
+    of length and of DS in the CALLING matrix of A. When a stratum holds too few, windows of the
+    same length and DS quintile are added; their centre lies at least one domain length from every
+    called domain, and they do not overlap each other, so 20 controls are 20 separate places.
+    ``called`` is the whole call set when ``domains`` is only its usable part.
+    """
+    settings = load_contract()["ata"]
+    seed = settings["bootstrap"]["seed"] if seed is None else seed
+    wanted = settings["matched_background"]["controls_per_locus"]
+    called = domains if called is None else called
+    size = scoring_a.resolution
+    if len({oe.resolution for oe in (scoring_a, scoring_b, calling_a)}) != 1:
+        raise ValueError("calling and scoring matrices have different resolutions")
+    step = max(1, settings["matched_background"]["domain"]["window_step_bp"] // size)
+    neutral = usable_domains(neutral, {chrom: int(value) for chrom, value in scoring_a.clr.chromsizes.items()})
+    rng = np.random.default_rng(seed)
+    table = domains[["domain_id", "chrom", "start", "end", "direction", "score", "rank"]].reset_index(drop=True)
+    names = ["ds_a", "ds_b", "control_delta_ds", "control_abs_delta_ds", "n_control_tads", "n_control_windows"]
+    values = {name: np.full(len(table), 0 if name.startswith("n_") else np.nan) for name in names}
+    for chrom, group in table.groupby("chrom", sort=True):
+        def bins_of(frame):
+            """Distinct (first, last) bins of the intervals on this chromosome."""
+            frame = frame[frame["chrom"].eq(chrom)]
+            return list(zip(frame["start"] // size, -(-frame["end"] // size)))
+
+        own, blocked = bins_of(group), sorted(set(bins_of(called)))
+        pool = np.array(sorted(set(bins_of(neutral)) - set(blocked)), dtype=int).reshape(-1, 2)
+        longest = max(last - first for first, last in [*own, *map(tuple, pool)])
+        tracks = {}
+
+        def score(oe, first, length):
+            if (oe.uri, length) not in tracks:
+                tracks[oe.uri, length] = domain_score_track(oe, chrom, length, longest)
+            return tracks[oe.uri, length][first]
+
+        def change(intervals):
+            return np.array([score(scoring_b, a, b - a) - score(scoring_a, a, b - a) for a, b in intervals], float)
+
+        def baseline(intervals):
+            return np.array([score(calling_a, a, b - a) for a, b in intervals], float)
+
+        # Every quintile edge comes from the TADs of this chromosome, never from the added windows.
+        everything = sorted({*own, *map(tuple, pool)})
+        lengths, strengths = np.array([b - a for a, b in everything]), baseline(everything)
+        pool_change = change(pool)
+        pool_strata = np.stack([_quintile(pool[:, 1] - pool[:, 0], lengths), _quintile(baseline(pool), strengths)], 1)
+        own_strata = np.stack([_quintile([b - a for a, b in own], lengths), _quintile(baseline(own), strengths)], 1)
+        for row, (first, last), stratum in zip(group.index, own, own_strata):
+            length = last - first
+            values["ds_a"][row], values["ds_b"][row] = (score(oe, first, length) for oe in (scoring_a, scoring_b))
+            if stratum.min() < 0:
+                continue
+            same = np.isfinite(pool_change) & (pool_strata == stratum).all(axis=1)
+            controls = pool_change[same]
+            values["n_control_tads"][row] = len(controls)
+            if len(controls) < MIN_DISTINCT_CONTROLS:
+                starts = np.arange(0, scoring_a.clr.extent(chrom)[1] - scoring_a.clr.offset(chrom), step)
+                delta = score(scoring_b, starts, length) - score(scoring_a, starts, length)
+                free = np.isfinite(delta) & (_quintile(score(calling_a, starts, length), strengths) == stratum[1])
+                centre = starts + length / 2
+                for low, high in blocked:
+                    free &= np.maximum(low - centre, centre - high) >= length
+                extra = _spaced_windows(starts[free], length, pool[same])
+                values["n_control_windows"][row] = len(extra)
+                controls = np.concatenate([controls, score(scoring_b, extra, length) - score(scoring_a, extra, length)])
+            if len(controls) < MIN_DISTINCT_CONTROLS:
+                continue
+            picked = rng.choice(controls, wanted, replace=len(controls) < wanted)
+            values["control_delta_ds"][row], values["control_abs_delta_ds"][row] = picked.mean(), np.abs(picked).mean()
+    table = table.assign(**values)
+    table["n_distinct_controls"] = table["n_control_tads"] + table["n_control_windows"]
+    table["matched"] = table["n_distinct_controls"] >= MIN_DISTINCT_CONTROLS
+    sign = table["direction"].map(SIGN).astype(float)
     table["delta_ds"] = table["ds_b"] - table["ds_a"]
-    table["directed_delta_ds"] = table["direction"].map(SIGN) * table["delta_ds"]
+    table["directed_delta_ds"] = sign * table["delta_ds"]
+    table["directed_minus_background"] = sign * (table["delta_ds"] - table["control_delta_ds"])
     table["abs_delta_ds"] = table["delta_ds"].abs()
+    table["abs_minus_background"] = table["abs_delta_ds"] - table["control_abs_delta_ds"]
     return table
 
 
@@ -357,8 +480,11 @@ def draw(panels, summary, metric_pair, path, title):
 # ── evaluation ───────────────────────────────────────────────────────────────
 
 def evaluate(calls, *, mode, operating_point, calling_a, scoring_a, scoring_b, calling_libraries,
-             scoring_libraries, out_prefix, title=""):
-    """Score one call set in one fold and write scalars, matrices and the figure."""
+             scoring_libraries, out_prefix, title="", neutral=None):
+    """Score one call set in one fold and write scalars, matrices and the figure.
+
+    Domain mode needs ``neutral``, the neutral TAD union that supplies the background controls.
+    """
     check_holdout(calling_libraries, scoring_libraries)
     sizes = {chrom: int(length) for chrom, length in scoring_a.clr.chromsizes.items()}
     prefix = Path(out_prefix)
@@ -369,10 +495,12 @@ def evaluate(calls, *, mode, operating_point, calling_a, scoring_a, scoring_b, c
         metrics = ["E", "E_minus_background", "abs_delta_bc", "abs_minus_background"]
         pair, position = ("E_minus_background", "abs_minus_background"), "point_bp"
     elif mode == "domain":
+        if neutral is None:
+            raise ValueError("domain ATA needs the neutral TADs for its matched background")
         used = usable_domains(calls, sizes)
-        loci = domain_scores(used, scoring_a, scoring_b)
-        metrics, position = ["directed_delta_ds", "abs_delta_ds"], "start"
-        pair = tuple(metrics)
+        loci = domain_scores(used, scoring_a, scoring_b, calling_a, neutral, called=calls)
+        metrics = ["directed_delta_ds", "directed_minus_background", "abs_delta_ds", "abs_minus_background"]
+        pair, position = ("directed_minus_background", "abs_minus_background"), "start"
     else:
         raise ValueError(f"unknown ATA mode {mode}")
     summary = summarize(loci, metrics, sizes, position)
@@ -389,7 +517,7 @@ def evaluate(calls, *, mode, operating_point, calling_a, scoring_a, scoring_b, c
     summary.insert(0, "mode", mode)
     summary.insert(1, "operating_point", operating_point)
     summary["n_input"], summary["n_used"] = len(calls), len(used)
-    if mode == "boundary" and len(loci):
+    if len(loci):
         summary["n_unmatched"] = int((~loci["matched"]).sum())
     write_table(summary, f"{prefix}.summary.tsv")
     write_table(loci, f"{prefix}.loci.tsv")
@@ -408,18 +536,22 @@ def main():
     parser.add_argument("--scoring-b", required=True)
     parser.add_argument("--calling-samples", nargs="+", required=True, help="sample_id values of the unit table")
     parser.add_argument("--scoring-samples", nargs="+", required=True)
+    parser.add_argument("--neutral-domains", help="shared/union_domains.tsv; required with --mode domain")
     parser.add_argument("--top-k", type=int)
     parser.add_argument("--threshold", type=float, help="equal-FPR score threshold")
     parser.add_argument("--out-prefix", required=True)
     args = parser.parse_args()
+    if args.mode == "domain" and not args.neutral_domains:
+        parser.error("--mode domain needs --neutral-domains")
     from benchmark.metrics_evaluator import operating_sets
     libraries = library_ids(args.calling_samples), library_ids(args.scoring_samples)
     check_holdout(*libraries)
     calls = read_table(args.calls, args.mode)
+    neutral = read_table(args.neutral_domains) if args.neutral_domains else None
     matrices = {name: ObservedExpected(getattr(args, name)) for name in ("calling_a", "scoring_a", "scoring_b")}
     for name, (subset, note) in operating_sets(calls, args.top_k, args.threshold).items():
         summary = evaluate(subset, mode=args.mode, operating_point=name, **matrices,
-                           calling_libraries=libraries[0], scoring_libraries=libraries[1],
+                           calling_libraries=libraries[0], scoring_libraries=libraries[1], neutral=neutral,
                            out_prefix=f"{args.out_prefix}.{args.mode}.{name}")
         print(json.dumps({"operating_point": name, **note}), summary.to_string(index=False), sep="\n")
 

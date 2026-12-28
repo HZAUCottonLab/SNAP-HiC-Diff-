@@ -32,6 +32,16 @@ def prepared(raw_pair, tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
+def null_prepared(tmp_path_factory):
+    """Two replicates without any difference: the external null pair of the CHESS thresholds."""
+    from benchmark.cis_depth import prepare_pair
+    folder = tmp_path_factory.mktemp("null")
+    pair = [write_cool(folder / f"{seed}.cool", SIZES, {"chr1": BORDERS}, seed=seed) for seed in (21, 22)]
+    prepare_pair(*pair, folder / "matched", resolutions=(4000, 20000))
+    return folder / "matched"
+
+
+@pytest.fixture(scope="session")
 def snap_result(prepared, tmp_path_factory):
     """A real loci table: scripts/call_is_change_loci.py on ten-scale insulation of the synthetic pair."""
     from benchmark.adapters.is_tracks import distances

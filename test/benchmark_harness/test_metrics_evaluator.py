@@ -149,3 +149,18 @@ def test_e4_uses_the_union_tier_at_the_primary_flank():
     first, second = metrics.e4_rows(table)
     assert first["value"] == 1.0 and first["ci_low"] == pytest.approx(np.log2(1.2)) and second["value"] == 2.2
     assert metrics.gap_fails(table) and not metrics.gap_fails(table.iloc[:2])
+
+
+def test_the_resolution_control_does_not_set_min_n():
+    tables = {"TADCompare": pd.DataFrame({"called_default": [True] * 5}),
+              "cooltools_delta_IS_4kb": pd.DataFrame({"called_default": [True]})}
+    assert metrics.min_n(tables) == 5
+
+
+def test_the_whole_genome_universe_never_fails_the_gap_endpoint():
+    row = {"tier": "G1_4_union", "flank_bp": 20000}
+    table = pd.DataFrame([{**row, "universe": "tool_evaluable", "obs_exp_ci_low": 1.2},
+                          {**row, "universe": "whole_genome", "obs_exp_ci_low": 3.0}])
+    assert not metrics.gap_fails(table)
+    table["obs_exp_ci_low"] = [3.0, 1.2]
+    assert metrics.gap_fails(table)

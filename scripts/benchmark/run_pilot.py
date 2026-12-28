@@ -63,10 +63,19 @@ def make_plan(args):
         raise ValueError("the pilot starts from raw 4 kb matrices")
     if "/benchmark_external/" in f"{Path(args.out_dir).absolute()}/":
         raise ValueError("the external data directory is read-only")
+    missing = [path for path in args.chess_reference or [] if not Path(path).is_file()]
+    if missing:
+        raise ValueError(f"missing CHESS reference tables: {missing}")
+    incomplete = []
+    if "CHESS" in args.tools and not args.chess_reference:
+        incomplete.append(f"CHESS: {chess_adapter.NO_REFERENCE}")
+    if "SNAP-HiC-Diff" in args.tools and not (args.snap_loci and args.snap_is_a and args.snap_is_b):
+        incomplete.append("SNAP-HiC-Diff needs --snap-loci, --snap-is-a and --snap-is-b")
     limits = Limits.from_contract(args.cpus)
     return {
         "comparison": args.comparison, "split": args.split, "chromosomes": args.chrom, "tools": args.tools,
         "expected_cells": cells(args.tools, args.comparison, args.split), "inputs": inputs,
+        "will_be_recorded_as_error": incomplete,
         "depth": {"target_cis_contacts": args.target_depth, "seed": args.seed,
                   "max_ratio": load_contract()["samples"]["depth_matching"]["max_cis_depth_ratio"]},
         "neutral_tads": neutral_tads.settings(neutral_tads.overrides(args)),

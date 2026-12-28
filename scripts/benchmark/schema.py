@@ -38,15 +38,20 @@ def file_name(tool, comparison, split, track, suffix):
 
 
 def _best_first(frame):
-    """Locked order: score, raw p, |delta_bs| (NA last), coordinate, parent id."""
+    """Locked order: score, raw p, tie statistic, |delta_bs| (NA last), coordinate, parent id.
+
+    ``tie_statistic`` is an optional native column (larger = more differential) for tools whose
+    p-values underflow to 0; without it such ties would favour the first chromosome.
+    """
     order = frame.assign(
         _score=-frame["score"], _p=frame["pvalue"].astype(float),
+        _tie=-frame["tie_statistic"].astype(float) if "tie_statistic" in frame else np.nan,
         _delta=-frame["delta_bs"].astype(float).abs() if "delta_bs" in frame else np.nan,
         _id=frame["parent_id" if "parent_id" in frame else "domain_id"].fillna("").astype(str),
     )
     position = ["chrom", "point_bp"] if "point_bp" in frame else ["chrom", "start", "end"]
-    return order.sort_values(["_score", "_p", "_delta", *position, "_id"], kind="stable",
-                             na_position="last").drop(columns=["_score", "_p", "_delta", "_id"])
+    return order.sort_values(["_score", "_p", "_tie", "_delta", *position, "_id"], kind="stable",
+                             na_position="last").drop(columns=["_score", "_p", "_tie", "_delta", "_id"])
 
 
 def _finish(frame, kind):

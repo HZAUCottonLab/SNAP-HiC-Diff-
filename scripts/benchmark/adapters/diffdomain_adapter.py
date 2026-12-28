@@ -7,7 +7,8 @@ Points that the adapter has to handle:
 - it drops the first line of the BED file, so the file needs a header line;
 - its default normalisation name KR does not exist in a cooler balanced by ``cooler balance``;
 - its own ``adjustment`` command fails with pandas 2, so BH is computed here;
-- p-values underflow to 0 for strong changes, and such ties are ordered by coordinate.
+- p-values underflow to 0 for strong changes, and such ties are ordered by the
+  Tracy-Widom statistic, of which p is a decreasing function.
 """
 from pathlib import Path
 import sys
@@ -46,6 +47,7 @@ def scored(table, union):
     table["pvalue"] = table["pvalue"].clip(0, 1)
     table["qvalue"] = multipletests(table["pvalue"], method="fdr_bh")[1] if len(table) else np.array([], float)
     return table.assign(score=log_score(table["qvalue"]), called_default=table["qvalue"] <= ALPHA,
+                        tie_statistic=table["statistic"],
                         information_resolution=RESOLUTION)
 
 

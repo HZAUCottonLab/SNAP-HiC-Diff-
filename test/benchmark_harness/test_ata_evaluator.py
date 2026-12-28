@@ -84,6 +84,108 @@ def test_domain_score_separates_domains_from_shifted_intervals(maps):
     assert real > 0.8 and real > shifted + 0.5
 
 
+@pytest.mark.parametrize("length", [5, 20, 31])
+def test_domain_score_track_equals_the_single_domain_score(maps, length):
+    track = ata.domain_score_track(maps["a1"], "chr1", length, 40)
+    n = len(track)
+    for first in (length, 120, 140, 160, 700, n - 2 * length):  # 152 to 160 is a gap
+        single = ata.domain_score(maps["a1"], "chr1", first * 20000, (first + length) * 20000)
+        assert track[first] == pytest.approx(single, abs=1e-9, nan_ok=True)
+    assert np.isfinite(track[700]) and np.isnan(track[[length - 1, n - 2 * length + 1]]).all()
+
+
+def neutral_domains():
+    return pd.DataFrame([(f"{c}:{s}-{s + 400_000}", c, s, s + 400_000) for c in SIZES for s in [0, *BORDERS[c]]],
+                        columns=["domain_id", "chrom", "start", "end"])
+
+
+def called_domains(direction="weakened_in_B"):
+    """The domain left of every lost border."""
+    lost = {(c, x) for c in SIZES for x in LOST[c]}
+    table = neutral_domains()
+    table = table[[pair in lost for pair in zip(table["chrom"], table["end"])]].reset_index(drop=True)
+    return table.assign(direction=direction, score=1.0, rank=np.arange(1, len(table) + 1))
+
+
+def scores(maps, calls, neutral, calling="a1", **options):
+    return ata.domain_scores(calls, maps["a2"], maps["b2"], maps[calling], neutral, **options)
+
+
+def test_domain_background_is_subtracted_with_the_direction_sign(maps):
+    calls, neutral = called_domains(), neutral_domains()
+    loci = scores(maps, calls, neutral)
+    good = loci[loci["matched"]]
+    assert len(good) >= 5 and (good["n_distinct_controls"] >= 20).all()
+    assert good["directed_minus_background"].to_numpy() == pytest.approx(
+        -(good["delta_ds"] - good["control_delta_ds"]).to_numpy())
+    assert good["abs_minus_background"].to_numpy() == pytest.approx(
+        (good["delta_ds"].abs() - good["control_abs_delta_ds"]).to_numpy())
+    assert (good["directed_minus_background"] > 0.2).all()
+    summary = ata.summarize(loci, ["directed_minus_background", "abs_minus_background"], SIZES, "start")
+    assert (summary["ci_low"] > 0).all()
+    flipped = scores(maps, called_domains("strengthened_in_B"), neutral)
+    assert (flipped.loc[flipped["matched"], "directed_minus_background"] < -0.2).all()
+    pd.testing.assert_series_equal(flipped["abs_minus_background"], loci["abs_minus_background"])
+
+
+def test_domain_background_removes_a_change_shared_by_all_domains(maps, monkeypatch):
+    """A constant added to DS_B everywhere is background, so only the raw contrast may move."""
+    calls, neutral = called_domains(), neutral_domains()
+    plain, track = scores(maps, calls, neutral), ata.domain_score_track
+    monkeypatch.setattr(ata, "domain_score_track", lambda oe, *rest: track(oe, *rest) + (oe is maps["b2"]) * 0.3)
+    shifted = scores(maps, calls, neutral)
+    assert (shifted["delta_ds"] - plain["delta_ds"]).to_numpy() == pytest.approx(0.3)
+    assert shifted["directed_minus_background"].to_numpy() == pytest.approx(
+        plain["directed_minus_background"].to_numpy(), nan_ok=True)
+
+
+def test_domain_strata_ignore_the_scoring_matrix_of_a(maps, monkeypatch):
+    """Replacing the scoring matrix of A changes the scores but not which controls are eligible."""
+    calls, neutral = called_domains(), neutral_domains()
+    one = ata.domain_scores(calls, maps["a2"], maps["b2"], maps["a1"], neutral)
+    two = ata.domain_scores(calls, maps["b1"], maps["b2"], maps["a1"], neutral)
+    assert one["n_control_tads"].tolist() == two["n_control_tads"].tolist()
+    assert one["ds_a"].tolist() != two["ds_a"].tolist()
+
+
+def test_called_domains_are_never_their_own_controls(maps, monkeypatch):
+    monkeypatch.setattr(ata, "MIN_DISTINCT_CONTROLS", 1)
+    calls = called_domains()
+    loci = scores(maps, calls, calls[["domain_id", "chrom", "start", "end"]])
+    assert loci["n_control_tads"].eq(0).all()
+    # a called domain outside the scored subset is excluded as well
+    part = scores(maps, calls.iloc[:1], calls[["domain_id", "chrom", "start", "end"]], called=calls)
+    assert part["n_control_tads"].eq(0).all()
+
+
+def test_added_windows_are_far_from_calls_and_do_not_overlap(maps, monkeypatch):
+    seen = []
+    original = ata._spaced_windows
+
+    def spy(starts, length, taken):
+        seen.append((starts, length, original(starts, length, taken)))
+        return seen[-1][2]
+
+    monkeypatch.setattr(ata, "_spaced_windows", spy)
+    calls = called_domains().query("chrom == 'chr2'")
+    loci = scores(maps, calls, calls[["domain_id", "chrom", "start", "end"]])
+    assert seen and loci["n_control_windows"].tolist() == [len(chosen) for _, _, chosen in seen]
+    for starts, length, chosen in seen:
+        assert length == 20 and (np.diff(chosen) >= length).all()
+        for low, high in zip(calls["start"] // 20000, calls["end"] // 20000):
+            centre = starts + length / 2
+            assert (np.maximum(low - centre, centre - high) >= length).all()
+    assert ata._spaced_windows(np.arange(0, 100), 10, [(15, 25)]).tolist() == [0, 25, 35, 45, 55, 65, 75, 85, 95]
+
+
+def test_domain_without_enough_controls_is_unmatched(maps, monkeypatch):
+    monkeypatch.setattr(ata, "MIN_DISTINCT_CONTROLS", 10**6)
+    loci = scores(maps, called_domains(), neutral_domains())
+    assert not loci["matched"].any()
+    assert loci[["directed_minus_background", "abs_minus_background"]].isna().all(axis=None)
+    assert loci["directed_delta_ds"].notna().all()
+
+
 def test_domain_size_limits():
     frame = pd.DataFrame({"chrom": "chr1", "start": [5_000_000] * 4, "end": [5_080_000, 5_100_000, 8_000_000, 8_020_000]})
     assert ata.usable_domains(frame, SIZES)["end"].tolist() == [5_100_000, 8_000_000]
@@ -112,11 +214,12 @@ def test_boundary_evaluation_writes_every_file_on_the_locked_scale(maps, tmp_pat
 
 
 def test_rescaled_domain_evaluation(maps, tmp_path):
-    rows = [(f"{c}:{s}", c, s, s + 400_000) for c in SIZES for s in (x - 400_000 for x in LOST[c])]
-    domains = pd.DataFrame(rows, columns=["domain_id", "chrom", "start", "end"]).assign(
-        direction="weakened_in_B", score=1.0, rank=np.arange(1, len(rows) + 1))
-    summary = run(maps, tmp_path, domains, "domain").set_index("metric")
-    # a merged domain loses contrast (DS_B < DS_A), which is what "weakened" predicts, so d * delta is positive
+    with pytest.raises(ValueError, match="neutral TADs"):
+        run(maps, tmp_path, called_domains(), "domain")
+    summary = run(maps, tmp_path, called_domains(), "domain", neutral=neutral_domains()).set_index("metric")
+    # a domain that lost one border loses contrast (DS_B < DS_A), as "weakened" predicts, so d * delta is positive
+    assert {"directed_minus_background", "abs_minus_background"} <= set(summary.index)
+    assert summary["n_unmatched"].notna().all()
     assert summary.loc["directed_delta_ds", "value"] > 0.3
     assert summary.loc["abs_delta_ds", "value"] > 0.3
     assert np.load(tmp_path / "x.pileup.npz")["weakened.A"].shape == (99, 99)

@@ -10,9 +10,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import numpy as np
 import pandas as pd
 
-from benchmark import schema
+from benchmark import ata_evaluator, schema
 from benchmark.adapters import base
 from benchmark.contract import load_contract
 
@@ -85,6 +86,18 @@ def endpoint_calls(context, tads, domains):
     return endpoints.assign(direction=direction, change_class=base.change_class(direction, in_a, in_b))
 
 
+def domain_direction(context, domains):
+    """Sign of DS_B - DS_A on the CALLING matrices: a domain that loses contrast is weakened.
+
+    The scoring replicate is never read here. A domain whose contrast cannot be computed in
+    both samples is unresolved.
+    """
+    maps = [ata_evaluator.ObservedExpected(context.uri(label, RESOLUTION)) for label in base.SAMPLES]
+    a, b = (np.array([ata_evaluator.domain_score(oe, row.chrom, row.start, row.end) for row in domains.itertuples()],
+                     float) for oe in maps)
+    return base.sign_direction(a - b)
+
+
 def domain_result(context, tads, domains, tool_version, parameters):
     """Shared end of both domain tools.
 
@@ -97,11 +110,8 @@ def domain_result(context, tads, domains, tool_version, parameters):
         "start": [min(point, context.chrom_sizes[chrom] - 1) // RESOLUTION * RESOLUTION
                   for chrom, point in zip(calls["chrom"], calls["point_bp"])]})
     units = pd.concat([base.valid_bins(context)[["chrom", "start"]], borders], ignore_index=True)
-    # A domain has no single border direction; it is resolved only when both endpoints agree.
-    per_domain = calls.groupby("parent_id")["direction"].agg(lambda values: set(values))
-    agreed = {name: next(iter(values)) if len(values) == 1 else schema.UNRESOLVED
-              for name, values in per_domain.items()}
-    domains = domains.assign(direction=domains["domain_id"].map(agreed) if len(domains) else schema.UNRESOLVED)
+    # Border calls keep the direction of their own endpoint; only the domain table uses the contrast.
+    domains = domains.assign(direction=domain_direction(context, domains) if len(domains) else schema.UNRESOLVED)
     return base.Result(tool_version, {"unified_20kb": calls}, {"unified_20kb": units}, domains, parameters)
 
 

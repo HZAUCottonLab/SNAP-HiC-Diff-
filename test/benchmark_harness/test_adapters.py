@@ -18,7 +18,7 @@ from synthetic_maps import bin_table
 
 
 def bed(*rows):
-    return pd.DataFrame(rows, columns=["chrom", "start", "end"])
+    return pd.DataFrame(rows, columns=["chrom", "start", "end"]).astype({"chrom": str, "start": int, "end": int})
 
 
 # ── shared rules ─────────────────────────────────────────────────────────────
@@ -64,6 +64,46 @@ def test_diffdomain_parser_and_scores(tmp_path):
     assert table["called_default"].all()
 
 
+def test_diffdomain_ties_at_p_zero_follow_the_statistic_not_the_chromosome():
+    """Both p-values underflow to 0; chr2 has the larger Tracy-Widom statistic and must rank first."""
+    union = neutral_tads.union(bed(("chr1", 0, 400000), ("chr2", 0, 400000), ("chr3", 0, 400000)), bed())
+    raw = union[["chrom", "start", "end"]].assign(region="x", statistic=[20.0, 95.0, 1.0], pvalue=[0.0, 0.0, 0.1], n_bins=20)
+    table = diffdomain_adapter.scored(raw, union)
+    assert table["score"].iloc[0] == table["score"].iloc[1]
+    cell = dict(tool="DiffDomain", tool_version="1", comparison="c", split="null", track="unified_20kb")
+    domains = schema.domain_table(table, **cell).sort_values("rank")
+    assert domains["chrom"].tolist() == ["chr2", "chr1", "chr3"]
+    sizes = dict.fromkeys(["chr1", "chr2", "chr3"], 1_000_000)
+    borders = schema.boundary_table(schema.domain_endpoints(table), sizes, **cell).sort_values("rank")
+    assert borders["chrom"].tolist() == ["chr2", "chr2", "chr1", "chr1", "chr3", "chr3"]
+
+
+# ── direction of a domain ────────────────────────────────────────────────────
+
+def test_domain_direction_is_the_change_of_its_contrast(prepared, tmp_path, monkeypatch):
+    """B lost the border at 1.6 Mb; 1.2 and 2.1 Mb are unchanged, so their delta IS is only noise."""
+    context = base.Context(prepared / "A.mcool", prepared / "B.mcool", "c", "null", tmp_path / "out")
+    monkeypatch.setattr(base, "common_direction", lambda context, chroms, points: (
+        [schema.WEAKENED if point == 1_600_000 else schema.STRENGTHENED for point in points], 0.0))
+    a = bed(("chr1", 1_200_000, 1_600_000), ("chr1", 1_600_000, 2_100_000))
+    b = bed(("chr1", 1_200_000, 2_100_000))
+    tads = {"A": a, "B": b, "union": neutral_tads.union(a, b)}
+    domains = tads["union"].assign(score=1.0, pvalue=0.01, qvalue=0.01, called_default=True,
+                                   information_resolution=20000)
+    result = neutral_tads.domain_result(context, tads, domains, "1", {})
+    direction = result.domains.set_index("domain_id")["direction"]
+    # One lost and one noisy border: the endpoints disagree, but the domain clearly lost contrast.
+    assert direction["chr1:1200000-1600000"] == direction["chr1:1600000-2100000"] == schema.WEAKENED
+    # The merged interval became one domain in B, so its own contrast rose.
+    assert direction["chr1:1200000-2100000"] == schema.STRENGTHENED
+    # Border calls stay at the endpoints with the direction of each endpoint; 1.6 Mb is not added to the merged domain.
+    borders = result.boundaries["unified_20kb"]
+    merged = borders[borders["parent_id"].eq("chr1:1200000-2100000")]
+    assert sorted(merged["point_bp"]) == [1_200_000, 2_100_000]
+    assert borders.loc[borders["point_bp"].eq(1_600_000), "direction"].eq(schema.WEAKENED).all()
+    assert merged["direction"].eq(schema.STRENGTHENED).all()
+
+
 # ── hicDifferentialTAD ───────────────────────────────────────────────────────
 
 def test_hicdifferentialtad_rejected_rows_are_the_differential_ones(tmp_path):
@@ -98,13 +138,29 @@ def test_chess_thresholds_come_from_the_reference_comparison():
     windows = pd.DataFrame({"chrom": "chr1", "start": np.arange(4) * 100, "end": np.arange(4) * 100 + 100,
                             "ID": range(4), "point_bp": np.arange(4) * 100 + 50})
     output = pd.DataFrame({"ID": range(4), "SN": [9, 9, 1, np.nan], "ssim": [0.1, 0.8, 0.1, np.nan]})
-    reference = pd.DataFrame({"SN": np.linspace(0, 5, 101), "ssim": np.linspace(0.3, 1, 101)})
-    table, calls, limits = chess_adapter.scored(output, windows, reference)
+    reference = pd.DataFrame({"ID": range(101), "SN": np.linspace(0, 5, 101), "ssim": np.linspace(0.3, 1, 101)})
+    table, calls, limits = chess_adapter.scored(output, windows, {"null": reference})
     assert limits == pytest.approx({"sn_min": 4.5, "ssim_max": 0.37})
     assert len(table) == 3 and calls["ID"].tolist() == [0, 1]
     assert calls["called_default"].tolist() == [True, False] and calls["score"].tolist() == [0.9, pytest.approx(0.2)]
     with pytest.raises(ToolFailure, match="no comparable window"):
-        chess_adapter.scored(output, windows, output.iloc[3:])
+        chess_adapter.scored(output.iloc[3:], windows, {"null": reference})
+
+
+def test_chess_never_takes_thresholds_from_itself():
+    output = pd.DataFrame({"ID": range(3), "SN": [1.0, 2.0, np.nan], "ssim": [0.1, 0.8, np.nan]})
+    with pytest.raises(ToolFailure, match="external null pairs"):
+        chess_adapter.thresholds(output, {})
+    with pytest.raises(ToolFailure, match="this comparison itself"):
+        chess_adapter.thresholds(output, {"own": output.copy()})
+    with pytest.raises(ToolFailure, match="no comparable window"):
+        chess_adapter.thresholds(output, {"empty": output.iloc[2:]})
+
+
+def test_chess_thresholds_are_the_median_over_null_pairs():
+    output = pd.DataFrame({"ID": [0], "SN": [1.0], "ssim": [0.5]})
+    pairs = {str(k): pd.DataFrame({"ID": [0, 1], "SN": [k, k], "ssim": [k / 10, k / 10]}) for k in (1.0, 2.0, 9.0)}
+    assert chess_adapter.thresholds(output, pairs) == pytest.approx((2.0, 0.2))
 
 
 # ── SNAP-HiC-Diff ────────────────────────────────────────────────────────────

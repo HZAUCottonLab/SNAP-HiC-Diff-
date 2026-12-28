@@ -42,8 +42,15 @@ def runs(raw_pair, request, tmp_path_factory):
             "--tools", "TADCompare", "SNAP-HiC-Diff", "CHESS"])}
         prepared = request.getfixturevalue("prepared")
         before = snapshot([prepared / "A.mcool"])
+        null = request.getfixturevalue("null_prepared")
+        reference = out / "CHESS_null" / "CHESS.reference.n1_vs_n2.null.tsv"
+        made = start([SCRIPTS / "adapters" / "chess_adapter.py", "--mcool-a", null / "A.mcool", "--mcool-b",
+                      null / "B.mcool", "--comparison", "n1_vs_n2", "--split", "null", "--out-dir", reference.parent,
+                      "--reference-only", *CHESS_WINDOW])
+        assert made.returncode == 0, made.stderr
         commands = {"hicDifferentialTAD": ["hicdifferentialtad_adapter.py"], "DiffDomain": ["diffdomain_adapter.py"],
-                    "TADCompare": ["tadcompare_adapter.py"], "CHESS": ["chess_adapter.py", *CHESS_WINDOW]}
+                    "TADCompare": ["tadcompare_adapter.py"], "CHESS": ["chess_adapter.py", *CHESS_WINDOW,
+                                                                    "--chess-reference", reference]}
 
         def submit(tool, script, *extra):
             jobs[tool] = pool.submit(start, [
@@ -118,6 +125,12 @@ def test_chess_workers_are_spawned_not_forked(runs):
     assert "chess_spawn.py sim" in command and "bin/chess sim" not in command
 
 
+def test_chess_thresholds_come_from_the_external_null_pair(runs):
+    recorded = json.loads((runs["out"] / "CHESS" / "CHESS.a_vs_b.null.parameters.json").read_text())["parameters"]
+    assert [name.rsplit("/", 1)[1] for name in recorded["threshold_source"]] == ["CHESS.reference.n1_vs_n2.null.tsv"]
+    assert not list((runs["out"] / "CHESS_null").glob("*boundary.tsv"))
+
+
 def test_no_tool_touched_the_source_directory(runs):
     """DiffDomain would write A_20k_weight.cool here if it saw the real path."""
     assert runs["before"] == runs["after"]
@@ -159,7 +172,7 @@ def test_pilot_fills_every_cell_and_keeps_provenance(runs):
     assert outcomes.loc[("CHESS", "unified_20kb"), "reason"].startswith("the 8000000 bp window")
     assert not list((folder / "calls").glob("CHESS*boundary.tsv"))  # a failure is not zero calls
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["provenance"]["contract_version"] == "1.1.1" and len(manifest["provenance"]["commit"]) == 40
+    assert manifest["provenance"]["contract_version"] == "1.1.2" and len(manifest["provenance"]["commit"]) == 40
     assert manifest["matched_depth"]["depth_unit"] == "cis contacts"
     assert manifest["matched_depth"]["matched_ratio_on_chroms"] <= 1.10
     assert manifest["started"] < manifest["finished"]
@@ -178,6 +191,7 @@ def test_dry_run_prints_the_plan_and_writes_nothing(raw_pair, tmp_path, capsys):
     plan = json.loads(capsys.readouterr().out)
     assert {cell[0] for cell in plan["expected_cells"]} == set(TOOLS)
     assert plan["depth"]["target_cis_contacts"] == 1000
+    assert [text.split()[0] for text in plan["will_be_recorded_as_error"]] == ["CHESS:", "SNAP-HiC-Diff"]
     assert not list(tmp_path.iterdir())
 
 

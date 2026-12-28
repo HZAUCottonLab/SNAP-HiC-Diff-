@@ -79,12 +79,27 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_1():
+def test_the_contract_and_the_specification_are_both_v1_1_2():
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.1"
-    assert "- 版本：1.1.1" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.2"
+    assert "- 版本：1.1.2" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
+
+
+def test_v1_1_2_locks():
+    tools, rules = CONTRACT["tools"], CONTRACT["tool_common_rules"]
+    control = tools["cooltools_delta_IS_4kb"]
+    assert control["role"] == "resolution_control" and control["excluded_from"] == ["holm_family", "min_N"]
+    chess = tools["CHESS"]["thresholds"]
+    assert chess["never"].startswith("the comparison itself") and "median" in chess["aggregation"]
+    assert "HCT116_RAD21_UT_bio1_bio2" in chess["human_hct116"]["applies_to"]
+    assert "GM12878_bio3_bio5" in chess["human_hct116"]["reference"]
+    assert "statistic" in tools["DiffDomain"]["ties"]
+    assert "DS_B(calling) - DS_A(calling)" in rules["domain_direction_rule"]["rule"]
+    domain = CONTRACT["ata"]["matched_background"]["domain"]
+    assert domain["never_match_on"] == "any scoring matrix" and len(domain["match_on"]) == 3
+    assert domain["window_step_bp"] == 20000
 
 
 def test_the_contract_screen_matches_the_configuration():

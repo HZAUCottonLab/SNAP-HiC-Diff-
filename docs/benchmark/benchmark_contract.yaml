@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.1
+  version: 1.1.2
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -60,15 +60,19 @@ tools:
     native_unit: domain_interval
     enters: [boundary_primary_derived, domain_secondary]
     ranking_score: "-log10(BH-adjusted p)"
-    ties: raw p, then genomic coordinate
-    direction: derived_common_rule
+    ties: >-
+      raw p, then the raw Tracy-Widom statistic (output column 5) in descending order, then genomic coordinate.
+      p is a decreasing function of the statistic and underflows to 0 above about 13.6.
+    direction: "boundary rows: derived_common_rule at each endpoint; domain rows: domain_direction_rule"
   hicDifferentialTAD:
     native_unit: domain_interval
     enters: [boundary_primary_derived, domain_secondary]
     ranking_score: "-log10(min(1, 3 * min(p_intra, p_left_inter, p_right_inter)))"
     parsing_rule: "_rejected.diff_tad rows ARE the differential TADs (null hypothesis rejected)"
-    direction: derived_common_rule
-    requirement: equal total cis contacts in both matrices
+    direction: "boundary rows: derived_common_rule at each endpoint; domain rows: domain_direction_rule"
+    requirement: >-
+      equal total cis contacts in both matrices; the adapter checks the ratio on the chromosomes of the run and
+      records an error above max_cis_depth_ratio (see depth_matching.single_chromosome_check)
   TADCompare:
     native_unit: boundary_point
     enters: [boundary_primary, domain_secondary_derived]
@@ -82,12 +86,35 @@ tools:
     ranking_score: "1 - ssim, subject to the SN filter"
     forbidden_score: z_ssim across runs (it is normalised within a run)
     warning: other/chess-master in the repository is a gene catalogue, not this tool
+    thresholds:
+      quantiles: {SN_min: 0.90, ssim_max: 0.10}
+      source: external null replicate pairs of the same species and protocol, matched in depth to the query, same windows
+      never: the comparison itself; without a reference the cell is recorded as an error
+      aggregation: quantiles per null pair, then the median over pairs
+      leave_one_out: a null comparison takes its thresholds from all other null pairs, never from its own exclusion unit
+      human_hct116:
+        applies_to: [Human_HCT116_RAD21_UT_vs_IAA, HCT116_RAD21_UT_bio1_bio2]
+        reference: non-HCT116 pairs of background.pools.human_hic, such as GM12878_bio3_bio5
+        depth_limit: >-
+          GM12878_bio3_bio5 holds 397.1M and 376.5M cis contacts, while the HCT116 folds are matched at 718M to 806M.
+          It is depth matched only when the query is thinned to its depth. HFFc6_bio1_bio2 (1014.0M, 994.7M) can be
+          thinned to the HCT116 depth. The depth used is recorded for both sides.
   cooltools_delta_IS:
     native_unit: boundary_point
     enters: [boundary_primary, domain_secondary_derived]
     ranking_score: "abs(log2_insulation_score_B - log2_insulation_score_A) at the union of A and B boundaries"
     window_bp: 100000
     direction: sign at an existing boundary, positive delta IS = weakened
+  cooltools_delta_IS_4kb:
+    role: resolution_control
+    native_unit: boundary_point
+    enters: [boundary_primary]
+    excluded_from: [holm_family, min_N]
+    definition: the 4 kb calls of cooltools_delta_IS projected to the unified_20kb grid
+    ranking_score: same as cooltools_delta_IS
+    window_bp: 100000
+    direction: same as cooltools_delta_IS
+    reason: a separate label, because both resolutions of one tool on one track would share unique_key
   cooltools_delta_BS:
     role: ablation_baseline
     native_unit: boundary_point
@@ -119,6 +146,15 @@ tool_common_rules:
   common_direction_rule: >-
     Direction is computed from the CALLING replicate with cooltools insulation at 20 kb, never from the
     scoring replicate. Used for all tools without a native sign and reported for all tools.
+  domain_direction_rule:
+    applies_to: [DiffDomain, hicDifferentialTAD]
+    rule: "sign of DS_B(calling) - DS_A(calling) of the called interval at 20 kb; negative = weakened_in_B, missing or 0 = unresolved"
+    consequence: >-
+      An interval of A that loses a border loses contrast and is weakened. The merged interval called in B gains
+      contrast and is strengthened, although the border inside it was lost.
+    boundary_mapping: >-
+      Endpoints only, each with its own common_direction. A border inside a called domain is never added to the
+      boundary track of a domain tool.
 snap_ablations: [no_gap_fill, no_knn_gate, single_scale_is, cooltools_delta_BS]  # last one is defined under tools
 
 environment:
@@ -151,7 +187,7 @@ resolution_tracks:
       Calls of one tool in the same 20 kb bin collapse to the best-ranked call. Null calls pass through the same
       collapse, so equal_fpr thresholds absorb the best-of-five advantage of 4 kb calls.
     information_resolution_column: required (4000 for projected calls, 20000 for native 20 kb calls)
-    resolution_control: cooltools_delta_IS runs at both 4 kb (projected) and native 20 kb
+    resolution_control: cooltools_delta_IS runs at native 20 kb and, as cooltools_delta_IS_4kb, at 4 kb projected to this grid
   native_4kb:
     status: locked
     role: secondary
@@ -355,6 +391,19 @@ samples:
       effect: 32 of 36 accessions and all 6 tuning accessions stay; 24 calibration pairs remain for H1398_vs_L134
       scope: cotton only; other species need their own value, set per species or per evaluable Mb
     max_cis_depth_ratio: 1.10
+    single_chromosome_check:
+      reason: one genome-wide probability does not equalise a single chromosome when karyotype or coverage differ
+      measured: 2026-12-28, chr19, read-only, raw 4 kb counts thinned in memory with seed 11, default target (shallower sample)
+      matched_ratio_on_chr19:
+        HCT116_RAD21_UT_bio1_vs_IAA6h_bio1: 1.065
+        HCT116_RAD21_UT_bio2_vs_IAA6h_bio2: 1.025
+        HCT116_RAD21_UT_bio1_vs_UT_bio2: 1.315
+        GM12878_bio3_vs_bio5: 1.217
+        HFFc6_bio1_vs_bio2: 1.070
+      consequence: >-
+        Both perturbation folds pass. On chr19 alone, hicDifferentialTAD records an error for the HCT116 null pair and
+        for GM12878_bio3_bio5, so its human pilot null rate is missing until a per-chromosome rule is approved.
+      per_chromosome_rule: open; not decided in v1.1.2
     action: binomially downsample raw counts of the deeper matrix, then re-balance
     reason: absent pixels are depth dependent (cotton 48% vs human 13-26% at 400-500 kb)
 
@@ -377,7 +426,7 @@ candidate_gate:
     n_tests: windows of the comparison and scale with at least one finite KNN p-value, from *_screen.json
     score_threshold: 5.0
     meaning: descriptive filter, not a valid p-value; never write that a window is Meltron significant
-  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.1
+  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.2
 
 background:
   status: locked
@@ -595,8 +644,21 @@ ata:
     tools: [DiffDomain, hicDifferentialTAD, SNAP-HiC-Diff_derived, TADCompare_derived, cooltools_delta_IS_derived, CHESS_derived]
   matched_background:
     controls_per_locus: 100
-    match_on: [chromosome, baseline boundary strength quintile, joint coverage quintile, distance to gap, domain length quintile for domains]
+    match_on: [chromosome, baseline boundary strength quintile, joint coverage quintile, distance to gap]
     shortage_rule: with replacement; if fewer than 20 distinct controls exist the locus is reported as unmatched
+    domain:
+      pool: neutral TADs (domain_input_caller union) of the same chromosome that are evaluable and not in the current call set
+      match_on: [chromosome, domain length quintile, quintile of DS_A on the calling matrix]
+      never_match_on: any scoring matrix
+      quintile_edges: from the evaluable neutral TADs and calls of the chromosome
+      supplement: >-
+        Used only when the stratum holds fewer than 20 neutral TADs: windows of the same length and DS_A quintile
+        whose centre is at least one domain length from every called domain. Windows are taken left to right and
+        overlap neither each other nor the neutral TADs of the stratum, so distinct controls are separate places.
+      window_step_bp: 20000
+      controls_per_locus: 100, with replacement when fewer exist; fewer than 20 distinct controls = unmatched
+      outputs: [directed_minus_background, abs_minus_background]
+      ci: the 5 Mb block bootstrap below, as for boundaries
   bootstrap:
     iterations: 1000
     unit: "5 Mb genomic block; whole chromosome when shorter than 20 Mb"
@@ -742,3 +804,12 @@ changelog:
       human, mouse and Drosophila samples are registered, and the external manifest is pinned by SHA-256. GSE178982
       has no replicate matrices, so mouse Micro-C has no background. The background pool is not rebuilt until Home
       confirms D_star.
+  - version: 1.1.2
+    date: 2026-12-28
+    approved_by: tianshu_coordinator, by dispatch of task_aa9db370d472 after the Wave 10 audit passed
+    note: >-
+      Pre-pilot locks, made before any tool ran on benchmark data. CHESS thresholds come only from external null pairs.
+      cooltools_delta_IS_4kb is registered as a resolution control outside the Holm family and min_N. DiffDomain ties are
+      broken by its statistic instead of the coordinate. The direction of a called domain is the sign of its DS change
+      on the calling matrices instead of agreement of both endpoints. The rescaled domain ATA has a matched background.
+      The chr19 depth ratios were measured from contact totals only; no call or score was read.
