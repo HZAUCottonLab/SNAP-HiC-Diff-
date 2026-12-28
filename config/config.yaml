@@ -38,6 +38,10 @@ hictk:
     ignore_diags: 2        # Ignore first 2 diagonals during balance
   threads: 10              # Threads per hictk job
 
+# Thin every sample to one genome-wide cis depth before balancing. The target is species
+# specific and has no default. Use a new outdir: outputs keep the same names.
+depth_matching: {enabled: false, target_cis_contacts: null, seed: 20261228}
+
 # ============================================================================
 # QC Thresholds (Custom Set)
 # ============================================================================
