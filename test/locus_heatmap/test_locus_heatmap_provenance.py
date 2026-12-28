@@ -1,6 +1,7 @@
 """Scientific provenance gates for individual boundary rendering."""
 from pathlib import Path
 import sys
+import subprocess
 import json
 import pandas as pd
 import pytest
@@ -8,6 +9,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import plot_locus_heatmap as plotter
 import plot_aggregate_loci as aggregate_plotter
+import verify_locus_heatmap_provenance as provenance
+from is_boundary_io import UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS, read_unified_boundaries
+from is_boundary_point_state import attach_point_state, BoundaryIndex, POINT_BOUNDARY_COLUMNS, POINT_STATE_COLUMNS
+import yaml
 
 
 def test_individual_boundaries_are_not_event_envelopes():
@@ -23,7 +28,7 @@ def test_missing_provenance_module():
     assert callable(provenance.validate_report)
 
 
-def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path, monkeypatch):
+def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path):
     """Exercise recovery, both consumers, and a changed-downstream counterexample."""
     import cooler
     from is_boundary_unification import unify_boundaries
@@ -31,7 +36,7 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path, 
 
     repo = tmp_path / "repo"
     (repo / "data").mkdir(parents=True)
-    monkeypatch.setattr(provenance, "REPO", repo)
+    from locus_heatmap_workflow import effective_heatmap_config
     source = repo / "source"
     boundaries = source / "tad_boundaries"
     events = source / "tad_boundary_events"
@@ -60,14 +65,16 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path, 
 
     config = yaml.safe_load((Path(__file__).resolve().parents[2] /
                              "config/config.yaml").read_text())
-    config["manifest"] = str(manifest)
-    config["mcool_manifest"] = str(manifest)
-    config["locus_heatmap_pairs_file"] = str(repo / "pairs.yaml")
+    report = events / "A_vs_B.checked.json"
+    config.update(outdir=str(source), chroms=["chr1"], manifest=str(manifest),
+                  locus_heatmap_pairs_file=str(repo / "pairs.yaml"),
+                  locus_heatmap_provenance_report=str(events / "{comparison}.checked.json"))
     config["tad"]["badregionfilter"] = False
-    config_path = repo / "config.yaml"
-    config_path.write_text(yaml.safe_dump(config))
     (repo / "pairs.yaml").write_text(
         "comparisons:\n- {name: A_vs_B, sample_a: A, sample_b: B}\n")
+    effective = effective_heatmap_config(config, "A_vs_B", resolve_tracks=False)
+    config_path = repo / "effective_config.json"
+    config_path.write_text(json.dumps(effective))
 
     bed = "chr1\t4000\t8000\tinput1\t4000\t1\t1\n"
     for sample in ("A", "B"):
@@ -75,15 +82,6 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path, 
             (boundaries / f"{sample}.multires.{signal}.boundaries.bed").write_text(bed)
     pd.DataFrame({"metric": ["jitter_threshold_bp"], "value": [12000]}).to_csv(
         events / "A_vs_B.matching_qc.tsv", sep="\t", index=False)
-    pd.DataFrame(columns=provenance.ANNOTATION_KEYS + provenance.POINT_STATE_COLUMNS).to_csv(
-        loci / "A_vs_B_is_change_loci.boundary_annotated.tsv", sep="\t", index=False)
-    pd.DataFrame(columns=provenance.ANNOTATION_KEYS + provenance.POINT_STATE_COLUMNS).to_csv(
-        loci / "A_vs_B_is_change_loci_preliminary.boundary_annotated.tsv", sep="\t", index=False)
-    pd.DataFrame(columns=provenance.POINT_BOUNDARY_COLUMNS).to_csv(
-        events / "A_vs_B.boundary_point_map.tsv", sep="\t", index=False)
-    pd.DataFrame(columns=provenance.BOUNDARY_EVENT_COLUMNS).to_csv(
-        events / "A_vs_B.boundary_events.tsv", sep="\t", index=False)
-
     _, settings, _ = _settings(config_path)
     order, sizes, mcool_bins = _mcool_metadata(mcools["A"], settings.base_bin_bp)
     expected = {}
@@ -100,51 +98,68 @@ def test_verifier_and_downstream_validators_bind_real_unified_outputs(tmp_path, 
         provenance.atomic_write_tsv(unified, out, UNIFIED_BOUNDARY_COLUMNS)
         expected[sample] = out
 
-    report = events / "A_vs_B.locus_heatmap_provenance.json"
-    recovery = repo / "recovery"
-    source_repo = Path(__file__).resolve().parents[2]
-    (repo / "scripts").mkdir()
-    for name in provenance.CODE_FILES:
-        (repo / "scripts" / name).write_bytes((source_repo / "scripts" / name).read_bytes())
-    snapshot = repo / "snapshot"
-    snapshot.mkdir()
-    (snapshot / "code_commit.txt").write_text("a" * 40)
-    (snapshot / "dirty.diff").write_text("synthetic endpoint test")
-    (snapshot / "code_hashes.sha256").write_text("".join(
-        f"{provenance.sha256(repo / 'scripts' / name)}  scripts/{name}\n"
-        for name in provenance.CODE_FILES
-    ))
-    code = provenance.main([
-        "--config", str(config_path), "--source-outdir", str(source),
-        "--comparison", "A_vs_B", "--output-dir", str(recovery),
+    sources = provenance.source_paths(source, "A_vs_B", 4000)
+    tables = [read_unified_boundaries(expected[sample]) for sample in ("A", "B")]
+    template = pd.DataFrame([dict(comparison="A_vs_B", region_id="r1", chrom="chr1",
+        event_start=4000, event_end=8000, summit=4000, discovery_mode="x",
+        insulation_direction="stronger_in_B", refinement_direction="valley",
+        is_change_type="broad_shift", rank_within_region=1)])
+    annotated, mapping = attach_point_state(template, *tables, "A", "B", "A_vs_B", 4000, 12000)
+    assert not mapping.empty
+    for tier in ("primary", "preliminary"):
+        annotated.to_csv(sources[tier], sep="\t", index=False)
+    pd.concat([mapping, mapping]).to_csv(sources["point_map"], sep="\t", index=False)
+    event = dict.fromkeys(BOUNDARY_EVENT_COLUMNS, "")
+    event.update(comparison="A_vs_B", sample_a="A", sample_b="B", chrom="chr1", boundary_event_id="E1",
+                 boundary_a_id=tables[0].iloc[0].unified_boundary_id, a_start=4000, a_end=8000,
+                 boundary_b_id=tables[1].iloc[0].unified_boundary_id, b_start=4000, b_end=8000,
+                 event_span_start=4000, event_span_end=8000)
+    pd.DataFrame([event]).to_csv(sources["events"], sep="\t", index=False)
+
+    recovery = repo / "recovery" / "A_vs_B"
+    command = [
+        sys.executable, str(Path(provenance.__file__)), "--config", str(config_path),
+        "--source-outdir", str(source), "--comparison", "A_vs_B", "--output-dir", str(recovery),
         "--report", str(report), "--downstream-unified-a", str(expected["A"]),
-        "--downstream-unified-b", str(expected["B"]),
-        "--mcool-manifest", str(manifest), "--code-provenance", str(snapshot),
-    ])
-    assert code == 0
+        "--downstream-unified-b", str(expected["B"]), "--boundaries-dir", str(boundaries),
+        "--mcool-manifest", str(manifest),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr + result.stdout
     data = json.loads(report.read_text())
     assert data["compatible"] is True
     assert data["unified_paths"] == {"a": str(expected["A"].resolve()),
                                      "b": str(expected["B"].resolve())}
-    assert all(Path(path).is_file() for path in data["unified_paths"].values())
-    assert all(Path(path).is_file() for path in data["downstream_unified_paths"].values())
+    assert data["unified_sha256"] == {k: provenance.sha256(v) for k, v in data["unified_paths"].items()}
+    assert Path(data["differences_path"]).is_file()
+    assert Path(data["corrected_point_map_path"]).is_file()
+    assert set(data["recovered_unified_paths"]) == {"a", "b"}
+    for side, path in data["recovered_unified_paths"].items():
+        assert Path(path).parent == recovery
+        assert Path(path).read_bytes() == Path(data["unified_paths"][side]).read_bytes()
+    args = (effective["provenance_report"], "A_vs_B", "A", "B", effective["boundaries_a"],
+            effective["boundaries_b"], config_path, sources)
+    validators = (plotter.validate_report, aggregate_plotter.validate_report)
+    for validator in validators:
+        assert set(validator(*args)) == {"a", "b"}
 
-    sources = data["source_paths"]
-    for validator in (plotter.validate_report, aggregate_plotter.validate_report):
-        assert set(validator(report, "A_vs_B", "A", "B", expected["A"], expected["B"],
-                             config_path, expected_sources=sources)) == {"a", "b"}
-
-    frame = pd.read_csv(expected["A"], sep="\t")
-    frame.loc[0, "end"] = 12000
-    frame.loc[0, "center_bp"] = 8000
-    frame.to_csv(expected["A"], sep="\t", index=False)
-    with pytest.raises(ValueError, match="hash mismatch"):
-        plotter.validate_report(report, "A_vs_B", "A", "B", expected["A"], expected["B"], config_path)
-
-import verify_locus_heatmap_provenance as provenance
-from is_boundary_io import UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS, read_unified_boundaries
-from is_boundary_point_state import attach_point_state, BoundaryIndex, POINT_BOUNDARY_COLUMNS, POINT_STATE_COLUMNS
-import yaml
+    # Change exactly one field, leaving the other columns and delimiters intact.
+    lines = expected["A"].read_text().splitlines()
+    index = lines[0].split("\t").index("n_source_boundaries")
+    values = lines[1].split("\t")
+    values[index] = str(int(values[index]) + 1)
+    lines[1] = "\t".join(values)
+    expected["A"].write_text("\n".join(lines) + "\n")
+    changed = expected["A"].read_bytes()
+    for validator in validators:
+        with pytest.raises(ValueError, match="boundary hash mismatch: a"):
+            validator(*args)
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 1
+    refused = json.loads(report.read_text())
+    assert refused["compatible"] is False
+    assert "downstream unified boundaries mismatch: a" in refused["error"]
+    assert expected["A"].read_bytes() == changed
 
 
 @pytest.fixture

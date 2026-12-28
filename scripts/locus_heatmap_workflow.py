@@ -100,6 +100,7 @@ def heatmap_context(config, repo_root):
         "CHROMS": list(config.get("chroms", [])),
         "COMPARISON_SAMPLES": pairs,
         "PAIR_DEFINITIONS": definitions,
+        "PAIRS_PATH": str(pairs_path),
         "LABEL_MANIFEST": str(manifest),
         "LABEL_SOURCES": [str(p) for p in (pairs_path, manifest) if p.is_file()],
     }
@@ -117,6 +118,40 @@ def aggregate_sources(source, samples, chroms, resolution, gap_scale):
         )
         for sample in samples for chrom in chroms
     }
+
+
+def mcool_manifest_path(config, repo_root):
+    """Respect explicit matrix lists and the standard conversion output."""
+    override = config.get("mcool_manifest") or config.get("manifest_mcool")
+    manifest = Path(config.get("manifest") or "data/manifest.tsv")
+    if override:
+        manifest = Path(override)
+    elif manifest == Path("data/manifest.tsv"):
+        converted = Path(repo_root) / "data/manifest_mcool.tsv"
+        if converted.is_file():
+            return converted
+    return manifest if manifest.is_absolute() or manifest.exists() else Path(repo_root) / manifest
+
+
+def provenance_report_path(config, source, comparison):
+    pattern = str(config.get("locus_heatmap_provenance_report",
+                             f"{source}/tad_boundary_events/{{comparison}}.locus_heatmap_provenance.json"))
+    return pattern.replace("{comparison}", comparison)
+
+
+def heatmap_bad_region_path(config, overlays=()):
+    """Keep the mask relative to the file defining it, even after relocating the snapshot."""
+    tad = config.get("tad", {})
+    bad = tad.get("bad_region_bed")
+    if not tad.get("badregionfilter") or not bad:
+        return None
+    if Path(bad).is_absolute():
+        return str(bad)
+    for filename in reversed(overlays):
+        path = Path(filename)
+        if (yaml.safe_load(path.read_text()) or {}).get("tad", {}).get("bad_region_bed") == bad:
+            return str((path.parent / bad).resolve())
+    return str((Path("config") / bad).resolve())
 
 
 def effective_heatmap_config(config, comparison, *, resolve_tracks=True):
@@ -153,11 +188,9 @@ def effective_heatmap_config(config, comparison, *, resolve_tracks=True):
                   chroms=context["CHROMS"],
                   boundaries_a=f"{boundary_root}/{sample_a}.multires.unified.boundaries.tsv",
                   boundaries_b=f"{boundary_root}/{sample_b}.multires.unified.boundaries.tsv",
-                  provenance_report=str(config.get("locus_heatmap_provenance_report", context["SOURCE_OUTDIR"] +
-                      f"/tad_boundary_events/{comparison}.locus_heatmap_provenance.json")))
-    tad = result.get("tad", {})
-    bad = tad.get("bad_region_bed")
-    if tad.get("badregionfilter") and bad and not Path(bad).is_absolute():
-        tad["bad_region_bed"] = str((Path("config") / bad).resolve())
+                  provenance_report=provenance_report_path(config, context["SOURCE_OUTDIR"], comparison))
+    bad = heatmap_bad_region_path(result)
+    if bad:
+        result["tad"]["bad_region_bed"] = bad
     # JSON types make both producers and workers compare exactly the same params.
     return json.loads(json.dumps(result, ensure_ascii=False, allow_nan=False))

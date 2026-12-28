@@ -102,3 +102,21 @@ def test_yaml_type_validation_is_not_relaxed_by_cli_normalization():
     config["locus_heatmap"]["dpi"] = "72"
     with pytest.raises(ValueError, match="dpi"):
         parse_locus_heatmap_settings(workflow.normalize_heatmap_cli(config, {}), 4000)
+
+
+def test_matrix_and_mask_override_paths_follow_the_effective_configuration(tmp_path):
+    default = tmp_path / "data/manifest_mcool.tsv"
+    default.parent.mkdir()
+    default.touch()
+    assert workflow.mcool_manifest_path({}, tmp_path) == default
+    custom = tmp_path / "custom.tsv"
+    config = {"manifest": str(custom)}
+    assert workflow.mcool_manifest_path(config, tmp_path) == custom
+    # An explicit, missing file must not silently fall back to a stock manifest.
+    override = tmp_path / "missing.tsv"
+    config["mcool_manifest"] = str(override)
+    assert workflow.mcool_manifest_path(config, tmp_path) == override
+    config["tad"] = dict(badregionfilter=True, bad_region_bed="mask.bed")
+    overlay = tmp_path / "overlay.yaml"
+    overlay.write_text(yaml.safe_dump(config))
+    assert workflow.heatmap_bad_region_path(config, [overlay]) == str(tmp_path / "mask.bed")

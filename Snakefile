@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from locus_heatmap_config import parse_locus_heatmap_settings
-from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli
+from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli, mcool_manifest_path
 from tad_config import parse_tad_settings
 from window_scale_config import build_window_scales
 
@@ -135,29 +135,14 @@ def get_chroms():
 
 
 def get_sample_mcool(sample):
-    """Get mcool path for a sample.
-    
-    Reads data/manifest_mcool.tsv if it exists (output of convert_to_mcool),
-    otherwise falls back to the original config manifest.
-    Raises KeyError if sample not found in the active manifest.
-    """
-    manifest_path = get_mcool_manifest_path()
-    if os.path.exists(manifest_path):
-        manifest = pd.read_csv(manifest_path, sep="\t")
-    else:
-        manifest = pd.read_csv(config["manifest"], sep="\t")
+    """Resolve the sample in exactly the manifest bound to provenance."""
+    manifest = pd.read_csv(get_mcool_manifest_path(), sep="\t")
     row = manifest[manifest["sample_id"] == sample].iloc[0]
     return row["cool_uri"]
 
 
 def get_mcool_manifest_path():
-    """Resolve the effective mcool manifest used by all metadata readers."""
-    configured = config.get("mcool_manifest") or config.get("manifest_mcool")
-    if configured:
-        return configured
-    default = "data/manifest_mcool.tsv"
-    return default if os.path.exists(default) else config["manifest"]
-
+    return str(mcool_manifest_path(config, "."))
 
 
 def get_sample_pairs():
@@ -235,6 +220,7 @@ include: "rules/tad.smk"
 include: "rules/is_boundary_annotation.smk"
 if LOCUS_HEATMAP.enabled:
     LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
+    LOCUS_HEATMAP_CONTEXT["MCOOL_MANIFEST"] = os.path.abspath(get_mcool_manifest_path())
     include: "rules/locus_heatmap.smk"
     include: "rules/locus_heatmap_provenance.smk"
 

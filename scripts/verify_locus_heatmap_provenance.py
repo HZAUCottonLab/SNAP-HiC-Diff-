@@ -27,7 +27,7 @@ from is_boundary_io import (UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS,
                             read_unified_boundaries)
 from is_boundary_point_state import (POINT_STATE_COLUMNS, POINT_BOUNDARY_COLUMNS,
                                      BoundaryIndex, attach_point_state)
-from locus_heatmap_workflow import heatmap_context
+from locus_heatmap_workflow import heatmap_context, mcool_manifest_path
 from unify_tad_boundaries import (_settings, _mcool_metadata, _sort_for_chromosomes,
                                   _attach_eligibility, _read_bad_regions)
 from is_boundary_unification import unify_boundaries
@@ -189,16 +189,7 @@ def event_differences(events, boundaries, comparison, samples):
 
 def resolve_mcool(config, sample, resolution, repo_root=None, manifest_path=None):
     repo_root = Path(repo_root) if repo_root is not None else REPO
-    manifest = Path(manifest_path) if manifest_path else Path(
-        config.get('mcool_manifest') or config.get('manifest_mcool') or
-        Path(repo_root) / 'data/manifest_mcool.tsv'
-    )
-    if not manifest.is_absolute():
-        manifest = Path(repo_root) / manifest
-    if not manifest.exists():
-        manifest = Path(config['manifest'])
-        if not manifest.is_absolute():
-            manifest = Path(repo_root) / manifest
+    manifest = Path(manifest_path) if manifest_path else mcool_manifest_path(config, repo_root)
     frame = _table(manifest, ('sample_id', 'cool_uri'))
     rows = frame.loc[frame['sample_id'].eq(sample)]
     if len(rows) != 1:
@@ -207,7 +198,7 @@ def resolve_mcool(config, sample, resolution, repo_root=None, manifest_path=None
     if len(parts) > 2 or (len(parts) == 2 and parts[1].strip('/') != f'resolutions/{resolution}'):
         raise ValueError(f'inconsistent mcool group for {sample}')
     path = Path(parts[0])
-    if not path.is_absolute():
+    if not path.is_absolute() and not path.exists():
         path = Path(repo_root) / path
     return {'manifest': str(manifest.resolve()), 'path': str(path.resolve()),
             'group': f'/resolutions/{resolution}', 'resolution': resolution}
@@ -364,10 +355,21 @@ def recover(args):
     if any(path is not None and not path.is_file() for path in expected_unified.values()):
         raise FileNotFoundError('downstream unified boundary input is missing')
     baseline = getattr(args, 'reuse_recovery_report', None)
-    if baseline and Path(baseline).resolve() == Path(args.report).resolve():
+    report_path = Path(args.report).resolve()
+    if report_path.is_relative_to(source) and (expected_unified['a'] is None or report_path.suffix != '.json'):
+        raise ValueError('only a downstream verification JSON report may be published in the source tree')
+    if report_path == Path(args.config).resolve():
+        raise ValueError('report must not overwrite the effective configuration')
+    if expected_unified['a'] is not None:
+        if baseline:
+            raise ValueError('downstream verification requires fresh reconstruction')
+        if any(path.is_relative_to(output) for path in expected_unified.values()):
+            raise ValueError('recovery must not overwrite downstream unified boundaries')
+        if report_path in expected_unified.values():
+            raise ValueError('report must not overwrite downstream unified boundaries')
+    if baseline and Path(baseline).resolve() == report_path:
         raise ValueError('preserve recovery baseline by writing a separate compatibility report')
     output.mkdir(parents=True, exist_ok=True)
-    report_path = Path(args.report).resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report = {'schema_version': SCHEMA_VERSION, 'comparison': args.comparison,
               'generated_at': datetime.now(timezone.utc).isoformat(),
@@ -384,6 +386,13 @@ def recover(args):
         config = yaml.safe_load(Path(args.config).read_text())
         context = heatmap_context(config, REPO)
         samples = context['COMPARISON_SAMPLES'][args.comparison]
+        if expected_unified['a'] is not None:
+            if args.mcool_manifest and Path(args.mcool_manifest).resolve() != mcool_manifest_path(config, REPO).resolve():
+                raise ValueError('matrix manifest disagrees with the effective configuration')
+            for side, path in expected_unified.items():
+                snapshot_path = config.get('boundaries_' + side)
+                if snapshot_path and Path(snapshot_path).resolve() != path:
+                    raise ValueError(f'downstream boundary differs from the effective configuration: {side}')
         report.update(sample_a=samples[0], sample_b=samples[1])
         boundary_root = Path(args.boundaries_dir).resolve() if args.boundaries_dir else source / 'tad_boundaries'
         paths = source_paths(args.source_outdir, args.comparison, config['resolution'])
@@ -426,22 +435,17 @@ def recover(args):
             unified = unify_boundaries(inputs['raw'], inputs['balanced'], settings.match_tie_tolerance_bp, chrom_order=order)
             path = output / f'{sample}.multires.unified.boundaries.tsv'
             atomic_write_tsv(unified, path, UNIFIED_BOUNDARY_COLUMNS)
-            recovered = read_unified_boundaries(path)
+            # Both sides use atomic_write_tsv with UNIFIED_BOUNDARY_COLUMNS.
+            # Require identical contents, including row order and all fields.
             expected = expected_unified[side]
             if expected is not None:
-                differences = compare_frames(
-                    read_unified_boundaries(expected), recovered,
-                    UNIFIED_BOUNDARY_COLUMNS, ('unified_boundary_id',), 'unified'
-                )
-                if differences:
+                if sha256(path) != report['downstream_unified_sha256'][side]:
                     raise ValueError(f'downstream unified boundaries mismatch: {side}')
-                boundaries[side] = read_unified_boundaries(expected)
-                report['unified_paths'][side] = str(expected)
-                report['unified_sha256'][side] = sha256(expected)
-            else:
-                boundaries[side] = recovered
-                report['unified_paths'][side] = str(path)
-                report['unified_sha256'][side] = sha256(path)
+                report.setdefault('recovered_unified_paths', {})[side] = str(path)
+                path = expected
+            boundaries[side] = read_unified_boundaries(path)
+            report['unified_paths'][side] = str(path)
+            report['unified_sha256'][side] = sha256(path)
             _write_report(report_path, report)
         report['stage'] = 'checking_compatibility'
         _write_report(report_path, report)
@@ -458,7 +462,7 @@ def recover(args):
             current_expected_hashes = {
                 side: sha256(path) for side, path in expected_unified.items()
             }
-            if current_expected_hashes != report['downstream_unified_sha256']:
+            if not (current_expected_hashes == report['downstream_unified_sha256'] == report['unified_sha256']):
                 raise ValueError('downstream unified boundaries changed during verification')
         checks = Counter(row[0] for row in diffs)
         report.update(point_state_equal=not (checks['primary'] or checks['preliminary']),

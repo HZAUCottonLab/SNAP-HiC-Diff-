@@ -21,7 +21,8 @@
 
 import json
 from pathlib import Path
-from locus_heatmap_workflow import effective_heatmap_config, aggregate_sources
+from locus_heatmap_workflow import (effective_heatmap_config, aggregate_sources,
+                                    heatmap_bad_region_path, provenance_report_path)
 from locus_heatmap_common import write_json_if_changed
 from locus_heatmap_tracks import track_source_paths
 
@@ -69,9 +70,16 @@ def heatmap_unified_boundary_path(comparison, side):
 
 
 def heatmap_provenance_path(comparison):
-    pattern = str(config.get("locus_heatmap_provenance_report", HEATMAP_SOURCE_OUTDIR +
-                           "/tad_boundary_events/{comparison}.locus_heatmap_provenance.json"))
-    return pattern.format(comparison=comparison) if "{comparison}" in pattern else pattern
+    return provenance_report_path(config, HEATMAP_SOURCE_OUTDIR, comparison)
+
+
+# The main verifier and both renderers must consume the same merged snapshot.
+HEATMAP_CONFIG = dict(config)
+if "MCOOL_MANIFEST" in LOCUS_HEATMAP_CONTEXT:
+    HEATMAP_CONFIG["mcool_manifest"] = LOCUS_HEATMAP_CONTEXT["MCOOL_MANIFEST"]
+HEATMAP_BAD_REGION = heatmap_bad_region_path(config, workflow.config_settings.configfiles)
+if HEATMAP_BAD_REGION:
+    HEATMAP_CONFIG["tad"] = dict(config["tad"], bad_region_bed=HEATMAP_BAD_REGION)
 
 
 def locus_batch_manifests(wildcards):
@@ -92,11 +100,12 @@ rule effective_locus_heatmap_config:
     input:
         helpers=HEATMAP_HELPERS,
         label_sources=LOCUS_HEATMAP_CONTEXT["LABEL_SOURCES"],
+        config_sources=[str(path) for path in workflow.configfiles],
         tracks=lambda w: heatmap_track_inputs(w.comparison),
     output:
         snapshot=LOCUS_HEATMAP_ROOT + "/effective_config.json",
     params:
-        payload=lambda w: json.dumps({'config': config, 'comparison': w.comparison}, sort_keys=True, ensure_ascii=False),
+        payload=lambda w: json.dumps({'config': HEATMAP_CONFIG, 'comparison': w.comparison}, sort_keys=True, ensure_ascii=False),
     run:
         payload = json.loads(params.payload)
         write_json_if_changed(Path(output.snapshot), effective_heatmap_config(payload['config'], payload['comparison']))
