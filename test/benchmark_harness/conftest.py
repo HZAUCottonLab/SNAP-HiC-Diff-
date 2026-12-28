@@ -1,0 +1,65 @@
+"""Small synthetic contact matrices with known domain borders; no real data is used."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import subprocess
+import sys
+
+import pandas as pd
+import pytest
+
+from synthetic_maps import BORDERS, LOST, SIZES, write_cool
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+
+
+@pytest.fixture(scope="session")
+def raw_pair(tmp_path_factory):
+    """A 4 Mb chromosome at 4 kb; B lost the borders at 1.6 and 2.9 Mb."""
+    folder = tmp_path_factory.mktemp("raw")
+    kept = [border for border in BORDERS if border not in LOST]
+    return (write_cool(folder / "a.cool", SIZES, {"chr1": BORDERS}, seed=1),
+            write_cool(folder / "b.cool", SIZES, {"chr1": kept}, seed=2))
+
+
+@pytest.fixture(scope="session")
+def prepared(raw_pair, tmp_path_factory):
+    """The matched and balanced .mcool pair every adapter starts from."""
+    from benchmark.cis_depth import prepare_pair
+    out = tmp_path_factory.mktemp("prepared")
+    prepare_pair(*raw_pair, out)
+    return out
+
+
+@pytest.fixture(scope="session")
+def snap_result(prepared, tmp_path_factory):
+    """A real loci table: scripts/call_is_change_loci.py on ten-scale insulation of the synthetic pair."""
+    from benchmark.adapters.is_tracks import distances
+    from benchmark.runner import tool_environment
+    folder, scales = tmp_path_factory.mktemp("snap"), distances()
+
+    def track(label):
+        wide = folder / f"{label}.insulation.tsv"
+        subprocess.run(["cooltools", "insulation", f"{prepared}/{label}.mcool::resolutions/4000", *map(str, scales),
+                        "-o", str(wide)], check=True, capture_output=True, env=tool_environment())
+        table = pd.read_csv(wide, sep="\t")
+        parts = [pd.DataFrame({"chrom": table["chrom"], "viewpoint": table["start"], "IS_distance": scale,
+                               "IS": table[f"log2_insulation_score_{scale}"]}) for scale in scales]
+        path = folder / f"sample_{label}.tsv"
+        pd.concat(parts).to_csv(path, sep="\t", index=False, na_rep="NA")
+        return path
+
+    with ThreadPoolExecutor(2) as pool:
+        tracks = dict(zip("AB", pool.map(track, "AB")))
+    regions = folder / "regions.tsv"
+    pd.DataFrame({"region_id": [1, 2], "chrom": "chr1", "region_start": [1_400_000, 2_700_000],
+                  "region_end": [1_800_000, 3_100_000]}).to_csv(regions, sep="\t", index=False)
+    loci = folder / "a_vs_b_is_change_loci.tsv"
+    subprocess.run([
+        sys.executable, str(REPO / "scripts" / "call_is_change_loci.py"), "--candidate-regions", str(regions),
+        "--is-a", str(tracks["A"]), "--is-b", str(tracks["B"]),
+        "--cool-a", f"{prepared}/A.mcool::resolutions/4000", "--cool-b", f"{prepared}/B.mcool::resolutions/4000",
+        "--config", str(REPO / "config" / "config.yaml"), "--out-primary", str(loci),
+        "--out-preliminary", str(folder / "preliminary.tsv"), "--out-masked", str(folder / "masked.bed"),
+        "--log", str(folder / "log")], check=True, capture_output=True, text=True)
+    return {"snap_loci": str(loci), "snap_is_a": str(tracks["A"]), "snap_is_b": str(tracks["B"])}
