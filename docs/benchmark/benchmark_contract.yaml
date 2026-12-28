@@ -1,0 +1,662 @@
+# Differential-TAD benchmark contract: single source of truth for all agents.
+# Companion document (algorithms, tests): docs/benchmark/p0_bugfix_and_background_spec.md
+# status values: locked = change only through amendment_policy;
+#                provisional = value may be set once, at the named gate, from NULL data only.
+
+contract:
+  name: snap_hic_diff_differential_tad_benchmark
+  version: 1.1.0
+  base_commit: a09cc62
+  amendment_policy:
+    approver: [owner, tianshu_coordinator]
+    rule: >-
+      Any change to a locked value bumps the version, records the reason in changelog,
+      and re-runs ALL affected tools, never SNAP-HiC-Diff alone.
+    forbidden: changing a definition, threshold or ranking after seeing its effect on a test comparison
+  prior_exposure_disclosure: >-
+    The boundary-strength direction rule (tau, delta) was derived after inspecting merged HCT116 RAD21,
+    mESC CTCF and H1hESC/HFFc6 results. Those merged results are diagnostic, not confirmatory.
+    tau = 0.1 is a prior physical threshold on boundary depth. It was not estimated from null data, and its
+    effect on merged HCT116 RAD21 had been seen (tau 0.05/0.1/0.2/0.3 gave 69.1/82.0/96.5/98.8 percent
+    weakened or lost) before it was locked. The rule had also been applied to merged mESC CTCF Hi-C,
+    mESC CTCF Micro-C and H1hESC/HFFc6 Micro-C, so replicate splits of those data are only partly independent.
+    Confirmation therefore requires the unexposed data in direction_rule.confirmation, and every E2 result is
+    shown with the full A5 tau grid.
+
+claims:
+  primary:
+    id: differential_tad_boundary
+    label_zh: 差异 TAD 边界
+    unit: boundary point
+    statement: >-
+      At matched K or matched null call rate, SNAP-HiC-Diff boundaries show the expected direction and
+      a held-out contact change at least as strong as competing tools, without gap enrichment.
+  secondary:
+    id: rescaled_domain_ata
+    unit: domain interval
+    statement: rescaled domain-level ATA for tools whose native output is a domain
+  not_claimed:
+    - boundary-preserving intra-domain changes detected by SNAP-HiC-Diff
+    - accuracy in cotton (no gold standard; cotton supports applicability and null calibration only)
+    - causality of CTCF, cohesin, expression or structural-variant associations
+    - that a call near a gap is false (it is an artefact risk)
+
+tools:
+  SNAP-HiC-Diff:
+    classifier_version: v2
+    classifier_note: >-
+      v2 is the official downstream classifier: boundary state comes from delta_bs (direction_rule).
+      3DNetMod overlap is an optional provenance column and never sets a state, a rank or a call.
+    native_unit: boundary_point
+    role: evaluated_method
+    enters: [boundary_primary, domain_secondary_derived]
+    ranking_score: "abs(delta_bs)"
+    ranking_note: >-
+      Existing percentiles are computed within a candidate region and are not comparable across regions.
+      Sensitivity ranking: support-band count, max_transition_percentile, max_pulse_percentile,
+      max_amplitude_percentile (all descending).
+    call_filter: "primary confidence tier AND boundary locus (bs_a >= tau OR bs_b >= tau) AND direction_evaluable"
+  DiffDomain:
+    native_unit: domain_interval
+    enters: [boundary_primary_derived, domain_secondary]
+    ranking_score: "-log10(BH-adjusted p)"
+    ties: raw p, then genomic coordinate
+    direction: derived_common_rule
+  hicDifferentialTAD:
+    native_unit: domain_interval
+    enters: [boundary_primary_derived, domain_secondary]
+    ranking_score: "-log10(min(1, 3 * min(p_intra, p_left_inter, p_right_inter)))"
+    parsing_rule: "_rejected.diff_tad rows ARE the differential TADs (null hypothesis rejected)"
+    direction: derived_common_rule
+    requirement: equal total cis contacts in both matrices
+  TADCompare:
+    native_unit: boundary_point
+    enters: [boundary_primary, domain_secondary_derived]
+    ranking_score: "abs(Gap_Score)"
+    direction: native Enriched_In; the common rule is also reported
+  CHESS:
+    package: chess-hic
+    native_unit: window
+    enters: [window_track, domain_secondary_derived]
+    excluded_from: [boundary_localisation_ranking, direction_consistency]
+    ranking_score: "1 - ssim, subject to the SN filter"
+    forbidden_score: z_ssim across runs (it is normalised within a run)
+    warning: other/chess-master in the repository is a gene catalogue, not this tool
+  cooltools_delta_IS:
+    native_unit: boundary_point
+    enters: [boundary_primary, domain_secondary_derived]
+    ranking_score: "abs(log2_insulation_score_B - log2_insulation_score_A) at the union of A and B boundaries"
+    window_bp: 100000
+    direction: sign at an existing boundary, positive delta IS = weakened
+  cooltools_delta_BS:
+    role: ablation_baseline
+    native_unit: boundary_point
+    enters: [boundary_primary, domain_secondary_derived]
+    excluded_from: [holm_family, min_N]
+    candidates: "union of A and B cooltools boundaries at 4 kb, window_bp 100000 (same as cooltools_delta_IS at 4 kb)"
+    is_track: the identical 4 kb, 10-distance IS tracks used by SNAP-HiC-Diff
+    is_track_sensitivity: cooltools insulation at the same 10 distances
+    ranking_score: "abs(delta_bs), same formula, tau and delta_threshold as direction_rule"
+    call_filter: "direction_evaluable AND (bs_a >= tau OR bs_b >= tau)"
+    not_used: [KNN gate, Meltron, candidate regions, gap filling]
+    projection: same unified_20kb grid and duplicate_policy as SNAP-HiC-Diff
+    purpose: >-
+      Separates three gains. cooltools_delta_IS 4 kb minus 20 kb = resolution; cooltools_delta_BS minus
+      cooltools_delta_IS at 4 kb = the delta_bs ranking; SNAP-HiC-Diff minus cooltools_delta_BS = net pipeline.
+      A pipeline benefit is claimed only from the last contrast.
+tool_common_rules:
+  parameters: documented defaults unless a value is listed here; every value is written to the run manifest
+  outcome_required: every tool x comparison cell holds a result or a recorded failure reason
+  domain_input: "union of A and B TADs, identical for DiffDomain and hicDifferentialTAD; both directions tested, then BH once"
+  domain_input_caller:
+    tool: hicFindTADs
+    version: 3.7.6
+    resolution_bp: 20000
+    parameters: {minDepth: 60000, maxDepth: 200000, step: 20000, correctForMultipleTesting: fdr, thresholdComparisons: 0.05, delta: 0.01}
+    reason: neutral caller, independent of SNAP-HiC-Diff and of 3DNetMod
+  domain_input_sensitivity: [OnTAD, TopDom]
+  domain_input_sensitivity_status: not installed; the sensitivity run is reported as missing until they are
+  common_direction_rule: >-
+    Direction is computed from the CALLING replicate with cooltools insulation at 20 kb, never from the
+    scoring replicate. Used for all tools without a native sign and reported for all tools.
+snap_ablations: [no_gap_fill, no_knn_gate, single_scale_is, cooltools_delta_BS]  # last one is defined under tools
+
+environment:
+  status: verified 2026-12-28 (versions read from the installed packages)
+  root: /share/home/xhhuang24/biosoft/diff_tad_bench
+  py:
+    prefix: /share/home/xhhuang24/biosoft/diff_tad_bench/py
+    versions: {python: 3.12.13, chess-hic: 0.3.8, fanc: 0.10.0, coolpuppy: 1.2.0, diffDomain-py3: 0.2.2, hicexplorer: 3.7.6, cooler: 0.10.4, cooltools: 0.7.1, hictk: 2.2.0, hictkpy: 1.4.0, TracyWidom: 0.4.0, scikit-image: 0.26.0, scipy: 1.17.1, numpy: 1.26.4, pandas: 2.3.3, statsmodels: 0.14.6, hic-straw: 1.3.1, pytest: 9.0.3}
+  r:
+    prefix: /share/home/xhhuang24/biosoft/diff_tad_bench/r
+    versions: {R: 4.5.3, TADCompare: 1.20.0, SpectralTAD: 1.26.0, HiCcompare: 1.32.0, PRIMME: 3.2.6}
+  diffdomain_isolation:
+    entry: py/bin/diffdomain_py3 (py/bin must be on PATH; it calls hicConvertFormat)
+    hazard: it writes {input stem}_{res/1000}k_{hicnorm}.cool beside its input
+    rule: >-
+      Each job makes its own empty scratch directory, symlinks the inputs into it, and passes only the symlink
+      paths. Two jobs never share a directory. Input directory listing, sizes and mtimes must be identical
+      before and after the job; a difference fails the cell. Only the result table leaves scratch.
+
+resolution_tracks:
+  unified_20kb:
+    status: locked
+    role: primary
+    resolution_bp: 20000
+    grid: "bin = floor(point_bp / 20000) * 20000; point_bp_20kb = bin + 10000"
+    snap_policy: >-
+      SNAP-HiC-Diff runs natively at 4 kb and calls are projected to the 20 kb grid. There is no native
+      20 kb SNAP mode: 32000, 92000, 152000, 212000 and 272000 bp are not multiples of 20000.
+    duplicate_policy: >-
+      Calls of one tool in the same 20 kb bin collapse to the best-ranked call. Null calls pass through the same
+      collapse, so equal_fpr thresholds absorb the best-of-five advantage of 4 kb calls.
+    information_resolution_column: required (4000 for projected calls, 20000 for native 20 kb calls)
+    resolution_control: cooltools_delta_IS runs at both 4 kb (projected) and native 20 kb
+  native_4kb:
+    status: locked
+    role: secondary
+    resolution_bp: 4000
+    tools: [SNAP-HiC-Diff, cooltools_delta_IS, cooltools_delta_BS]
+    grid: "start = floor(point_bp / 4000) * 4000; end = min(start + 4000, chromosome length)"
+    duplicate_policy: >-
+      Calls of one tool with the same (chrom, start) collapse to one row, chosen by higher ranking_score, then
+      larger abs(delta_bs) with NA last, then smaller point_bp, then smaller parent_id. Ranks are assigned after
+      the collapse, so unique_key holds.
+    competitor_stress_test:
+      label: exploratory
+      comparison: Mouse_mESC_CTCF_UT_vs_AID_MicroC
+      why_this_pair: high-depth Micro-C with an expected direction; H1hESC_vs_HFFc6 has neither a direction nor a human Micro-C background
+      depth_action: AID downsampled to UT depth (0.57B) before any tool runs
+      tools: [DiffDomain, TADCompare, CHESS, hicDifferentialTAD]
+      resolution_bp: 4000
+      chromosomes_in_order: [chr19, chr1]
+      domain_input: the same 20 kb hicFindTADs union as the primary track, so only matrix resolution changes
+      parameters: physical window sizes in bp kept equal to the 20 kb run (TADCompare window 300000 bp = 75 bins)
+      limits_per_tool_and_chromosome: {wall_hours: 24, peak_rss_gb: 256, cpus: 16, attempts: 1}
+      outcome_required: true
+      outcome_values: [success, timeout, oom, error]
+      record: [outcome, exit_code, wall_seconds, cpu_seconds, peak_rss_gb, tool_version, command, log_path]
+      reporting: every cell is shown, including failures; a failure is never scored as zero calls
+      not_in: [primary endpoints, holm_family, min_N]
+    snap_window_bins: [25, 50, 75, 100, 125]
+    snap_is_distances_bp: [32000, 60000, 92000, 120000, 152000, 180000, 212000, 240000, 272000, 300000]
+
+output_schema:
+  format: "TSV, UTF-8, tab separated, header row, 0-based half-open coordinates, missing value = NA"
+  sort: [chrom, start, end, rank]
+  boundary_calls:
+    file: "{tool}.{comparison}.{split}.{track}.boundary.tsv"
+    unique_key: [tool, comparison, split, track, chrom, start]
+    columns:
+      - {name: tool, type: str}
+      - {name: tool_version, type: str}
+      - {name: comparison, type: str}
+      - {name: split, type: str, allowed: [call_rep1, call_rep2, merged, "null"]}
+      - {name: track, type: str, allowed: [unified_20kb, native_4kb]}
+      - {name: chrom, type: str}
+      - {name: start, type: int}
+      - {name: end, type: int}
+      - {name: point_bp, type: int}
+      - {name: information_resolution, type: int}
+      - {name: native_unit, type: str, allowed: [boundary_point, domain_interval, window]}
+      - {name: derived, type: bool, note: true for domain endpoints}
+      - {name: parent_id, type: str, note: domain id when derived else NA}
+      - {name: direction, type: str, allowed: [weakened_in_B, strengthened_in_B, unresolved]}
+      - {name: change_class, type: str, allowed: [gained_in_B, lost_in_B, strengthened_in_B, weakened_in_B, boundary_in_both, unresolved], note: shifted_in_B is a retired v1 state and is invalid here}
+      - {name: score, type: float, note: larger is more differential}
+      - {name: rank, type: int, note: 1 is best and unique within file}
+      - {name: pvalue, type: float, nullable: true}
+      - {name: qvalue, type: float, nullable: true}
+      - {name: called_default, type: bool, note: passes the documented default threshold}
+      - {name: bs_a, type: float, nullable: true}
+      - {name: bs_b, type: float, nullable: true}
+      - {name: delta_bs, type: float, nullable: true}
+  domain_calls:
+    file: "{tool}.{comparison}.{split}.{track}.domain.tsv"
+    unique_key: [tool, comparison, split, track, domain_id]
+    columns:
+      - {name: tool, type: str}
+      - {name: tool_version, type: str}
+      - {name: comparison, type: str}
+      - {name: split, type: str, allowed: [call_rep1, call_rep2, merged, "null"]}
+      - {name: track, type: str, allowed: [unified_20kb, native_4kb]}
+      - {name: domain_id, type: str}
+      - {name: chrom, type: str}
+      - {name: start, type: int}
+      - {name: end, type: int}
+      - {name: domain_source, type: str, allowed: [A, B, both]}
+      - {name: information_resolution, type: int}
+      - {name: derived, type: bool, note: true when a boundary call is mapped to a domain}
+      - {name: direction, type: str, allowed: [weakened_in_B, strengthened_in_B, unresolved]}
+      - {name: score, type: float}
+      - {name: rank, type: int}
+      - {name: pvalue, type: float, nullable: true}
+      - {name: qvalue, type: float, nullable: true}
+      - {name: called_default, type: bool}
+  evaluable_units:
+    file: "{tool}.{comparison}.{split}.{track}.evaluable.bed"
+    rule: every tool also writes the units it could have called; this is the denominator for rates and gap background
+  conversions:
+    domain_to_boundary: both endpoints, derived=true, inheriting score; a shared endpoint keeps the best score
+    boundary_to_domain: a domain is called when a boundary call lies within the primary tolerance of either endpoint
+  matching:
+    status: locked
+    primary_tolerance_bp: 20000
+    sensitivity_tolerance_bp: 40000
+    distance: "abs(point_bp_1 - point_bp_2), inclusive"
+    assignment: maximum-cardinality one-to-one within chromosome, then minimum total distance
+    domain_match: both endpoints within tolerance
+
+samples:
+  selection_rule: chosen by depth, coverage and availability before any benchmark result was read
+  pilot:
+    status: locked
+    cotton_null:
+      chrom: HC04_A01
+      type: replicate_vs_replicate
+      protocol: leave_one_accession_out
+      rule: >-
+        Accessions other than H1398 and L134 with rep depth ratio <= 1.10 on HC04_A01 (15 of 36), sorted by the
+        smaller replicate depth; ranks round(i*(15-1)/5) for i=0..5 (0-based).
+      accessions: [L211, L113, H1436, L289, H1406, H1394]
+      background_pairs_each: 35
+    cotton_test:
+      comparison: H1398_vs_L134
+      chrom: HC04_A01
+      background_excludes: [H1398, L134]
+      background_pairs: 34
+      folds: [rep1_vs_rep1, rep2_vs_rep2]
+    human:
+      comparison: Human_HCT116_RAD21_UT_vs_IAA
+      chrom: chr19
+      reason: >-
+        92.9% valid IS bins and 60 summit loci (73 primary, 13 broad_shift) versus 70.8% and 30 (49 primary) on chr21.
+        chr19 is below the genome-wide direction result, so it was not picked for a favourable outcome.
+      known_limit: 34 boundary loci in the merged diagnostic (21 weakened or lost, 61.8%); direction is descriptive on this chromosome
+    drosophila:
+      comparison: Drosophila_WT1_vs_SF1del1_MicroC
+      chrom: whole_genome
+      status_label: exploratory
+      single_site_truth: SF1 deletion coordinates, registered from the source publication before unblinding
+  full_plan:
+    tier1_perturbation:
+      - {comparison: Human_HCT116_RAD21_UT_vs_IAA, expected: mostly weakened}
+      - {comparison: Mouse_mESC_CTCF_UT_vs_IAA_HiC, expected: mostly weakened, limit: no matched Hi-C background is registered (see background.pools.mouse_hic)}
+      - {comparison: Mouse_mESC_RAD21_UT_vs_IAA_MicroC, expected: mostly weakened, series: GSE178982, role: unexposed confirmation of tau, status: pending_download}
+      - {comparison: Mouse_mESC_CTCF_UT_vs_AID_MicroC, expected: mostly weakened, depth_action: downsample AID 2.06B to UT 0.57B}
+      - {comparison: Drosophila_WT1_vs_SF1del1_MicroC, expected: single-site loss}
+    tier2_protocol_and_development:
+      - {comparison: Human_H1hESC_vs_HFFc6_HiC, pending: boundary-annotated table missing}
+      - {comparison: Human_H1hESC_vs_HFFc6_MicroC}
+      - {comparison: NPC_vs_CN, pending: boundary annotation missing}
+      - {comparison: Zebrafish_4hpf_vs_24hpf_HiC, placement: supplement}
+      - {comparison: Zebrafish_sperm_vs_24hpf_HiC, placement: supplement}
+    tier3_cotton_application:
+      - {comparison: H1398_vs_L134}
+      - {comparison: to_be_registered_near_pair, rule: depth matched and genetically close; frozen at Gate 1}
+      - {comparison: to_be_registered_far_pair, rule: depth matched and genetically distant; frozen at Gate 1}
+    tier4_null_and_depth:
+      cotton_replicate_pairs: 36
+      species_replicate_pairs: see background
+      downsampling_fractions: [1.0, 0.5, 0.25, 0.125]
+      downsampling_seeds: [11, 12, 13, 14, 15]
+      downsampling_comparisons: [Human_HCT116_RAD21_UT_vs_IAA, H1398_vs_L134]
+      unequal_depth_test: A at 1.0, B at 0.25
+  authoritative_inputs:
+    cotton_replicates_4kb:
+      accessions: 36
+      samples: 72
+      chromosomes_per_sample: 26
+      sample_name: "{accession}_rep1 and {accession}_rep2"
+      raw: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/raw/{sample}/{sample}__{chrom}.raw.cool"
+      ice: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/balanced/{sample}/{sample}__{chrom}_iced.cool"
+      verified: 2026-12-28, all 72 x 26 raw and ice files exist
+      use: read-only; null pairs, both H1398_vs_L134 folds, downsampling (from raw) and re-balancing
+    cotton_merged_12d:
+      path: "/share/home/xhhuang24/biodata/pan_3Dgenome/HiC_result/12D/mcool_2k_4k_10k_20k_40k_100k/{accession}.mcool"
+      resolutions_bp: [2000, 4000, 10000, 20000, 40000, 100000]
+      verified: 2026-12-28, 301 files with this exact list, all 36 accessions present, no 8000 level
+      use: merged descriptive analysis only
+    not_authoritative:
+      - data/manifest.tsv in this worktree (its cotton path no longer exists)
+      - background_pool/data/manifest.tsv (points to 10 kb only files)
+    rad21_replicates:
+      UT: {experiment_set: 4DNES3QAGOZZ, bio1: [4DNFIDQDCBHF, 4DNFIT2UJSJE, 4DNFIE856TH8], bio2: [4DNFII4WQS3O, 4DNFIKV1KZL9, 4DNFILTJ56D4, 4DNFI2EM4MI3]}
+      IAA_6h: {experiment_set: 4DNESJV9TH8Q, bio1: [4DNFIR7Q949M, 4DNFIQA9LNI9, 4DNFI7NWWWNA], bio2: [4DNFI5HOVNFS, 4DNFICOPDAE8, 4DNFIIMOHDU7, 4DNFIL7KMTWP]}
+      use: E2 and E3 replicate folds; both UT and IAA_6h are required
+      unusable: HCT116 UT bio5 and bio6 (8.1M and 8.8M contacts)
+  snap_run_mode:
+    config: {tad.enabled: false, is_boundary_annotation.enabled: false, is_boundary_annotation.permutation.enabled: false, locus_heatmap.enabled: false}
+    scope: every benchmark run in every species, so that all species use the same classifier path
+    calls_from: "{comparison}_is_change_loci.tsv, column boundary_state"
+    rule: 8 kb is neither required nor generated; tad.enabled defaults to true outside the benchmark
+  tuning_isolation:
+    tuning_data: [six cotton pilot null pairs, HCT116 chr19]
+    rule: tuning data are excluded from full-plan confirmatory estimates; every other unit is evaluated once
+  depth_matching:
+    max_cis_depth_ratio: 1.10
+    action: binomially downsample raw counts of the deeper matrix, then re-balance
+    reason: absent pixels are depth dependent (cotton 48% vs human 13-26% at 400-500 kb)
+
+background:
+  status: locked
+  sample_overlap_allowed: 0
+  exclusion_unit: accession or cell line and genotype, all libraries
+  exclusion_map:
+    file: config/benchmark_sample_units.tsv
+    columns: [sample_id, exclusion_unit, species, protocol, bio_rep, library_ids]
+    rule: exact lookup of sample_id; a sample missing from the map or listed twice aborts the run; names are never parsed
+  code_version_rule: query and background use the same code hash; a mismatch aborts the run
+  single_source_rule: background_pool runs the scripts of the main repository at one frozen commit; its private copies are not used
+  scope: within species and within protocol
+  minimum:
+    k_neighbours: "min(10000, max(1000, floor(0.02 * N_valid))), N_valid counted per scale after exclusion"
+    min_windows_over_k: 50
+    min_valid_windows_per_scale: 50000
+    min_pairs_required: 3
+    min_pairs_preferred: 6
+  support_check:
+    covariates: [EC, IB, SP]
+    rule: ">= 95% of query windows inside the background 1st-99th percentile of every covariate"
+  tiers:
+    PASS: all minima met, >= 6 pairs, support check met, held-out null calibration passes
+    CONDITIONAL: ">= 3 pairs and window minima met; p-values labelled provisional"
+    FAIL: anything else; KNN p-values are not reported, use global-null or locus-level calibration
+    FAIL_without_any_pair: no SNAP-HiC-Diff primary result; only the no_knn_gate ablation is run, labelled exploratory
+  pools:
+    cotton: {pairs: 36, status: available}
+    human_hic:
+      protocol: in situ Hi-C, formaldehyde, GATC cutter (MboI or DpnII)
+      status: pending_download
+      source: 4DN pairs files; accessions read from the 4DN portal on 2026-12-28
+      pairs_without_hct116: 5
+      registered_pairs:
+        - {id: GM12878_bio3_bio5, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFI24MDDBZ, 4DNFIATMYDMG], b: [4DNFIROARX7U, 4DNFI1CMC4NQ]}
+        - {id: GM12878_bio6_bio7, exclusion_unit: GM12878, experiment_set: 4DNES3JX38V5, a: [4DNFIFQL2K6N], b: [4DNFI7ICGXY9, 4DNFIXR9BRGT]}
+        - {id: IMR90_bio1_bio2, exclusion_unit: IMR90, experiment_set: 4DNES1ZEJNRU, a: [4DNFIW2BKSNF, 4DNFIH1ZQWOM, 4DNFIGSQVM9I, 4DNFIMU9T2QI, 4DNFIAAUZ7EP], b: [4DNFIPAEWHQC, 4DNFIHUVCM35]}
+        - {id: K562_bio1_bio2, exclusion_unit: K562, experiment_set: 4DNESI7DEJTM, a: [4DNFI9G9FRJJ, 4DNFI4DGNY7J], b: [4DNFIRHH2E7D, 4DNFID8N3SCC, 4DNFIKFV5Y88, 4DNFI7CIF2JL]}
+        - {id: HFFc6_bio1_bio2, exclusion_unit: HFFc6, experiment_set: 4DNES2R6PUEK, a: [4DNFIAIBSEAG], b: [4DNFI7HPMW1O]}
+      hct116_null_pair:
+        id: HCT116_RAD21_UT_bio1_bio2
+        exclusion_unit: HCT116
+        files: see samples.authoritative_inputs.rad21_replicates.UT
+        role: human null comparison for E1 and equal_fpr, scored against the 5 pairs above
+        never: background for any HCT116 comparison
+      other_protocol_pairs:
+        protocol: FA+DSG DpnII, not pooled with the pairs above
+        pairs:
+          - {id: H1hESC_FADSG_bio1_bio2, exclusion_unit: H1hESC, experiment_set: 4DNESX75DD7R, a: [4DNFIJXKC55S], b: [4DNFIS3MFEWL]}
+          - {id: HFFc6_FADSG_bio1_bio2, exclusion_unit: HFFc6, experiment_set: 4DNESNMAAN97, a: [4DNFIYL4411E], b: [4DNFIIQGAGKJ]}
+      usable_pairs: {Human_HCT116_RAD21_UT_vs_IAA: 5, Human_H1hESC_vs_HFFc6_HiC: 4}
+      tier_ceiling: CONDITIONAL (5 pairs, PASS needs 6)
+      depth_action: downsample the deeper replicate of each pair to a ratio <= 1.10; window minima are rechecked afterwards
+    human_microc:
+      tier: FAIL
+      reason: only H1hESC and HFF replicates are registered, and H1hESC_vs_HFFc6 excludes both
+    mouse_microc:
+      series: GSE178982
+      status: pending_download
+      candidate_units: [dCTCF, dRAD21, dWAPL, dYY1]
+      candidate_pairs: UT rep1/rep2 and IAA rep1/rep2 within each unit (8 pairs, 6 after excluding the tested unit)
+      gate_1_check: confirm that IAA replicates share one treatment time before pairing them
+    mouse_hic:
+      tier: FAIL
+      reason: no matched replicate series is registered; GSE178982 is Micro-C and cannot be used for Hi-C
+    drosophila_microc:
+      series: GSE171396
+      null_genotypes_for_wt_vs_sf1: [SF2_del, Dfd_3Ins, Scr_DTE, AntpDTE1, AntpII1, ScrEE]
+      tier_ceiling: CONDITIONAL
+      status: "pending_download (only WT2 and SF1_del2 seen on 2026-12-28; neither is overlap-free)"
+
+operating_points:
+  status: locked
+  drop_lowest_delta_is_percent: 0
+  drop_lowest_note: config/config.yaml currently holds 20.0; the benchmark run must override it for every figure and table
+  top_k:
+    full: [100, 300, 500, min_N]
+    pilot: [25, 50, min_N]
+    min_N: smallest number of ranked calls among boundary-primary tools for the comparison and split
+    shortage_rule: a tool with fewer than K calls reports its real N, is never padded, and is flagged
+    pilot_reason: chr19 has 34 boundary loci, so K = 50 already triggers shortage_rule and K of 100 or more is impossible
+  equal_fpr:
+    definition: "FPR(t) = null calls with score >= t / evaluable 20 kb bins in the null"
+    targets: [0.001, 0.005]
+    primary_target: 0.001
+    calibration: smallest t whose mean FPR over calibration null pairs is <= target
+    validation: leave one null pair out; report achieved FPR with its range over held-out pairs
+    ineligible: a tool that cannot reach the target is reported as such, not given a looser threshold
+    species_rule: thresholds are calibrated within species and protocol at matched depth
+  tool_default: reported as a secondary view, never as the head-to-head comparison
+
+endpoints:
+  primary:
+    status: locked
+    E1_null_calibration:
+      metric: "FDP_null = null calls / evaluable units, at tool default threshold"
+      also: "P(p <= 0.05) and QQ plot for tools with p-values"
+      fail_if: "rate at nominal 0.05 exceeds 0.10"
+      unit: null pair
+    E2_direction_consistency:
+      metric: "DC = weakened_or_lost / directional boundary calls, minus the same value in matched background"
+      scope: tier1 perturbations with a global loss expectation; boundary loci only
+      excluded: [CHESS, unresolved directions]
+      operating_points: [matched_top_k, equal_fpr]
+    E3_heldout_ata:
+      metric: "mean over loci of E_i = d_i * (BC_i(B) - BC_i(A)), minus matched background"
+      scope: boundary-centred; the rescaled domain version is secondary
+      fail_if: 95% CI includes 0
+    E4_gap_enrichment:
+      metric: "log2(Obs/Exp) of calls in G1 union G2 union G3 union G4, flank 20 kb"
+      fail_if: "lower 95% bound of Obs/Exp > 1.5 in any gap tier"
+      direction: lower is better, reported beside callable fraction
+  auxiliary:
+    - {id: A1, metric: AUPRC of CTCF and RAD21 co-bound baseline boundaries, truth: proxy, baseline: positive prevalence}
+    - {id: A2, metric: Hi-C versus Micro-C overlap divided by matched-random overlap}
+    - {id: A3, metric: Jaccard with full depth under downsampling, paired_with: E1}
+    - {id: A4, metric: rank of the deleted SF1 site}
+    - {id: A5, metric: tau sensitivity of E2, grid: [0.05, 0.1, 0.2, 0.3]}
+    - {id: A6, metric: DEG and SV enrichment near calls, status: association only}
+    - {id: A7, metric: wall time CPU hours peak memory and failure rate, repeats: 3}
+    - {id: A8, metric: callable fraction and joint pixel coverage}
+  no_composite_score: true
+
+direction_rule:
+  status: locked
+  definition: "BS_X(x) = median IS_X over flanks (+/-6..25 bins, all scales) - median IS_X(x) over scales"
+  delta: "delta_bs = bs_b - bs_a"
+  tau: {value: 0.1, status: locked, kind: prior_physical_threshold}
+  tau_sensitivity: {endpoint: A5, grid: [0.05, 0.1, 0.2, 0.3], rule: all four values are shown wherever E2 is shown}
+  confirmation:
+    rule: the direction rule is called confirmed only if E2 passes on an unexposed perturbation at tau = 0.1
+    unexposed_perturbation: Mouse_mESC_RAD21_UT_vs_IAA_MicroC
+    unexposed_without_expected_direction: [Human_H1hESC_vs_HFFc6_HiC, NPC_vs_CN]
+    partly_independent: replicate folds of HCT116 RAD21, mESC CTCF Hi-C and mESC CTCF Micro-C
+    if_unavailable: the rule is reported as unconfirmed
+  delta_threshold: {value: 0.05, status: provisional, set_at: gate_2, from: 95th percentile of abs(delta_bs) at null boundary loci}
+  evaluable:
+    arrays: "x_10 = IS[x, :] (10 scales); left_20x10 = IS[x-25:x-5, :]; right_20x10 = IS[x+6:x+26, :]"
+    rule: >-
+      For A and for B: x-25 >= 0 and x+25 <= n_bins-1, np.isfinite(x_10).sum() >= 8,
+      np.isfinite(left_20x10).mean() >= 0.80 and np.isfinite(right_20x10).mean() >= 0.80.
+      The mean runs over all 200 cells of one flank.
+  broad_shift: no summit, so bs_a, bs_b and delta_bs are NA, direction_evaluable is false and boundary_state is not_at_boundary; count reported
+  mark_shifts: disabled in v2; never called, shifted_in_B is never written, point_shift_partner is always empty
+  merged_diagnostic_hct116_rad21:
+    loci: {primary: 3853, broad_shift: 1045, summit: 2808, evaluable: 2805, boundary: 1610, unresolved: 16, directional: 1594}
+    weakened_or_lost: {count: 1307, percent: 82.0, chromosome_bootstrap_ci95: [78.9, 84.5]}
+    v1_rule_same_summit_loci: {count: 1374, of: 2807, percent: 48.9}
+    chr19: {primary: 73, broad_shift: 13, evaluable: 60, boundary: 34, weakened_or_lost: 21, percent: 61.8}
+  interior_loci: not_at_boundary, excluded from boundary calls, Top-K and E2; count always reported
+  details: p0_bugfix_and_background_spec.md section 5
+
+ata:
+  status: locked
+  engine: {expected: cooltools.expected_cis, pileup: coolpup.py, snap_code_used: false}
+  transform: "log2(O/E)"
+  expected: "ICE-balanced cis expected per chromosome and sample; NaN bins excluded; ignore_diags = 2"
+  zero_handling: average O/E over valid pixels first, then log2; true zero counts stay zero
+  resolution_bp: 20000
+  resolution_bp_native_track: 4000
+  color_scale:
+    per_condition: {vmin: -1.0, vmax: 1.0}
+    difference_B_minus_A: {vmin: -0.5, vmax: 0.5}
+    colormap: RdBu_r
+    rule: identical for all tools and comparisons; the clipped pixel fraction is reported
+  holdout:
+    folds: ["call rep1, score rep2", "call rep2, score rep1"]
+    summary: mean of the two folds, both shown
+    fallback_without_replicates: call on Hi-C and score on Micro-C, then swap
+    merged_matrix_ata: descriptive only
+    leakage_check: calling and scoring library identifiers must be disjoint
+  boundary_ata:
+    half_window_bp: 200000
+    quadrant_bp: 100000
+    exclude_center_bp: 20000
+    X: "log2 mean O/E of pixels with u left and v right of the point"
+    W: "log2 mean O/E of pixels within the left and within the right flank, pooled"
+    BC: "W - X (larger = stronger insulation)"
+    d: "+1 gained or strengthened, -1 lost or weakened"
+    undirected: "abs(delta BC), fixed panel beside the directional ATA in the same figure, for every tool"
+    min_valid_pixel_fraction: 0.5
+  rescaled_domain_ata:
+    flank: one domain length on each side
+    rescaled_bins: 99
+    min_domain_bp: 100000
+    max_domain_bp: 3000000
+    score: "DS = log2 mean O/E inside - log2 mean O/E between the domain and equal-size flanks"
+    tools: [DiffDomain, hicDifferentialTAD, SNAP-HiC-Diff_derived, TADCompare_derived, cooltools_delta_IS_derived, CHESS_derived]
+  matched_background:
+    controls_per_locus: 100
+    match_on: [chromosome, baseline boundary strength quintile, joint coverage quintile, distance to gap, domain length quintile for domains]
+    shortage_rule: with replacement; if fewer than 20 distinct controls exist the locus is reported as unmatched
+  bootstrap:
+    iterations: 1000
+    unit: "5 Mb genomic block; whole chromosome when shorter than 20 Mb"
+    ci: percentile 95%
+    seed: 20261228
+    pilot_note: one chromosome gives few blocks, so pilot CIs are descriptive
+
+gap_benchmark:
+  status: locked
+  principle: gap sets come from sequence, public annotation or raw matrices, never from a TAD tool or compute_gap_qc.py
+  tiers:
+    G1_sequence: "FASTA runs of N >= 1 bp (UCSC gap.txt.gz as cross-check)"
+    G2_mappability: "ENCODE blacklist v2 where available, else mappability < 0.5; cotton uses k-mer mappability from the assembly"
+    G3_raw_zero: "raw contact row sum == 0 in A or B; one-sided cases also reported separately"
+    G4_ice_nan: "ICE weight is NaN in A or B; one-sided cases also reported separately"
+  sensitivity_only: [project_gap_from_compute_gap_qc]
+  gap_bin_rule:
+    unified_20kb: "a 20 kb bin is a gap bin when >= 25% of its bases (G1, G2) or of its 4 kb bins (G3, G4) are flagged"
+    native_4kb: "a 4 kb bin is a gap bin when >= 25% of its bases (G1, G2) are flagged, or the bin itself is flagged (G3, G4)"
+  gap_bin_rule_sensitivity: any overlap
+  query_unit:
+    equal_width_bp: {unified_20kb: 20000, native_4kb: 4000}
+    centering: point_bp for boundaries; each endpoint separately for domains; window centre for CHESS
+    reason: wide native intervals would otherwise overlap gaps more often
+  flanks_bp: [0, 20000, 40000]  # same distances in bp on both tracks
+  permutation:
+    iterations: 1000
+    seed: 20261228
+    boundary: random placement within chromosome among the tool's evaluable bins, count preserved
+    domain: random placement within chromosome, exact length and count preserved
+    primary_universe: tool evaluable units
+    secondary_universe: whole genome
+    pvalue: "(1 + n_perm at least as extreme) / 1001, two-sided = min(1, 2 * smaller tail)"
+    obs_exp: "observed / mean permuted, 2.5-97.5 percentile band"
+    zero_expected: report NA when mean permuted count < 5
+  observed_ci: 5 Mb block bootstrap, 1000 iterations
+  null_fp_attribution:
+    share: "null calls in gap or flank / all null calls"
+    rate_ratio: "null call rate inside gap or flank / null call rate outside"
+    aggregation: per null pair, then median and range
+  interpretation:
+    - SNAP-HiC-Diff masks NaN bins, so near-zero overlap in G3 and G4 at flank 0 is by design and is not evidence
+    - evidence is G1 and G2, one-sided G3 and G4, and the 20 and 40 kb flanks, shown with callable fraction
+    - cotton gaps may carry real SV or TE changes
+
+statistics:
+  paired_contrast: SNAP-HiC-Diff minus each competitor on identical loci blocks
+  multiplicity:
+    family: "4 primary endpoints x competitors (ablation_baseline tools excluded) eligible for that endpoint, within the full-plan analysis"
+    method: Holm, alpha 0.05
+    auxiliary: Benjamini-Hochberg
+  replication_unit: dataset for cross-dataset statements; genomic block within a dataset; never pixels
+  failures: failed, timed-out and zero-call runs stay in every table
+  unfavourable_results: shown in the main figure for the same endpoint
+
+roles:
+  tianshu:
+    label_zh: 天枢
+    duty: coordination, gate decisions, approvals, amendment log
+    writes: [run ledger]
+    skills: [orchestration, hpc-donau, verification-before-completion]
+  claude:
+    duty: contract, algorithm specification, interpretation, final statistics and text
+    writes: [docs/benchmark]
+    skills: [brainstorming, writing-plans, nature-statistics, nature-academic-search, nature-writing, scipilot-figure-skill]
+  codex:
+    duty: environment, downloads, TDD implementation, cluster execution
+    writes: [scripts, rules, config, test, results]
+    skills: [test-driven-development, systematic-debugging, executing-plans, hpc-donau, hic-matrix-qc, replicates-incorporation, snakemake-error-rootcause-repair, verification-before-completion]
+  antigravity:
+    duty: independent audit with its own scripts; read-only on implementation and results
+    writes: [audit reports]
+    skills: [impl-validator, code-review, requesting-code-review, nature-reviewer, nature-ref-verifier]
+skill_rules:
+  autonomous: each role invokes its listed skills without asking, and logs skill name and gate in the hand-off
+  if_unavailable: read SKILL.md from ~/.agents/skills or ~/.gemini/config/skills; code-review is only in the main repository .claude/skills
+  forbidden: {ncpgr-lsf: the cluster uses Donau dsub}
+  reference_only: [differential-tad-analysis, hic-tad-calling, nested-tad-detection]
+  reference_only_reason: they need MCP tools that are absent here
+
+gates:
+  rule: a gate opens only when every check has recorded evidence; two failed repair attempts escalate to tianshu
+  gate_0:
+    name: contract and specification freeze
+    owner: claude
+    checks: [YAML parses, spec covers P0 items 1-6, owner accepts the amendments listed in the report, audit blockers B1-B8 closed]
+  gate_1:
+    name: environment, inputs and P0 fixes
+    owner: codex
+    auditor: antigravity
+    checks:
+      - each tool runs its bundled example; versions and checksums recorded
+      - all P0 tests fail before and pass after the fix; the existing test suite passes
+      - background_pool runs the main repository scripts at one frozen commit (single source)
+      - replicate identities, depth table, gap tiers and remaining cotton pairs are frozen
+  gate_2:
+    name: background rebuild and null calibration
+    owner: codex
+    auditor: antigravity
+    checks:
+      - LOO sample overlap is 0 and 35 pairs remain (34 for H1398_vs_L134)
+      - "held-out null P(p <= 0.05) between 0.03 and 0.07 per metric and scale"
+      - "joint P(any of the 5 metrics p <= 0.05) reported per scale; above 0.15 it goes to amendment_policy (min-P or Holm)"
+      - background tier recorded; delta_threshold fixed from null data; tau stays 0.1
+  gate_3:
+    name: single-chromosome pilot
+    owner: codex
+    checks: [all tool x comparison cells filled, schema validation passes, resource use measured, no test-driven threshold change]
+  gate_4:
+    name: independent pilot audit and go/no-go
+    owner: antigravity
+    checks: [counts reproduce exactly, continuous values within 1e-6, no leakage, RAD21 direction result explained]
+  gate_5:
+    name: full run and endpoints
+    owner: codex
+    checks: [four tiers complete or failures recorded, endpoints computed at locked operating points, bootstrap and permutation seeds logged]
+  gate_6:
+    name: final audit and reporting
+    owner: antigravity
+    checks: [every claim traces to a file, unfavourable results included, figures pass visual QA, prior exposure disclosed]
+
+changelog:
+  - {version: 1.0.0, date: 2026-12-28, note: initial lock}
+  - version: 1.1.0
+    date: 2026-12-28
+    note: >-
+      Closes Gate 0 audit blockers B1-B8. broad_shift excluded and diagnostics recomputed; delta_bs is the v2
+      classifier and mark_shifts is off; tau locked as a prior threshold with its exposure disclosed; 3DNetMod off in
+      benchmark runs; cotton inputs, human replicate pairs and tool versions registered; explicit exclusion map;
+      cooltools_delta_BS and a 4 kb stress test added; native_4kb duplicate and gap rules added. Additions beyond the
+      audit: hicFindTADs as neutral domain caller, mESC RAD21 Micro-C as confirmation, GSE178982 corrected to Micro-C.
