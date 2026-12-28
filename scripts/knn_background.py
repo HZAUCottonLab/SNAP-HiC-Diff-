@@ -9,6 +9,7 @@ from sklearn.neighbors import BallTree
 
 
 SAMPLE_UNIT_COLUMNS = ("sample_id", "exclusion_unit", "species", "protocol", "bio_rep", "library_ids")
+DEPTH_COLUMNS = ("sample_id", "cis_contacts", "evaluable_mb", "is_merged", "depth_json")
 COVARIATES = ("EC", "IB", "SP")
 MIN_WINDOWS = 50_000
 MIN_WINDOWS_OVER_K = 50
@@ -41,8 +42,7 @@ def background_tier(n_valid, k, n_pairs):
     return "CONDITIONAL" if enough else "FAIL"
 
 
-def read_sample_units(path):
-    """Return {sample_id: exclusion_unit}; names are looked up, never parsed."""
+def _sample_unit_table(path):
     table = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False)
     missing = [column for column in SAMPLE_UNIT_COLUMNS if column not in table.columns]
     if missing:
@@ -52,7 +52,19 @@ def read_sample_units(path):
     repeated = sorted(table.loc[table["sample_id"].duplicated(), "sample_id"].unique())
     if repeated:
         raise ValueError(f"{path} lists samples more than once: {', '.join(repeated)}")
+    return table
+
+
+def read_sample_units(path):
+    """Return {sample_id: exclusion_unit}; names are looked up, never parsed."""
+    table = _sample_unit_table(path)
     return dict(zip(table["sample_id"], table["exclusion_unit"]))
+
+
+def merged_samples(path):
+    """Samples that pool several replicates (bio_rep is 'merged')."""
+    table = _sample_unit_table(path)
+    return set(table.loc[table["bio_rep"].eq("merged"), "sample_id"])
 
 
 def units_for(units, samples):

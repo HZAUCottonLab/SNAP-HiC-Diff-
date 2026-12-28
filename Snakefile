@@ -216,7 +216,10 @@ def get_comparison_is_file(comparison, member_index):
 
 include: "rules/convert_to_mcool.smk"
 include: "rules/validate_inputs.smk"
-include: "rules/extract_chrom.smk"
+if config.get("depth_matching", {}).get("enabled", False):
+    include: "rules/thin_extract.smk"
+else:
+    include: "rules/extract_chrom.smk"
 include: "rules/extract_expected.smk"
 include: "rules/compute_oe_matrix.smk"
 include: "rules/compute_gap_qc.smk"
