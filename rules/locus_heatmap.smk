@@ -73,6 +73,62 @@ def heatmap_provenance_path(comparison):
                          "/tad_boundary_events/{}.locus_heatmap_provenance.json".format(comparison)))
 
 
+rule verify_locus_heatmap_provenance:
+    """Rebuild and verify the source binding required by every heatmap job.
+
+    The verifier writes recovery artifacts outside ``HEATMAP_SOURCE_OUTDIR``.
+    Its non-zero exit status is intentionally propagated, so a missing or
+    incompatible source report cannot be replaced by an always-green stub.
+    """
+    input:
+        primary=lambda w: heatmap_annotated_locus_path(w.comparison, "primary"),
+        preliminary=lambda w: heatmap_annotated_locus_path(w.comparison, "preliminary"),
+        events=lambda w: heatmap_boundary_event_path(w.comparison),
+        point_map=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.boundary_point_map.tsv".format(w.comparison),
+        matching_qc=lambda w: HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{}.matching_qc.tsv".format(w.comparison),
+        boundaries_a=lambda w: heatmap_unified_boundary_path(w.comparison, 0),
+        boundaries_b=lambda w: heatmap_unified_boundary_path(w.comparison, 1),
+        mcool_a=lambda w: get_sample_mcool(heatmap_pair_samples(w.comparison)[0]),
+        mcool_b=lambda w: get_sample_mcool(heatmap_pair_samples(w.comparison)[1]),
+        manifest="data/manifest_mcool.tsv",
+        config="config/config.yaml",
+        script=SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py",
+        helpers=HEATMAP_HELPERS + [
+            SCRIPT_DIR + "/scripts/verify_locus_heatmap_provenance.py",
+            SCRIPT_DIR + "/scripts/unify_tad_boundaries.py",
+            SCRIPT_DIR + "/scripts/is_boundary_config.py",
+            SCRIPT_DIR + "/scripts/is_boundary_io.py",
+        ],
+    output:
+        report=HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{comparison}.locus_heatmap_provenance.json",
+        differences=HEATMAP_SOURCE_OUTDIR + "/tad_boundary_events/{comparison}.locus_heatmap_provenance.differences.tsv",
+    log:
+        HEATMAP_MULTISCALE_ROOT + "/{comparison}/logs/locus_heatmap/provenance.log",
+    params:
+        source_outdir=HEATMAP_SOURCE_OUTDIR,
+    threads: 1
+    conda:
+        "../env/SNAP-HiC-Diff.yaml"
+    shell:
+        r"""
+        set -euo pipefail
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        mkdir -p "$(dirname {output.report:q})" "$(dirname {log:q})"
+        python {input.script:q} \
+            --config {input.config:q} \
+            --source-outdir {params.source_outdir:q} \
+            --comparison {wildcards.comparison:q} \
+            --output-dir "$scratch/recovery" \
+            --report "$scratch/report.json" \
+            > {log:q} 2>&1
+        test -s "$scratch/report.json"
+        test -s "$scratch/report.differences.tsv"
+        cp "$scratch/report.json" {output.report:q}
+        cp "$scratch/report.differences.tsv" {output.differences:q}
+        """
+
+
 def locus_batch_manifests(wildcards):
     """Expand the batch manifests declared by the scan checkpoint."""
     result = checkpoints.scan_locus_heatmap.get(comparison=wildcards.comparison).output.batches
