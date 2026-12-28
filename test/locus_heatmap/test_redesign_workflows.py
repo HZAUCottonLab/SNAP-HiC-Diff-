@@ -151,7 +151,7 @@ def test_track_updates_and_fill_threshold_trigger_actual_snakemake_redraw(tmp_pa
             path.write_text(path.read_text().replace('\t1\n', '\t2\n', 1))
         else:
             config = yaml.safe_load(cfg.read_text())
-            config['locus_heatmap']['max_fill_gap_bins'] = 2
+            config['locus_heatmap']['max_fill_gap_bins'] = 1
             cfg.write_text(yaml.safe_dump(config))
         result, text = _run(root, cfg, figures, 'update-' + kind)
         assert result.returncode == 0, text

@@ -38,7 +38,7 @@ def test_valid_config_round_trips():
     assert settings.delta_percentiles == (1.0, 99.0)
     assert settings.formats == ("png", "pdf")
     assert settings.gap_scale == "w100"
-    assert settings.max_fill_gap_bins == 3
+    assert settings.max_fill_gap_bins == 2
     assert settings.is_window_bp == 32000
     assert settings.layout_version == 'tracks_v2'
 
