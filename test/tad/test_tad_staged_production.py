@@ -634,7 +634,7 @@ def test_portable_public_preparation_science_context_and_real_legacy_consumer(le
     value, config, config_path, source, protected = legacy_case
     # Supply the real context reader with small implementation dependencies in
     # the owned fixture project (the production implementation is not patched).
-    for name in ("scripts/tad_staged_config.py", "scripts/tad_boundaries.py", "rules/tad.smk"):
+    for name in ("scripts/tad_staged_config.py", "scripts/tad_boundaries.py", "rules/tad.smk", "rules/tad_staged_main.smk"):
         path = cluster.REPO / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# context identity fixture\n")

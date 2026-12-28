@@ -216,7 +216,10 @@ include: "rules/knn_significant_heatmap.smk"
 include: "rules/compute_IS.smk"
 include: "rules/meltron.smk"
 include: "rules/is_change.smk"
-include: "rules/tad.smk"
+if TAD.method == "staged":
+    include: "rules/tad_staged_main.smk"
+else:
+    include: "rules/tad.smk"
 include: "rules/is_boundary_annotation.smk"
 if LOCUS_HEATMAP.enabled:
     LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
