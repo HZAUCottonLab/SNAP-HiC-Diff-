@@ -1,5 +1,6 @@
 """Cis depth matching of one sample and the depth and support guardrails of the KNN background."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -334,7 +335,27 @@ def test_an_unusable_provenance_file_is_never_a_clean_state(tmp_path, monkeypatc
     assert "SNAP_CODE_PROVENANCE" in capsys.readouterr().err
 
 
+# The four git commands of the next test, for compute nodes without git: a commit is a copy of the file.
+STAND_IN_GIT = """#!/bin/sh
+cd "$2" || exit 1
+shift 2
+while [ "$1" = -c ]; do shift 2; done
+case "$1" in
+    init) mkdir .git ;;
+    add) ;;
+    commit) cp file .git/file ;;
+    rev-parse) [ -d .git ] && echo 89abcdef0123456789abcdef0123456789abcdef ;;
+    status) [ "$(cat file)" = "$(cat .git/file)" ] || echo " M file" ;;
+esac
+"""
+
+
 def test_live_git_wins_over_the_provenance_file(tmp_path, monkeypatch):
+    if shutil.which("git") is None:
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin/git").write_text(STAND_IN_GIT)
+        (tmp_path / "bin/git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     repo, other = tmp_path / "repo", tmp_path / "other"
     for folder in (repo, other):
         folder.mkdir()

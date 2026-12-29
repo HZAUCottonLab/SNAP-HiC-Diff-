@@ -25,7 +25,7 @@ import pandas as pd
 
 from boundary_strength_state import (BOUNDARY_STATE_COLUMNS, BoundaryStrengthSettings,
                                      classify_state, parse_boundary_strength)
-from ebmg_gls_caller import CALLER_V2, CALLER_V3, V3_COLUMNS, load_null_params, parse_caller_settings
+from ebmg_gls_caller import CALLER_V2, CALLER_V3, V3_COLUMNS, load_null_params, parse_caller_settings, run_record_path
 from is_boundary_io import (UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS,
                             atomic_write_tsv, read_multires_boundaries,
                             read_unified_boundaries)
@@ -56,6 +56,8 @@ CODE_FILES = ('verify_locus_heatmap_provenance.py', 'unify_tad_boundaries.py',
               'cworld_is_config.py', 'tad_config.py', 'boundary_strength_state.py',
               'call_is_change_loci.py', 'ebmg_gls_caller.py')
 
+V3_SOURCES = ('ebmg_run', 'loci_primary', 'loci_preliminary')
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -69,9 +71,13 @@ def _json_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def code_hashes():
+    return {f'scripts/{name}': sha256(REPO / 'scripts' / name) for name in CODE_FILES}
+
+
 def code_metadata(snapshot=None):
     """Validate a submission-time snapshot when the offline worker has no Git."""
-    hashes = {f'scripts/{name}': sha256(REPO / 'scripts' / name) for name in CODE_FILES}
+    hashes = code_hashes()
     if snapshot:
         snapshot = Path(snapshot)
         expected = dict((line.split(maxsplit=1)[1].strip(), line.split(maxsplit=1)[0])
@@ -284,10 +290,12 @@ def _check_boundary_strength(frame, tier, strength):
         raise ValueError(f'{tier}: boundary_state disagrees with bs_a/bs_b')
 
 
-def run_record_path(source, comparison, resolution):
-    """What call_is_change_loci.py wrote beside a v3 table."""
-    return str(Path(source).resolve() / f'multiscale/r{resolution}/{comparison}/is_change'
-               / f'{comparison}_is_change_loci.ebmg.json')
+def v3_source_paths(source, comparison, resolution):
+    """The caller's own tables, before annotation, and the run record beside them."""
+    loci = Path(source).resolve() / f'multiscale/r{resolution}/{comparison}/is_change'
+    primary = loci / f'{comparison}_is_change_loci.tsv'
+    return {'loci_primary': str(primary), 'loci_preliminary': str(loci / f'{comparison}_is_change_loci_preliminary.tsv'),
+            'ebmg_run': str(run_record_path(primary))}
 
 
 def _check_caller(frame, tier, caller_mode):
@@ -309,12 +317,32 @@ def _check_caller(frame, tier, caller_mode):
         raise ValueError(f'{tier}: locus_score disagrees with psi_m * z_1d')
 
 
-def _check_run_record(path, caller):
-    """The table must come from the null parameters and the gate of the configuration."""
-    record = json.loads(Path(path).read_text())
+def _check_run_record(paths, caller):
+    """Configuration, run record, the caller's tables and the annotated tables must be one run."""
+    missing = [key for key in V3_SOURCES if key not in paths]
+    if missing:
+        raise ValueError(f'incomplete provenance source bindings: {missing}')
+    record = json.loads(Path(paths['ebmg_run']).read_text())
     for key in ('caller_mode', 'gate_mode', 'null_params_sha256'):
         if record.get(key) != caller[key]:
             raise ValueError(f'the run record of the loci disagrees with the configuration: {key}')
+    outputs = {Path(path).name: digest for path, digest in record.get('outputs', {}).items()}
+    for tier in ('primary', 'preliminary'):
+        raw_path = Path(paths[f'loci_{tier}'])
+        if outputs.get(raw_path.name) != sha256(raw_path):
+            raise ValueError(f'the run record describes other {tier} loci')
+        # Annotation adds columns and may order or format rows its own way; the loci and scores stay.
+        keys = ['region_id', 'chrom', 'event_start', 'event_end', 'is_change_type', 'refinement_direction']
+        raw, annotated = (_table(path, (*keys, *V3_COLUMNS)) for path in (raw_path, paths[tier]))
+        for frame in (raw, annotated):
+            for column in ('event_start', 'event_end'):
+                frame[column] = [int(_normal(value, column)) for value in frame[column]]
+        raw, annotated = (frame.sort_values(keys, kind='stable').reset_index(drop=True) for frame in (raw, annotated))
+        same = len(raw) == len(annotated) and raw[keys].equals(annotated[keys]) and all(
+            np.allclose(pd.to_numeric(raw[column]), pd.to_numeric(annotated[column]), rtol=1e-9, atol=0, equal_nan=True)
+            for column in V3_COLUMNS)
+        if not same:
+            raise ValueError(f'the annotated {tier} loci do not come from the recorded run')
 
 
 def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, tolerance,
@@ -322,8 +350,6 @@ def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, to
                          strength=BoundaryStrengthSettings(), caller=None):
     """``caller`` is the scientific configuration of a v3 run; without it the tables must be v2."""
     caller_mode = (caller or {}).get('caller_mode', CALLER_V2)
-    if caller_mode == CALLER_V3:
-        _check_run_record(paths['ebmg_run'], caller)
     if edge_distance_convention not in ('nearest', 'legacy_min_endpoint'):
         raise ValueError(f'unknown point-map edge-distance convention: {edge_distance_convention}')
     diffs, maps = [], []
@@ -343,6 +369,8 @@ def verify_compatibility(paths, boundaries, comparison, samples, base_bin_bp, to
             BoundaryIndex(boundaries['b']), *samples, comparison, base_bin_bp, tolerance)
         diffs.extend(compare_frames(frame, rebuilt, (*ANNOTATION_KEYS, *POINT_STATE_COLUMNS), ANNOTATION_KEYS, tier))
         maps.append(mapping)
+    if caller_mode == CALLER_V3:
+        _check_run_record(paths, caller)
     old_map = _table(paths['point_map'], POINT_BOUNDARY_COLUMNS)
     rebuilt_map = pd.concat(maps, ignore_index=True)
     # This map was reconstructed from the point and individual unified interval,
@@ -402,8 +430,10 @@ def validate_report(report_path, comparison, sample_a, sample_b, boundaries_a, b
     for key, default in (('caller_mode', CALLER_V2), ('null_params_sha256', None)):
         if relevant.get(key, default) != report.get(key, default):
             raise ValueError(f'provenance caller mismatch: {key}')
-    if relevant.get('caller_mode') == CALLER_V3 and 'ebmg_run' not in paths:
-        raise ValueError('incomplete provenance source bindings')
+    if relevant.get('caller_mode') == CALLER_V3:
+        if report.get('code_hashes') != code_hashes():
+            raise ValueError('provenance code hashes are missing or belong to other code')
+        _check_run_record(paths, relevant)
     if _json_hash(relevant) != report['scientific_config_sha256']:
         raise ValueError('provenance scientific configuration mismatch')
     return {side: read_unified_boundaries(path) for side, path in zip(('a', 'b'), (boundaries_a, boundaries_b))}
@@ -467,7 +497,7 @@ def recover(args):
         mode = parse_caller_settings(config, Path(args.config).resolve().parent).mode
         report.update(schema_version=SCHEMA_VERSIONS[mode], caller_mode=mode)
         if mode == CALLER_V3:
-            paths['ebmg_run'] = run_record_path(args.source_outdir, args.comparison, config['resolution'])
+            paths.update(v3_source_paths(args.source_outdir, args.comparison, config['resolution']))
         initial_hashes = {key: sha256(path) for key, path in paths.items()}
         relevant, config, settings, bad = scientific_configuration(args.config, paths['matching_qc'], samples)
         report.update(source_paths=paths, config_sha256=sha256(args.config),

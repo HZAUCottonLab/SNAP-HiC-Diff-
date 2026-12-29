@@ -45,12 +45,13 @@ def r_environment(rscript):
 def find_rscript():
     candidates = [os.environ.get("MELTRON_RSCRIPT"), shutil.which("Rscript")]
     roots = [REPO]
-    common = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=REPO, text=True, capture_output=True, check=False,
-    )
-    if common.returncode == 0:
-        roots.append(Path(common.stdout.strip()).parent)
+    if shutil.which("git"):                 # compute nodes have none; MELTRON_RSCRIPT names the program there
+        common = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=REPO, text=True, capture_output=True, check=False,
+        )
+        if common.returncode == 0:
+            roots.append(Path(common.stdout.strip()).parent)
     for root in roots:
         candidates += sorted(
             glob.glob(str(root / ".snakemake" / "conda" / "*" / "bin" / "Rscript"))

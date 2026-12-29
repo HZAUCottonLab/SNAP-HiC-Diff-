@@ -62,11 +62,24 @@ KERNEL = _smoothing_kernel()
 
 @dataclass(frozen=True)
 class ChromInput:
-    """One chromosome of one pair on the 4 kb grid; IS arrays are (bins, scales)."""
+    """One chromosome of one pair on the 4 kb grid; IS arrays are (bins, scales).
+
+    A bin that ICE rejected has no insulation, whatever the IS table says: its rows become NaN here,
+    so neither the null fit, nor the flanks of a neighbour, nor the strength of a summit can read it.
+    """
     is_a: np.ndarray
     is_b: np.ndarray
     coverage: np.ndarray = None      # log2 relative coverage; NaN marks a bin that ICE rejected
     meltron: np.ndarray = None       # M(x); None when Meltron was not run
+
+    def __post_init__(self):
+        if self.coverage is None:
+            return
+        rejected = ~np.isfinite(self.coverage)
+        for name in ("is_a", "is_b"):
+            values = np.asarray(getattr(self, name), dtype=float)
+            if values.shape[:1] == rejected.shape and rejected.any():    # _raw_tracks reports a wrong shape
+                object.__setattr__(self, name, np.where(rejected[:, None], np.nan, values))
 
 
 @dataclass(frozen=True)
@@ -176,8 +189,6 @@ def _raw_tracks(chrom):
     (bs_a, share_a), (bs_b, share_b) = boundary_strength_track(a), boundary_strength_track(b)
     delta_bs, share, minus = bs_b - bs_a, np.minimum(share_a, share_b), a - b
     evaluable = np.isfinite(delta_bs) & (share >= strength.MIN_FLANK_FINITE)
-    if chrom.coverage is not None:                       # a rejected bin gives no evidence of its own
-        delta_bs = np.where(np.isfinite(chrom.coverage), delta_bs, np.nan)
     detrended = np.column_stack([detrend_is(minus[:, k], scale) for k, scale in enumerate(SCALES)])
     detrended[~np.isfinite(delta_bs)] = np.nan
     return _Raw(delta_bs, minus, detrended, share, evaluable)
@@ -506,6 +517,7 @@ class CallerSettings:
     mode: str = CALLER_V2
     null_params_json: str = None
     gate_mode: str = "ebmg"
+    write_20kb: bool = False       # let the workflow also write the 20 kb inputs of locus_fdr.py
 
 
 def parse_caller_settings(config, config_dir="."):
@@ -518,15 +530,33 @@ def parse_caller_settings(config, config_dir="."):
         return CallerSettings(mode)
     if mode != CALLER_V3:
         raise ValueError(f"is_change.ebmg_gls is only valid with caller_mode {CALLER_V3}")
-    if not isinstance(raw, Mapping) or not set(raw) <= {"null_params_json", "gate_mode"}:
-        raise ValueError("is_change.ebmg_gls may contain null_params_json and gate_mode only")
-    gate_mode, path = raw.get("gate_mode", "ebmg"), raw.get("null_params_json")
+    if not isinstance(raw, Mapping) or not set(raw) <= {"null_params_json", "gate_mode", "write_20kb"}:
+        raise ValueError("is_change.ebmg_gls may contain null_params_json, gate_mode and write_20kb only")
+    gate_mode, path, write_20kb = raw.get("gate_mode", "ebmg"), raw.get("null_params_json"), raw.get("write_20kb", False)
+    if type(write_20kb) is not bool:
+        raise ValueError("is_change.ebmg_gls.write_20kb must be true or false")
     if gate_mode not in GATE_MODES:
         raise ValueError(f"is_change.ebmg_gls.gate_mode must be one of {', '.join(GATE_MODES)}")
-    return CallerSettings(mode, str((Path(config_dir) / path).resolve()) if path else None, gate_mode)
+    return CallerSettings(mode, str((Path(config_dir) / path).resolve()) if path else None, gate_mode, write_20kb)
 
 
 # ── files ────────────────────────────────────────────────────────────────────
+
+def run_record_path(table):
+    """The record beside a table of caller v3: x.tsv and x.tsv.gz both have x.ebmg.json."""
+    path = Path(table)
+    return (path.with_suffix("") if path.suffix == ".gz" else path).with_suffix(".ebmg.json")
+
+
+def masked_intervals(chroms):
+    """[start, end) in bp of the bins that ICE rejected, so that a reader can repeat the mask."""
+    result = {}
+    for name, chrom in chroms.items():
+        rejected = np.concatenate([[False], ~np.isfinite(chrom.coverage), [False]])
+        edges = np.flatnonzero(np.diff(rejected.astype(int))).reshape(-1, 2) * RESOLUTION
+        result[name] = edges.tolist()
+    return result
+
 
 def n_bins(size):
     return -(-int(size) // RESOLUTION)

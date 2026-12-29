@@ -250,13 +250,65 @@ def test_kernel_and_gap_weight():
 def test_a_gap_gives_no_peak_and_no_nan(null):
     _, params, _ = null
     rng = np.random.default_rng(6)
-    chrom = pair(rng, sites=[1000], depth=1.0, meltron=np.zeros(N), coverage=np.zeros(N))
+    chrom = pair(rng, sites=[1000], depth=1.0, meltron=np.zeros(N))
     chrom.is_a[1010:1100] = np.nan
-    chrom.coverage[2000:2050] = np.nan
+    coverage = np.zeros(N)
+    coverage[2000:2050] = np.nan
+    chrom = replace(chrom, coverage=coverage)
     scores = eg.score_chromosome(chrom, params)
     assert np.isfinite(scores.score).all() and (scores.score >= 0).all()
     assert (scores.z_raw[1010:1100] == 0).all() and (scores.z_raw[2000:2050] == 0).all()
     assert scores.w_gap[1000] < 1 and scores.w_gap[500] == 1
+
+
+def test_a_rejected_bin_leaks_nothing_into_its_neighbours(null):
+    """ICE rejected bins 400-404, but the IS table still has numbers there; they may not matter."""
+    import call_is_change_loci as caller
+    from cworld_is_config import parse_cworld_is_settings
+    import yaml
+    config = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    settings = caller.parse_is_change_settings(config, parse_cworld_is_settings(config))
+    _, params, _ = null
+    n, masked = 1200, slice(400, 405)
+    base = pair(np.random.default_rng(31), n, sites=[394], depth=0.06, meltron=np.zeros(n))
+    base.is_b[799:802] -= 0.8 * NARROW[:, None]          # a clear one far away, so that the tables are not empty
+    coverage = np.zeros(n)
+    coverage[masked] = np.nan
+    regions = pd.DataFrame({"region_id": [1], "chrom": "chr1", "region_start": [350 * 4000], "region_end": [450 * 4000]})
+    bins = pd.DataFrame({"chrom": "chr1", "start": np.arange(n) * 4000, "available": np.isfinite(coverage)})
+
+    def run(boost, mask):
+        is_b = base.is_b.copy()
+        is_b[masked] = boost
+        chrom = eg.ChromInput(base.is_a, is_b, coverage if mask else np.zeros(n), base.meltron)
+        tracks = [caller.index_is_track(pd.DataFrame({
+            "chrom": "chr1", "start": np.repeat(np.arange(n) * 4000, S), "IS_distance": np.tile(eg.SCALES, n),
+            "IS": values.ravel()})) for values in (base.is_a, is_b)]
+        primary, preliminary, *_ = caller.output_rows_v3(
+            regions, settings, *tracks, bins, bins, "x", {"chr1": chrom}, {"chr1": n * 4000}, params)
+        return primary, preliminary, eg.score_chromosome(chrom, params), eg.fit_null_params({"T": {"chr1": chrom}})[0]
+
+    boosts = (0.0, 0.5, 1.0)
+    first, *others = (run(boost, True) for boost in boosts)
+    for other in others:
+        for table, same in zip(first[:2], other[:2]):
+            pd.testing.assert_frame_equal(table, same, check_exact=True)
+        np.testing.assert_array_equal(first[2].score, other[2].score)
+        np.testing.assert_array_equal(first[2].evaluable, other[2].evaluable)
+        assert first[3] == other[3]
+    assert len(first[0]) and not first[2].evaluable[masked].any()
+    assert first[2].evaluable[370] and not first[2].evaluable[394]     # 5 of its 20 right flank bins are gone
+    # Without the mask the same numbers do change the neighbours, so the test can fail.
+    open_ = [run(boost, False)[2].score[380:400] for boost in boosts]
+    assert not np.allclose(open_[0], open_[2])
+
+
+def test_masked_intervals_repeat_the_mask():
+    coverage = np.zeros(10)
+    coverage[[0, 4, 5, 9]] = np.nan
+    chrom = eg.ChromInput(np.zeros((10, S)), np.zeros((10, S)), coverage)
+    assert eg.masked_intervals({"chr1": chrom}) == {"chr1": [[0, 4000], [16000, 24000], [36000, 40000]]}
+    assert np.isnan(chrom.is_a).all(axis=1).tolist() == np.isnan(coverage).tolist()
 
 
 # ── peaks before the gate ────────────────────────────────────────────────────

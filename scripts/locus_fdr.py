@@ -38,6 +38,7 @@ NATIVE = 4_000
 TRACK = "unified_20kb"
 DIRECTIONS = (WEAKENED, STRENGTHENED)       # score column 0: delta_bs < 0, column 1: delta_bs > 0
 DENSE_COLUMN, EBMG_SCORE = "abs_delta_bs", "locus_score"
+IDENTITY_KEYS = ("gate_mode", "null_params_sha256")
 ALPHA = 0.05
 MIN_PAIRS = 21
 RHO_FALLBACK = 0.25
@@ -486,6 +487,46 @@ def load_pair(pair_id, calls_path, evaluable_path, chrom_sizes, score_column=Non
     return PairScores(pair_id, units, scores)
 
 
+def caller_identity(path, declared):
+    """Null parameters and gate behind one table, or None for a table of caller v2.
+
+    The run record beside the table decides. ``declared`` (--null-params-json with --gate-mode) speaks
+    for a table without a record and may not contradict one.
+    """
+    from ebmg_gls_caller import run_record_path
+    record_path = run_record_path(path)
+    if not record_path.is_file():
+        return declared
+    record = json.loads(record_path.read_text())
+    if sha256(path) not in record.get("outputs", {}).values():
+        raise ValueError(f"{record_path} does not describe {path}")
+    identity = {key: record.get(key) for key in IDENTITY_KEYS}
+    if None in identity.values():
+        raise ValueError(f"{record_path} does not name the gate and the null parameters")
+    if declared and identity != declared:
+        raise ValueError(f"ERROR[CALLER_MISMATCH] {path} was made with {identity}, not {declared}")
+    return identity
+
+
+def common_identity(paths, declared, score_column, expected=None, against="the other tables"):
+    """The one identity of all tables; ``expected`` is a tuple that holds that of the calibration."""
+    for path in paths:
+        own = caller_identity(path, declared)
+        if own is None and score_column:
+            raise ValueError(f"{path}: --score-column needs the .ebmg.json record beside the table, "
+                             "or --null-params-json with --gate-mode")
+        if expected is not None and own != expected[0]:
+            raise ValueError(f"ERROR[CALLER_MISMATCH] {path} was made with {own}, {against} with {expected[0]}")
+        expected = (own,)
+    return expected[0]
+
+
+def _declared_identity(args):
+    if bool(args.null_params_json) != bool(args.gate_mode):
+        raise ValueError("--null-params-json and --gate-mode belong together")
+    return {"gate_mode": args.gate_mode, "null_params_sha256": sha256(args.null_params_json)} if args.gate_mode else None
+
+
 def read_null_pairs(path, units):
     """The registered replicate pairs, with the accession of each and its role."""
     table = _read_table(path, ["pair_id", "sample_a", "sample_b", "role"])
@@ -542,9 +583,13 @@ def run_dense_track(args):
 
 
 def run_dense_ebmg(args):
-    refuse_existing([args.out])
+    from ebmg_gls_caller import CALLER_V3, run_record_path
+    record_path = run_record_path(args.out)
+    refuse_existing([args.out, record_path])
     _publish_track(dense_ebmg(args.is_a, args.is_b, args.cool_a, args.cool_b, args.meltron_tables or [],
                               args.null_params_json, args.gate_mode, read_chrom_sizes(args.chrom_sizes)), args.out)
+    atomic_json({"caller_mode": CALLER_V3, "gate_mode": args.gate_mode, "null_params_sha256": sha256(args.null_params_json),
+                 "outputs": {str(Path(args.out).resolve()): sha256(args.out)}}, record_path)
 
 
 def _publish_track(track, out):
@@ -585,6 +630,8 @@ def run_calibrate(args):
 
     dense_column = EBMG_SCORE if args.score_column else DENSE_COLUMN     # rho must describe the score that is tested
     folder, files, nulls, tracks = Path(args.null_manifest).resolve().parent, [], [], []
+    identity = common_identity([folder / path for path in (*kept["calls"], *(kept["dense_track"] if args.score_column else ()))],
+                               _declared_identity(args), args.score_column)
     for row in kept.itertuples():
         paths = {kind: folder / getattr(row, kind) for kind in ("calls", "evaluable", "dense_track")}
         files += [{"pair_id": row.pair_id, "kind": kind, "path": str(path), "sha256": sha256(path)}
@@ -595,7 +642,7 @@ def run_calibrate(args):
     method, reasons = choose_method(correlation["rho"], pseudo["f_pseudo"])
     atomic_json({
         **git_state(), "code_sha256": sha256(__file__), "contract_version": _contract_version(),
-        "score_column": args.score_column, "target_cis": args.target_cis, "chrom_sizes": sizes, "B": len(nulls),
+        "score_column": args.score_column, **(identity or dict.fromkeys(IDENTITY_KEYS)), "target_cis": args.target_cis, "chrom_sizes": sizes, "B": len(nulls),
         "calibration_pairs": kept["pair_id"].tolist(), "calibration_units": pairs.loc[kept["pair_id"], "unit"].tolist(),
         "M_b": {pair.pair_id: pair.n_bins for pair in nulls}, "n_null_units": 2 * sum(pair.n_bins for pair in nulls),
         "excluded_units": excluded, "removed_pairs": manifest.loc[removed, "pair_id"].tolist(),
@@ -661,6 +708,9 @@ def run_query(args):
         raise ValueError("the calling fold and the scoring fold must differ")
     sizes, state = read_chrom_sizes(args.chrom_sizes), git_state()
     calibration = _read_calibration(args.calibration, sizes, args.score_column)
+    own = {key: calibration[key] for key in IDENTITY_KEYS}
+    common_identity([args.calls_1, args.calls_2] if two_fold else [args.calls], _declared_identity(args), args.score_column,
+                    (own if own["gate_mode"] else None,), "the calibration")
     comparison, problems, tuning_check, depth = _check_query(args, calibration, state)
 
     files = pd.DataFrame(calibration["files"]).pivot(index="pair_id", columns="kind", values="path")
@@ -688,7 +738,7 @@ def run_query(args):
         **state, "code_sha256": calibration["code_sha256"], "contract_version": _contract_version(),
         **{key: calibration[key] for key in (
             "calibration_pairs", "B", "M_b", "excluded_units", "missing_pairs", "tuning_units", "target_cis",
-            "rho", "f_pseudo", "loo", "score_column")},
+            "rho", "f_pseudo", "loo", "score_column", *IDENTITY_KEYS)},
         "n_null_units": n_null_units, "calibration": str(Path(args.calibration).resolve()),
         "calibration_sha256": sha256(args.calibration), "calibration_commit": calibration["commit"],
         "depth": {**calibration["depth"], **depth}, "tuning_check": tuning_check,
@@ -738,6 +788,8 @@ def main(argv=None):
     for sub in (calibrate, single, double):
         sub.add_argument("--score-column", help="positive score column of the call tables (caller v3: locus_score); "
                          "default |delta_bs|. Calibration and query must use the same one")
+        sub.add_argument("--null-params-json", help="caller v3 without .ebmg.json records beside the tables: the null used")
+        sub.add_argument("--gate-mode", choices=("ebmg", "1d_only"), help="as above: the gate used")
     args = parser.parse_args(argv)
     args.run(args)
 

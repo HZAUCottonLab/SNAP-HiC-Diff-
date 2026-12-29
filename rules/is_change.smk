@@ -42,8 +42,47 @@ rule build_is_change_candidates:
         """
 
 
+# Caller v3 needs more inputs and writes a run record. With caller v2 all of this is empty, so the
+# rule keeps its command and parameters, and finished v2 results are not run again.
+IS_CHANGE_V3_INPUTS, IS_CHANGE_V3_OUTPUTS, IS_CHANGE_V3_PARAMS, IS_CHANGE_OPTIONS = {}, {}, {}, []
+if IS_CHANGE_V3:
+    IS_CHANGE_V3_INPUTS = dict(
+        meltron_tables=expand(
+            SCALE_ROOT + "/{scale}/meltron/{{comparison}}/{{comparison}}_meltron_merged.tsv", scale=SCALE_LABELS
+        ),
+        null_params=IS_CHANGE_CALLER.null_params_json,
+        sample_units=os.path.join(SCRIPT_DIR, config["knn_empirical_pvalue"]["sample_units"]),
+    )
+    IS_CHANGE_V3_OUTPUTS = dict(
+        ebmg_json=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci.ebmg.json",
+    )
+    IS_CHANGE_V3_PARAMS = dict(samples=lambda w: get_pair_samples(w.comparison))
+    IS_CHANGE_OPTIONS += [
+        "--caller-mode " + IS_CHANGE_CALLER.mode,
+        "--gate-mode " + IS_CHANGE_CALLER.gate_mode,
+        "--null-params-json {input.null_params:q}",
+        "--meltron-tables {input.meltron_tables:q}",
+        "--samples {params.samples:q}",
+        "--sample-units {input.sample_units:q}",
+    ]
+    if IS_CHANGE_CALLER.write_20kb:
+        IS_CHANGE_V3_OUTPUTS.update(
+            calls_20kb=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_20kb.tsv",
+            record_20kb=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_20kb.ebmg.json",
+            evaluable_20kb=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_20kb.evaluable.bed",
+        )
+        IS_CHANGE_OPTIONS += [
+            "--out-20kb {output.calls_20kb:q}",
+            "--out-evaluable-20kb {output.evaluable_20kb:q}",
+        ]
+# For either caller: the two samples may record different chromosome ends.
+if config["is_change"].get("allow_terminal_end_mismatch", False):
+    IS_CHANGE_OPTIONS.append("--allow-terminal-end-mismatch")
+
+
 rule call_is_change_loci:
     input:
+        **IS_CHANGE_V3_INPUTS,
         regions=MULTISCALE_ROOT + "/{comparison}/candidate_union.tsv",
         is_a=lambda w: get_comparison_is_file(w.comparison, 0),
         is_b=lambda w: get_comparison_is_file(w.comparison, 1),
@@ -61,10 +100,12 @@ rule call_is_change_loci:
         primary=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci.tsv",
         preliminary=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci_preliminary.tsv",
         masked=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_masked.bed",
+        **IS_CHANGE_V3_OUTPUTS,
     log:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/caller.log",
     params:
         script=SCRIPT_DIR + "/scripts/call_is_change_loci.py",
+        **IS_CHANGE_V3_PARAMS,
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -81,7 +122,7 @@ rule call_is_change_loci:
             --out-primary "{output.primary}" \
             --out-preliminary "{output.preliminary}" \
             --out-masked "{output.masked}" \
-            --log "{log}" \
+            """ + "".join(option + " \\\n            " for option in IS_CHANGE_OPTIONS) + r"""--log "{log}" \
             >> "{log}" 2>&1
         """
 

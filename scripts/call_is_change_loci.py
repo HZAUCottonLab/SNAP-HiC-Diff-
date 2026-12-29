@@ -530,13 +530,12 @@ def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparis
     return finish(frame[primary]), finish(frame[~primary]), masked, report
 
 
-def run_record_path(out_primary):
-    """The record that ties a v3 table to its null parameters; the provenance check reads it."""
-    return Path(out_primary).with_suffix(".ebmg.json")
+def write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes, masked_bp):
+    """20 kb inputs of locus_fdr.py, then the run record; without a record the run is unfinished.
 
-
-def write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes):
-    """20 kb inputs of locus_fdr.py, then the run record; without a record the run is unfinished."""
+    The record ties the tables to null, gate and mask. The 20 kb table gets its own copy, because
+    locus_fdr.py reads it from there.
+    """
     from compute_knn_empirical_pvalue import atomic_json
     from knn_background import sha256
     evaluable = report.pop("evaluable")
@@ -545,7 +544,8 @@ def write_v3_extras(args, caller, null_record, primary, preliminary, report, siz
         (ebmg.project_to_20kb(called, sizes), args.out_20kb, True),
         (ebmg.evaluable_20kb(evaluable, sizes), args.out_evaluable_20kb, False)) if table[1]])
     meltron = args.meltron_tables or []
-    atomic_json({
+    outputs = [path for path in (args.out_primary, args.out_preliminary, args.out_20kb, args.out_evaluable_20kb) if path]
+    record = {
         "caller_mode": caller.mode, "gate_mode": caller.gate_mode,
         "null_params_json": str(Path(caller.null_params_json).resolve()),
         "null_params_sha256": sha256(caller.null_params_json), "null_exclusion_units": null_record["exclusion_units"],
@@ -553,11 +553,14 @@ def write_v3_extras(args, caller, null_record, primary, preliminary, report, siz
         "code_sha256": {name: sha256(Path(__file__).with_name(name))
                         for name in ("ebmg_gls_caller.py", "call_is_change_loci.py")},
         "inputs": {str(Path(path).resolve()): sha256(path) for path in (args.is_a, args.is_b, *meltron)},
-        "outputs": {str(Path(path).resolve()): sha256(path) for path in (args.out_primary, args.out_preliminary)},
+        "outputs": {str(Path(path).resolve()): sha256(path) for path in outputs},
+        "masked_bp": masked_bp,
         "counts": {"primary_peaks": int(primary["locus_score"].notna().sum()),
                    "preliminary_peaks": int(preliminary["locus_score"].notna().sum()),
                    "broad_shifts": int(sum(t["is_change_type"].eq("broad_shift").sum() for t in (primary, preliminary)))},
-        **report}, run_record_path(args.out_primary))
+        **report}
+    for table in filter(None, (args.out_20kb, args.out_primary)):
+        atomic_json(record, ebmg.run_record_path(table))
 
 
 def atomic_write(primary, preliminary, masked, paths):
@@ -642,7 +645,7 @@ def main():
         raise AssertionError("invalid mask output schema")
     atomic_write(primary, preliminary, masked, (args.out_primary, args.out_preliminary, args.out_masked))
     if caller.mode == ebmg.CALLER_V3:
-        write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes)
+        write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes, ebmg.masked_intervals(chroms))
         for warning in (*null_record["warnings"], *report["warnings"]):
             log(f"[WARN] {warning}", args.log)
     log(f"Wrote {len(primary)} primary, {len(preliminary)} preliminary, and {len(masked)} masked rows", args.log)

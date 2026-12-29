@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
 from cworld_is_config import parse_cworld_is_settings
+from ebmg_gls_caller import CALLER_V3, parse_caller_settings
 from is_boundary_config import parse_is_boundary_settings
 from knn_screen import parse_candidate_screen
 from locus_heatmap_config import parse_locus_heatmap_settings
@@ -32,6 +33,16 @@ IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)
 if IS_BOUNDARY.enabled and not TAD.enabled:
     raise TadConfigError(
         "ERROR[TAD_CONFIG_INVALID] is_boundary_annotation.enabled requires tad.enabled"
+    )
+# Paths in is_change.ebmg_gls are relative to config/, as in scripts/call_is_change_loci.py.
+IS_CHANGE_CALLER = parse_caller_settings(config, config_dir="config")
+IS_CHANGE_V3 = IS_CHANGE_CALLER.mode == CALLER_V3
+if IS_CHANGE_V3 and not IS_CHANGE_CALLER.null_params_json:
+    raise ValueError("is_change.caller_mode {} needs is_change.ebmg_gls.null_params_json".format(CALLER_V3))
+if IS_CHANGE_V3 and IS_BOUNDARY.permutation.enabled:
+    raise ValueError(
+        "is_boundary_annotation.permutation cannot place peaks outside the candidate regions; "
+        "disable it with is_change.caller_mode {}".format(CALLER_V3)
     )
 LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
 KNN_HEATMAP_ENABLED = config.get("knn_significant_heatmap", {}).get("enabled", False)
@@ -307,6 +318,15 @@ SCALE_ALL_OUTPUTS = (
     )
 )
 
+# plot_is_change_loci.py draws candidate regions, and v3 also calls peaks outside of them.
+IS_CHANGE_FIGURE_OUTPUTS = [] if IS_CHANGE_V3 else expand(
+    MULTISCALE_ROOT + "/{comparison}/is_change/figures/manifest.tsv",
+    comparison=get_window_compare_pairs(),
+)
+IS_CHANGE_CALLER_OUTPUTS = expand(
+    list(IS_CHANGE_V3_OUTPUTS.values()), comparison=get_window_compare_pairs(),
+) if IS_CHANGE_V3 else IS_CHANGE_FIGURE_OUTPUTS
+
 MULTISCALE_ALL_OUTPUTS = (
     expand(
         MULTISCALE_ROOT + "/{comparison}/all_scale_candidates.tsv",
@@ -324,10 +344,7 @@ MULTISCALE_ALL_OUTPUTS = (
         MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci.tsv",
         comparison=get_window_compare_pairs(),
     )
-    + expand(
-        MULTISCALE_ROOT + "/{comparison}/is_change/figures/manifest.tsv",
-        comparison=get_window_compare_pairs(),
-    )
+    + IS_CHANGE_CALLER_OUTPUTS
 )
 
 TAD_ALL_OUTPUTS = [
@@ -405,10 +422,7 @@ IS_BOUNDARY_ALL_OUTPUTS = (
         MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci_preliminary.boundary_annotated.tsv",
         comparison=get_window_compare_pairs(),
     )
-    + expand(
-        MULTISCALE_ROOT + "/{comparison}/is_change/figures/manifest.tsv",
-        comparison=get_window_compare_pairs(),
-    )
+    + IS_CHANGE_FIGURE_OUTPUTS
     if IS_BOUNDARY.enabled
     else []
 )

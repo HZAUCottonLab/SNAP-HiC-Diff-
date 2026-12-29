@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -188,6 +189,9 @@ def test_the_run_record_names_null_gate_and_inputs(runs, inputs):
     assert record["sign_check"]["chr1"] > 0 and record["warnings"] == []
     plain = json.loads((runs["1d"] / "x_is_change_loci.ebmg.json").read_text())
     assert plain["gate_mode"] == "1d_only" and plain["tuning_check"] == "not checked"
+    assert record["masked_bp"] == {"chr1": []}
+    assert json.loads((runs["v3"] / "calls.ebmg.json").read_text()) == record      # locus_fdr.py looks there
+    assert {kb.sha256(runs["v3"] / name) for name in ("x_is_change_loci.tsv", "calls.tsv")} <= set(record["outputs"].values())
 
 
 def test_20kb_files_feed_the_locus_fdr(runs, inputs):
@@ -250,6 +254,7 @@ BOUNDARIES = [("chr1", GAINED * RES - 4000, GAINED * RES + 4000, "U1", GAINED * 
 def published(runs, inputs, tmp_path, monkeypatch):
     """The annotated tables of the three runs, with a configuration and a report for each."""
     monkeypatch.setattr(provenance, "REPO", tmp_path)
+    (tmp_path / "scripts").symlink_to(REPO / "scripts", target_is_directory=True)
     (tmp_path / "data").mkdir()
     pd.DataFrame({"sample_id": ["A", "B"], "cool_uri": ["a.mcool", "b.mcool"]}).to_csv(
         tmp_path / "data/manifest_mcool.tsv", sep="\t", index=False)
@@ -276,13 +281,16 @@ def published(runs, inputs, tmp_path, monkeypatch):
         pd.DataFrame(columns=BOUNDARY_EVENT_COLUMNS).to_csv(own["events"], sep="\t", index=False)
         pd.DataFrame({"metric": ["jitter_threshold_bp"], "value": [12000]}).to_csv(own["matching_qc"], sep="\t", index=False)
         if name != "v2":
-            own["ebmg_run"] = str(folder / "x_is_change_loci.ebmg.json")
+            own.update(ebmg_run=str(folder / "x_is_change_loci.ebmg.json"),
+                       loci_primary=str(folder / "x_is_change_loci.tsv"), loci_preliminary=str(folder / "preliminary.tsv"))
 
     def verify(tables_of, config_of):
         relevant = provenance.scientific_configuration(configs[config_of], paths[tables_of]["matching_qc"], ("A", "B"))[0]
         return provenance.verify_compatibility(paths[tables_of], boundaries, "A_vs_B", ("A", "B"), 4000, 12000, caller=relevant)
 
     def report_for(name, **changes):
+        if name != "v2":
+            changes = {"code_hashes": provenance.code_hashes(), **changes}
         relevant = provenance.scientific_configuration(configs[name], paths[name]["matching_qc"], ("A", "B"))[0]
         report = {"schema_version": 2 if name == "v2" else 3, "comparison": "A_vs_B", "sample_a": "A", "sample_b": "B",
                   "compatible": True, "point_state_equal": True, "point_map_equal": True, "event_members_equal": True,
@@ -307,7 +315,7 @@ def test_tables_and_reports_of_each_caller_verify(published, name):
 
 
 @pytest.mark.parametrize("tables_of, config_of, message", [
-    ("v3", "v2", "caller v3 under a v2"), ("v2", "v3", "ebmg_run"), ("1d", "v3", "gate_mode"), ("v3", "1d", "gate_mode")])
+    ("v3", "v2", "caller v3 under a v2"), ("v2", "v3", "caller v2 under a v3"), ("1d", "v3", "gate_mode"), ("v3", "1d", "gate_mode")])
 def test_mixed_callers_are_refused(published, tables_of, config_of, message):
     with pytest.raises((ValueError, KeyError), match=message):
         published[0](tables_of, config_of)
@@ -350,6 +358,33 @@ def test_reports_bind_schema_mode_and_null(published, inputs, tmp_path):
     with pytest.raises(ValueError, match="null_params_sha256"):
         validate(report, "v3")
     assert provenance.SCHEMA_VERSION == 2 and "ebmg_gls_caller.py" in provenance.CODE_FILES
+
+
+def test_v3_reports_need_the_hashes_of_the_running_code(published):
+    _, report_for, validate, *_ = published
+    current = provenance.code_hashes()
+    assert set(current) == {f"scripts/{name}" for name in provenance.CODE_FILES}
+    without = {name: value for name, value in current.items() if name != "scripts/ebmg_gls_caller.py"}
+    for wrong in (None, {}, without, {**current, "scripts/ebmg_gls_caller.py": "0" * 64}):
+        with pytest.raises(ValueError, match="code hashes"):
+            validate(report_for("v3", code_hashes=wrong), "v3")
+    assert validate(report_for("v2"), "v2")          # reports of v2 stay valid as they are
+
+
+def test_annotated_tables_of_another_gate_are_refused(published):
+    """Every file hash of these reports is right; only the runs do not belong together."""
+    verify, report_for, validate, paths, _ = published
+    own, ablation = dict(paths["v3"]), paths["1d"]
+    cases = [(("primary", "preliminary"), "annotated primary loci do not come"),
+             (("ebmg_run",), "gate_mode"), (("loci_primary",), "other primary loci"),
+             (("loci_primary", "loci_preliminary", "ebmg_run", "primary", "preliminary"), "gate_mode")]
+    for swapped, message in cases:
+        paths["v3"].update(own)
+        paths["v3"].update({key: ablation[key] for key in swapped})
+        with pytest.raises(ValueError, match=message):
+            validate(report_for("v3"), "v3")
+        with pytest.raises(ValueError, match=message):
+            verify("v3", "v3")
 
 
 # ── locus FDR ────────────────────────────────────────────────────────────────
@@ -409,16 +444,113 @@ def test_dense_ebmg_is_the_score_that_is_tested(runs, inputs, tmp_path):
     assert (track["ebmg"]["locus_score"] <= track["1d_only"]["locus_score"] + 1e-12).all()
 
 
+NULL_A, NULL_B = "a" * 64, "b" * 64
+
+
+def record_beside(path, gate="ebmg", null=NULL_A):
+    """The run record that call_is_change_loci.py and dense-ebmg write beside a table."""
+    eg.run_record_path(path).write_text(json.dumps({
+        "caller_mode": eg.CALLER_V3, "gate_mode": gate, "null_params_sha256": null,
+        "outputs": {str(path): kb.sha256(path)}}))
+
+
+@pytest.fixture
+def scored_project(tmp_path, monkeypatch):
+    """The synthetic S6 project with a locus_score in every table and a run record beside it."""
+    monkeypatch.setattr(lf, "git_state", lambda: {"commit": "c0ffee", "uncommitted_changes": False})
+    project = Project(tmp_path)
+    for path in [*(tmp_path / "null").glob("*.tsv"), tmp_path / "f1.tsv", tmp_path / "f2.tsv"]:
+        table = pd.read_csv(path, sep="\t")
+        table.assign(locus_score=10 * table["delta_bs"].abs()).to_csv(path, sep="\t", index=False)
+        record_beside(path)
+    for path in (tmp_path / "null").glob("*.dense.tsv.gz"):
+        pd.read_csv(path, sep="\t").rename(columns={"abs_delta_bs": "locus_score"}).to_csv(path, sep="\t", index=False)
+        record_beside(path)
+    original = lf.main
+
+    def with_options(*options):
+        monkeypatch.setattr(lf, "main", lambda arguments: original([*arguments, *map(str, options)]))
+    return project, with_options
+
+
+def test_calibration_records_null_and_gate_and_refuses_other_queries(scored_project, tmp_path):
+    project, with_options = scored_project
+    calibration = calibrate(project, "cal.json")
+    assert (calibration["gate_mode"], calibration["null_params_sha256"]) == ("ebmg", NULL_A)
+    with_options("--score-column", "locus_score")
+    _, report = project.query("two-fold", "same")
+    assert (report["gate_mode"], report["null_params_sha256"]) == ("ebmg", NULL_A) and report["analysis_role"] == "confirmatory"
+    folds = [tmp_path / "f1.tsv", tmp_path / "f2.tsv"]
+    ablation, refitted = {"gate": "1d_only"}, {"null": NULL_B}
+    for number, changes in enumerate(((ablation, ablation), ({}, ablation), (ablation, {}), (refitted, refitted), ({}, refitted))):
+        for path, own in zip(folds, changes):
+            record_beside(path, **own)
+        for role in ("confirmatory", "exploratory"):
+            with pytest.raises(ValueError, match="CALLER_MISMATCH"):
+                project.query("two-fold", f"bad{number}{role}", role=role)
+        if changes[0]:
+            with pytest.raises(ValueError, match="CALLER_MISMATCH"):
+                project.query("single", f"bad{number}")
+    assert not list(tmp_path.glob("bad*"))
+
+
+def test_calibration_pairs_and_dense_tracks_share_one_caller(scored_project, tmp_path):
+    project, _ = scored_project
+    null = tmp_path / "null"
+    for number, path in enumerate((null / "C03.tsv", null / "C03.dense.tsv.gz")):
+        for own in ({"gate": "1d_only"}, {"null": NULL_B}):
+            record_beside(path, **own)
+            with pytest.raises(ValueError, match="CALLER_MISMATCH"):
+                calibrate(project, f"mixed{number}.json")
+        record_beside(path)
+    eg.run_record_path(null / "C03.tsv").unlink()
+    with pytest.raises(ValueError, match="needs the .ebmg.json record"):
+        calibrate(project, "unknown.json")
+
+
+def test_a_record_must_describe_its_table_and_flags_may_replace_it(scored_project, tmp_path):
+    project, with_options = scored_project
+    (tmp_path / "null.json").write_text("{}")
+    declared = kb.sha256(tmp_path / "null.json")
+    for path in [*(tmp_path / "null").glob("*.tsv"), *(tmp_path / "null").glob("*.dense.tsv.gz")]:
+        record_beside(path, null=declared)
+    calibrate(project, "cal.json")
+    f1 = tmp_path / "f1.tsv"
+    record_beside(f1, null=declared)
+    for path in (f1, tmp_path / "f2.tsv"):
+        path.write_text(path.read_text() + "\n")
+    with_options("--score-column", "locus_score")
+    with pytest.raises(ValueError, match="does not describe"):
+        project.query("single", "stale")
+    for fold in (1, 2):
+        eg.run_record_path(tmp_path / f"f{fold}.tsv").unlink()
+    with pytest.raises(ValueError, match="needs the .ebmg.json record"):
+        project.query("two-fold", "bare")
+    flags = ("--score-column", "locus_score", "--null-params-json", tmp_path / "null.json", "--gate-mode")
+    with_options(*flags, "1d_only")
+    with pytest.raises(ValueError, match="CALLER_MISMATCH"):
+        project.query("two-fold", "declared_other")
+    with_options(*flags, "ebmg")
+    assert project.query("two-fold", "declared")[1]["null_params_sha256"] == declared
+    record_beside(f1)
+    with pytest.raises(ValueError, match="CALLER_MISMATCH"):           # a flag cannot overrule a record
+        project.query("two-fold", "overruled")
+
+
 def test_calibration_and_query_share_the_score_column(tmp_path, monkeypatch):
     monkeypatch.setattr(lf, "git_state", lambda: {"commit": "c0ffee", "uncommitted_changes": False})
     project = Project(tmp_path)
     for path in [*(tmp_path / "null").glob("*.tsv"), tmp_path / "f1.tsv", tmp_path / "f2.tsv"]:
         table = pd.read_csv(path, sep="\t")
         table.assign(locus_score=10 * table["delta_bs"].abs()).to_csv(path, sep="\t", index=False)
+        record_beside(path)
+    for path in (tmp_path / "null").glob("*.dense.tsv.gz"):
+        record_beside(path)
     with pytest.raises(ValueError, match="missing columns: locus_score"):
         calibrate(project, "early.json")                    # the dense track is still |delta_bs|
     for path in (tmp_path / "null").glob("*.dense.tsv.gz"):
         pd.read_csv(path, sep="\t").rename(columns={"abs_delta_bs": "locus_score"}).to_csv(path, sep="\t", index=False)
+        record_beside(path)
     calibration = calibrate(project, "cal.json")
     assert calibration["score_column"] == "locus_score" and calibration["B"] == 21
     with pytest.raises(ValueError, match="calibrated with --score-column locus_score, not None"):
@@ -436,3 +568,79 @@ def calibrate(project, out):
              *project.common(), "--exclude-accessions", "Q,R", "--target-cis", 300_000_000, "--out", root / out,
              "--score-column", "locus_score")])
     return json.loads((root / out).read_text())
+
+
+# ── workflow ─────────────────────────────────────────────────────────────────
+
+def workflow_config(tmp_path, annotate=False, **is_change):
+    config = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    config["locus_heatmap"]["enabled"] = False
+    if not annotate:
+        config["tad"]["enabled"] = config["is_boundary_annotation"]["enabled"] = False
+    (tmp_path / "null.json").touch()
+    config["is_change"].update(is_change)
+    return config
+
+
+def v3_section(tmp_path, **more):
+    return dict(caller_mode=eg.CALLER_V3, ebmg_gls={"null_params_json": str(tmp_path / "null.json"), **more})
+
+
+def command_of(text, option="--candidate-regions"):
+    """The printed command of rule call_is_change_loci."""
+    return next(block for block in text.split("set -euo pipefail") if "call_is_change_loci.py" in block and option in block)
+
+
+def test_the_workflow_keeps_caller_v2_as_it_was(plan, tmp_path):
+    code, rules, text = plan(workflow_config(tmp_path), "all")
+    assert code == 0, text
+    assert {"call_is_change_loci", "plot_is_change_loci"} <= rules and ".ebmg.json" not in text
+    command = command_of(text)
+    assert re.search(r'--out-masked "[^"]+" \\\n +--log "', command), command
+    assert not any(option in command for option in ("--caller-mode", "--samples", "--meltron-tables", "--allow-terminal"))
+    code, _, explicit = plan(workflow_config(tmp_path, caller_mode=eg.CALLER_V2), "all")
+    assert code == 0 and command_of(explicit).split(">>")[0] == command.split(">>")[0]
+
+
+def test_the_workflow_runs_caller_v3(plan, tmp_path):
+    code, rules, text = plan(workflow_config(tmp_path, **v3_section(tmp_path)), "all")
+    assert code == 0, text
+    assert "call_is_change_loci" in rules and "plot_is_change_loci" not in rules and "figures/manifest.tsv" not in text
+    command = command_of(text)
+    tables = re.search(r"--meltron-tables (.+?) \\\n", command)[1].split()
+    assert [re.search(r"/(w\d+)/", path)[1] for path in tables] == ["w25", "w50", "w75", "w100", "w125"]
+    assert "--caller-mode v3_ebmg_gls" in command and "--gate-mode ebmg" in command
+    assert f"--null-params-json {tmp_path / 'null.json'}" in command and "--samples H1398 L134" in command
+    assert "config/benchmark_sample_units.tsv" in command and "--out-20kb" not in command
+    assert "H1398_vs_L134_is_change_loci.ebmg.json" in text
+
+
+def test_optional_outputs_and_the_terminal_exception_reach_the_caller(plan, tmp_path):
+    section = v3_section(tmp_path, gate_mode="1d_only", write_20kb=True)
+    code, _, text = plan(workflow_config(tmp_path, allow_terminal_end_mismatch=True, **section), "all")
+    assert code == 0, text
+    command = command_of(text)
+    for option in ("--gate-mode 1d_only", "--out-20kb ", "--out-evaluable-20kb ", "--allow-terminal-end-mismatch"):
+        assert option in command
+    assert "H1398_vs_L134_is_change_20kb.ebmg.json" in text
+
+
+def test_annotation_follows_caller_v3_but_plots_and_permutation_do_not(plan, tmp_path):
+    config = workflow_config(tmp_path, annotate=True, **v3_section(tmp_path))
+    code, rules, text = plan(config, "all")
+    assert code == 0, text
+    assert "annotate_is_change_boundaries" in rules and "plot_is_change_loci" not in rules
+    config["is_boundary_annotation"]["permutation"]["enabled"] = True
+    code, _, text = plan(config, "all")
+    assert code != 0 and "outside the candidate regions" in text
+
+
+def test_a_v3_workflow_without_null_parameters_does_not_start(plan, tmp_path):
+    code, _, text = plan(workflow_config(tmp_path, caller_mode=eg.CALLER_V3), "all")
+    assert code != 0 and "needs is_change.ebmg_gls.null_params_json" in text
+
+
+def test_the_20kb_switch_must_be_boolean():
+    section = {"caller_mode": eg.CALLER_V3, "ebmg_gls": {"write_20kb": "yes"}}
+    with pytest.raises(ValueError, match="write_20kb"):
+        eg.parse_caller_settings({"is_change": section})
