@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Locus-level FDR of IS-change calls, calibrated on replicate null pairs.
 
-A test unit is one evaluable 20 kb bin in one direction (the sign of delta_bs). A unit without a
+A test unit is one evaluable 20 kb bin in one direction (the sign of delta_bs). Its score is
+|delta_bs|, or another positive column named by --score-column (locus_score of caller v3). A unit without a
 call has p = 1 and stays in the denominator. The null is every unit of all calibration pairs
 (replicate 1 against replicate 2 of one accession), run through the same pipeline as the query.
 
@@ -36,6 +37,7 @@ BIN = 20_000
 NATIVE = 4_000
 TRACK = "unified_20kb"
 DIRECTIONS = (WEAKENED, STRENGTHENED)       # score column 0: delta_bs < 0, column 1: delta_bs > 0
+DENSE_COLUMN, EBMG_SCORE = "abs_delta_bs", "locus_score"
 ALPHA = 0.05
 MIN_PAIRS = 21
 RHO_FALLBACK = 0.25
@@ -275,12 +277,29 @@ def dense_delta_bs(is_a, is_b, chrom_sizes):
     return pd.DataFrame(rows, columns=["chrom", "start", "abs_delta_bs"])
 
 
-def compute_cross_pair_bin_corr(dense_tracks, min_common_bins=1000):
+def dense_ebmg(is_a, is_b, cool_a, cool_b, meltron_tables, null_params_json, gate_mode, chrom_sizes):
+    """Largest S_d, over both directions and the evaluable 4 kb positions of every 20 kb bin.
+
+    S_d is the track whose peaks become locus_score, so ``rho`` describes the statistic that enters
+    adaFilter. One value per bin, as for |delta_bs|: the two directions of a bin are not independent.
+    """
+    import ebmg_gls_caller as ebmg
+    params, _ = ebmg.load_null_params(null_params_json)
+    rows = []
+    for chrom, data in ebmg.load_chromosomes(is_a, is_b, cool_a, cool_b, meltron_tables, chrom_sizes).items():
+        dense = ebmg.score_chromosome(data, params, gate_mode)
+        x = np.flatnonzero(dense.evaluable)
+        best = pd.Series(dense.score[x].max(axis=1)).groupby(x * NATIVE // BIN * BIN).max()
+        rows.append(pd.DataFrame({"chrom": chrom, "start": best.index, EBMG_SCORE: best.to_numpy()}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def compute_cross_pair_bin_corr(dense_tracks, min_common_bins=1000, column=DENSE_COLUMN):
     """Median Spearman correlation of the dense tracks over all pairs of null pairs.
 
     ``rho`` is None if any correlation is undefined, which selects the conservative method.
     """
-    wide = pd.concat([track.set_index(["chrom", "start"])["abs_delta_bs"].rename(number)
+    wide = pd.concat([track.set_index(["chrom", "start"])[column].rename(number)
                       for number, track in enumerate(dense_tracks)], axis=1).to_numpy(dtype=float)
     finite, found = np.isfinite(wide), []
     for i, j in combinations(range(wide.shape[1]), 2):
@@ -417,11 +436,13 @@ def read_chrom_sizes(path):
     return {chrom: int(size) for chrom, size in zip(table["chrom"], table["size"])}
 
 
-def load_pair(pair_id, calls_path, evaluable_path, chrom_sizes):
+def load_pair(pair_id, calls_path, evaluable_path, chrom_sizes, score_column=None):
     """Read one unified 20 kb call table and its evaluable bins.
 
     The direction is the sign of delta_bs, whatever the boundary state says; a call without a
-    sign has no direction and no score. A bin keeps its strongest call.
+    sign has no direction and no score. With |delta_bs| as the score a bin keeps its strongest call.
+    ``score_column`` names another magnitude; then each direction of a bin keeps its own best call,
+    because caller v3 searches the two directions separately.
     """
     units = {chrom: np.zeros(-(-size // BIN), dtype=bool) for chrom, size in chrom_sizes.items()}
     scores = {chrom: np.full((len(mask), 2), -np.inf) for chrom, mask in units.items()}
@@ -429,7 +450,7 @@ def load_pair(pair_id, calls_path, evaluable_path, chrom_sizes):
     if Path(evaluable_path).stat().st_size:
         bed = pd.read_csv(evaluable_path, sep="\t", header=None, usecols=[0, 1, 2], names=["chrom", "start", "end"],
                           dtype={"chrom": str})
-    calls = _read_table(calls_path, ["chrom", "start", "delta_bs"])
+    calls = _read_table(calls_path, ["chrom", "start", "delta_bs", *([score_column] if score_column else [])])
     if "track" in calls and not calls["track"].eq(TRACK).all():
         raise ValueError(f"{calls_path}: every call must be on the {TRACK} track")
     for path, table in ((evaluable_path, bed), (calls_path, calls)):
@@ -453,8 +474,14 @@ def load_pair(pair_id, calls_path, evaluable_path, chrom_sizes):
     if np.isinf(calls["delta_bs"]).any():
         raise ValueError(f"{calls_path}: delta_bs must be finite or NA")
     calls = calls[calls["delta_bs"].notna() & calls["delta_bs"].ne(0)]
-    calls = calls.assign(size=calls["delta_bs"].abs()).sort_values(["size", "delta_bs"])
-    for row in calls.drop_duplicates(["chrom", "bin"], keep="last").itertuples():
+    if "is_change_type" in calls:
+        calls = calls[calls["is_change_type"].ne("broad_shift")]
+    size = calls[score_column].astype(float) if score_column else calls["delta_bs"].abs()
+    if not (np.isfinite(size) & (size > 0)).all():
+        raise ValueError(f"{calls_path}: {score_column} must be positive for every call with a direction")
+    calls = calls.assign(size=size, direction=calls["delta_bs"].gt(0)).sort_values(["size", "delta_bs"])
+    unit = ["chrom", "bin", "direction"] if score_column else ["chrom", "bin"]
+    for row in calls.drop_duplicates(unit, keep="last").itertuples():
         scores[row.chrom][row.bin, int(row.delta_bs > 0)] = row.size
     return PairScores(pair_id, units, scores)
 
@@ -511,8 +538,17 @@ def _contract_version():
 
 def run_dense_track(args):
     refuse_existing([args.out])
-    track = dense_delta_bs(args.is_a, args.is_b, read_chrom_sizes(args.chrom_sizes))
-    out = Path(args.out)
+    _publish_track(dense_delta_bs(args.is_a, args.is_b, read_chrom_sizes(args.chrom_sizes)), args.out)
+
+
+def run_dense_ebmg(args):
+    refuse_existing([args.out])
+    _publish_track(dense_ebmg(args.is_a, args.is_b, args.cool_a, args.cool_b, args.meltron_tables or [],
+                              args.null_params_json, args.gate_mode, read_chrom_sizes(args.chrom_sizes)), args.out)
+
+
+def _publish_track(track, out):
+    out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as folder:
         partial = Path(folder) / out.name           # keeps the suffix, which decides the compression
@@ -547,18 +583,19 @@ def run_calibrate(args):
     if problems:
         raise ValueError(f"ERROR[DEPTH_SUPPORT] {'; '.join(problems)}")
 
+    dense_column = EBMG_SCORE if args.score_column else DENSE_COLUMN     # rho must describe the score that is tested
     folder, files, nulls, tracks = Path(args.null_manifest).resolve().parent, [], [], []
     for row in kept.itertuples():
         paths = {kind: folder / getattr(row, kind) for kind in ("calls", "evaluable", "dense_track")}
         files += [{"pair_id": row.pair_id, "kind": kind, "path": str(path), "sha256": sha256(path)}
                   for kind, path in paths.items()]
-        nulls.append(load_pair(row.pair_id, paths["calls"], paths["evaluable"], sizes))
-        tracks.append(_read_table(paths["dense_track"], ["chrom", "start", "abs_delta_bs"]))
-    correlation, pseudo = compute_cross_pair_bin_corr(tracks), pseudo_two_fold_null_check(nulls)
+        nulls.append(load_pair(row.pair_id, paths["calls"], paths["evaluable"], sizes, args.score_column))
+        tracks.append(_read_table(paths["dense_track"], ["chrom", "start", dense_column]))
+    correlation, pseudo = compute_cross_pair_bin_corr(tracks, column=dense_column), pseudo_two_fold_null_check(nulls)
     method, reasons = choose_method(correlation["rho"], pseudo["f_pseudo"])
     atomic_json({
         **git_state(), "code_sha256": sha256(__file__), "contract_version": _contract_version(),
-        "target_cis": args.target_cis, "chrom_sizes": sizes, "B": len(nulls),
+        "score_column": args.score_column, "target_cis": args.target_cis, "chrom_sizes": sizes, "B": len(nulls),
         "calibration_pairs": kept["pair_id"].tolist(), "calibration_units": pairs.loc[kept["pair_id"], "unit"].tolist(),
         "M_b": {pair.pair_id: pair.n_bins for pair in nulls}, "n_null_units": 2 * sum(pair.n_bins for pair in nulls),
         "excluded_units": excluded, "removed_pairs": manifest.loc[removed, "pair_id"].tolist(),
@@ -571,12 +608,14 @@ def run_calibrate(args):
     }, args.out)
 
 
-def _read_calibration(path, sizes):
+def _read_calibration(path, sizes, score_column):
     calibration = json.loads(Path(path).read_text())
     if calibration["code_sha256"] != sha256(__file__):
         raise ValueError(f"{path} was written by another version of this script; calibrate again")
     if calibration["chrom_sizes"] != sizes:
         raise ValueError(f"{path} was written for other chromosome sizes")
+    if calibration["score_column"] != score_column:
+        raise ValueError(f"{path} was calibrated with --score-column {calibration['score_column']}, not {score_column}")
     changed = [entry["path"] for entry in calibration["files"]
                if not Path(entry["path"]).is_file() or sha256(entry["path"]) != entry["sha256"]]
     if changed:
@@ -621,20 +660,21 @@ def run_query(args):
     if not two_fold and args.calling_fold == args.scoring_fold:
         raise ValueError("the calling fold and the scoring fold must differ")
     sizes, state = read_chrom_sizes(args.chrom_sizes), git_state()
-    calibration = _read_calibration(args.calibration, sizes)
+    calibration = _read_calibration(args.calibration, sizes, args.score_column)
     comparison, problems, tuning_check, depth = _check_query(args, calibration, state)
 
     files = pd.DataFrame(calibration["files"]).pivot(index="pair_id", columns="kind", values="path")
-    nulls = [load_pair(name, files.loc[name, "calls"], files.loc[name, "evaluable"], sizes)
+    nulls = [load_pair(name, files.loc[name, "calls"], files.loc[name, "evaluable"], sizes, args.score_column)
              for name in calibration["calibration_pairs"]]
     if two_fold:
         inputs = [args.calls_1, args.evaluable_1, args.calls_2, args.evaluable_2]
         score = {"adafilter": two_fold_adafilter_fdr, "max_p_bh": two_fold_conservative_fdr}[calibration["method"]]
-        folds = [load_pair("fold1", *inputs[:2], sizes), load_pair("fold2", *inputs[2:], sizes)]
+        folds = [load_pair(name, *own, sizes, args.score_column)
+                 for name, own in (("fold1", inputs[:2]), ("fold2", inputs[2:]))]
         frame, swapped = score(*folds, nulls), score(*folds[::-1], nulls)
     else:
         inputs = [args.calls, args.evaluable]
-        frame, swapped = single_fold_locus_fdr(load_pair("query", *inputs, sizes), nulls), None
+        frame, swapped = single_fold_locus_fdr(load_pair("query", *inputs, sizes, args.score_column), nulls), None
     m_c, n_null_units, status = (frame.attrs[key] for key in ("M_c", "n_null_units", "status"))
     label, reasons = result_label(args.analysis_role, calibration["B"], floor_q(m_c, n_null_units),
                                   calibration["loo"], calibration["missing_pairs"])
@@ -648,7 +688,7 @@ def run_query(args):
         **state, "code_sha256": calibration["code_sha256"], "contract_version": _contract_version(),
         **{key: calibration[key] for key in (
             "calibration_pairs", "B", "M_b", "excluded_units", "missing_pairs", "tuning_units", "target_cis",
-            "rho", "f_pseudo", "loo")},
+            "rho", "f_pseudo", "loo", "score_column")},
         "n_null_units": n_null_units, "calibration": str(Path(args.calibration).resolve()),
         "calibration_sha256": sha256(args.calibration), "calibration_commit": calibration["commit"],
         "depth": {**calibration["depth"], **depth}, "tuning_check": tuning_check,
@@ -677,6 +717,12 @@ def main(argv=None):
         return sub
     command("dense-track", run_dense_track, "uncalled |change of boundary strength| per 20 kb bin of one null pair",
             "--is-a", "--is-b", "--chrom-sizes", "--out")
+    dense = command("dense-ebmg", run_dense_ebmg, "uncalled EBMG-GLS score per 20 kb bin of one null pair, needed with --score-column",
+                    "--is-a", "--is-b", "--null-params-json", "--chrom-sizes", "--out")
+    dense.add_argument("--cool-a", nargs="+", required=True)
+    dense.add_argument("--cool-b", nargs="+", required=True)
+    dense.add_argument("--meltron-tables", nargs="+")
+    dense.add_argument("--gate-mode", choices=("ebmg", "1d_only"), default="ebmg", help="must equal that of the calls")
     shared = ("--sample-units", "--depth-table", "--chrom-sizes")
     calibrate = command("calibrate", run_calibrate, "fix null, method and trust gate before any query is read",
                         "--null-manifest", "--null-pairs", "--exclude-accessions", "--out", *shared)
@@ -689,6 +735,9 @@ def main(argv=None):
         sub.add_argument("--sample-a", nargs=folds, required=True, help="sample A of each fold")
         sub.add_argument("--sample-b", nargs=folds, required=True, help="sample B of each fold")
         sub.add_argument("--analysis-role", choices=("confirmatory", "exploratory"), required=True)
+    for sub in (calibrate, single, double):
+        sub.add_argument("--score-column", help="positive score column of the call tables (caller v3: locus_score); "
+                         "default |delta_bs|. Calibration and query must use the same one")
     args = parser.parse_args(argv)
     args.run(args)
 

@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Call multiscale IS-change loci within already selected candidate regions."""
+"""Call multiscale IS-change loci.
+
+is_change.caller_mode selects the caller:
+  v2_region_percentile  (default) percentiles within each candidate region
+  v3_ebmg_gls           whole-chromosome peaks in units of an external null, see ebmg_gls_caller.py
+"""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -19,6 +25,7 @@ from boundary_strength_state import (
     summit_state,
 )
 from cworld_is_config import parse_cworld_is_settings
+import ebmg_gls_caller as ebmg
 from is_change_config import parse_is_change_settings
 from is_change_detection import (
     build_consensus_track,
@@ -74,6 +81,23 @@ def parse_args():
     parser.add_argument("--out-preliminary", required=True)
     parser.add_argument("--out-masked", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument(
+        "--allow-terminal-end-mismatch",
+        action="store_true",
+        help=(
+            "Use the production terminal-end exception for candidate grids. "
+            "The strict chromosome-length check is the default."
+        ),
+    )
+    v3 = parser.add_argument_group(f"options of {ebmg.CALLER_V3}")
+    v3.add_argument("--caller-mode", choices=ebmg.CALLER_MODES, help="default: is_change.caller_mode, else v2")
+    v3.add_argument("--null-params-json", help="output of ebmg_gls_caller.py fit-null")
+    v3.add_argument("--meltron-tables", nargs="+", help="*_meltron_merged.tsv of all window scales")
+    v3.add_argument("--gate-mode", choices=ebmg.GATE_MODES, help="1d_only sets psi = 1 (ablation)")
+    v3.add_argument("--samples", nargs="+", help="sample ids of the query, to check them against the null pairs")
+    v3.add_argument("--sample-units", help="exclusion map, needed with --samples")
+    v3.add_argument("--out-20kb", help="calls per 20 kb bin and direction, input of locus_fdr.py")
+    v3.add_argument("--out-evaluable-20kb", help="evaluable 20 kb bins, input of locus_fdr.py")
     return parser.parse_args()
 
 
@@ -103,7 +127,17 @@ def read_chrom_sizes(paths):
     return sizes
 
 
-def read_regions(path, resolution_bp, chrom_sizes=None):
+def read_chrom_ends(paths):
+    """Return the shortest observed chromosome end for explicit legacy mode."""
+    ends = {}
+    for path in paths:
+        for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
+            length = int(length)
+            ends[chrom] = min(ends[chrom], length) if chrom in ends else length
+    return ends
+
+
+def read_regions(path, resolution_bp, chrom_sizes=None, terminal_ends=None):
     regions = pd.read_csv(path, sep="\t")
     required = {"region_id", "chrom", "region_start", "region_end"}
     missing = required.difference(regions.columns)
@@ -121,6 +155,11 @@ def read_regions(path, resolution_bp, chrom_sizes=None):
         lengths = regions["chrom"].map(chrom_sizes)
         if lengths.isna().any() or (regions["region_end"] > lengths).any():
             raise ValueError("candidate regions must lie within known chromosome lengths")
+        terminal = regions["region_end"].eq(lengths)
+    elif terminal_ends is not None:
+        lengths = regions["chrom"].map(terminal_ends)
+        if lengths.isna().any() or (regions["region_end"] > lengths).any():
+            raise ValueError("candidate regions must lie within the shortest chromosome lengths")
         terminal = regions["region_end"].eq(lengths)
     if ((regions["region_start"] % resolution_bp != 0)
             | ((regions["region_end"] % resolution_bp != 0) & ~terminal)).any():
@@ -256,8 +295,17 @@ def chromosome_is(track_index, chrom, settings, n_bins):
     return values
 
 
-def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
-                boundary=BoundaryStrengthSettings()):
+def output_rows(
+    regions,
+    settings,
+    track_a,
+    track_b,
+    bins_a,
+    bins_b,
+    comparison,
+    allow_terminal_end_mismatch=False,
+    boundary=BoundaryStrengthSettings(),
+):
     primary, preliminary, masks, analyses = [], [], [], []
     for _, region in regions.iterrows():
         clusters, region_masks, core_score_tracks = _event_rows_for_region(
@@ -326,7 +374,9 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
             clusters = pd.concat((clusters, recovered), ignore_index=True)
         summary = _coverage_summary(region, region_masks)
         for _, cluster in clusters.iterrows():
-            event_end = min(int(cluster["event_end"]), int(region["region_end"]))
+            event_end = int(cluster["event_end"])
+            if not allow_terminal_end_mismatch:
+                event_end = min(event_end, int(region["region_end"]))
             row = {
                 "comparison": comparison, "region_id": region["region_id"], "chrom": cluster["chrom"],
                 "event_start": int(cluster["event_start"]), "event_end": event_end,
@@ -366,8 +416,156 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
     masked = pd.DataFrame(sorted(set(masks)), columns=MASK_COLUMNS)
     return finish(primary), finish(preliminary), masked
 
+
+# ── caller v3 ────────────────────────────────────────────────────────────────
+
+def caller_settings(args, config):
+    """Mode, null parameters and gate; the command line may complete the configuration, not contradict it."""
+    from knn_background import sha256
+    configured = ebmg.parse_caller_settings(config, Path(args.config).resolve().parent)
+    section = config["is_change"]
+    mode = args.caller_mode or configured.mode
+    if "caller_mode" in section and mode != configured.mode:
+        raise ValueError("--caller-mode contradicts is_change.caller_mode")
+    options = {name: getattr(args, name) for name in (
+        "null_params_json", "meltron_tables", "gate_mode", "samples", "sample_units", "out_20kb", "out_evaluable_20kb")}
+    if mode != ebmg.CALLER_V3:
+        given = [f"--{name.replace('_', '-')}" for name, value in options.items() if value]
+        if given:
+            raise ValueError(f"{', '.join(given)} need caller_mode {ebmg.CALLER_V3}")
+        return ebmg.CallerSettings(mode)
+    path = args.null_params_json or configured.null_params_json
+    if not path:
+        raise ValueError(f"{ebmg.CALLER_V3} needs --null-params-json or is_change.ebmg_gls.null_params_json")
+    if configured.null_params_json and sha256(path) != sha256(configured.null_params_json):
+        raise ValueError("--null-params-json is not the file of is_change.ebmg_gls.null_params_json")
+    if args.gate_mode and "gate_mode" in (section.get("ebmg_gls") or {}) and args.gate_mode != configured.gate_mode:
+        raise ValueError("--gate-mode contradicts is_change.ebmg_gls.gate_mode")
+    if bool(args.samples) != bool(args.sample_units):
+        raise ValueError("--samples and --sample-units belong together")
+    return ebmg.CallerSettings(mode, str(path), args.gate_mode or configured.gate_mode)
+
+
+def v3_chromosomes(args, settings, track_a, track_b, sizes):
+    """Whole chromosomes of the pair with coverage and Meltron tracks."""
+    if settings.resolution_bp != ebmg.RESOLUTION or settings.scales_bp != ebmg.SCALES:
+        raise ValueError(f"{ebmg.CALLER_V3} is defined for 4 kb bins and its ten locked scales only")
+    present = {chrom for track in (track_a, track_b) for chrom, _ in track}
+    unknown = sorted(present - set(sizes))
+    if unknown:
+        raise ValueError(f"IS chromosomes without a cooler: {', '.join(unknown)}")
+    sizes = {chrom: size for chrom, size in sizes.items() if chrom in present}
+    coverage = ebmg.pair_coverage(args.cool_a, args.cool_b, sizes)
+    meltron = ebmg.project_meltron(args.meltron_tables, sizes) if args.meltron_tables else dict.fromkeys(sizes)
+    return {chrom: ebmg.ChromInput(
+        *(chromosome_is(track, chrom, settings, ebmg.n_bins(size)) for track in (track_a, track_b)),
+        coverage[chrom], meltron[chrom]) for chrom, size in sizes.items()}, sizes
+
+
+def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
+                   gate_mode="ebmg", allow_terminal_end_mismatch=False, boundary=BoundaryStrengthSettings()):
+    """Peaks of whole chromosomes, plus the broad shifts and masks of the candidate regions.
+
+    A peak is primary when the direction rule can judge it and agrees with the direction it was
+    called in. Otherwise it goes to the preliminary table, under the only other tier name that the
+    annotation steps know. A broad shift has no direction and no score, and it is
+    listed beside the peaks, so it cannot replace one. A peak outside every candidate region gets
+    region 0, because the regions are a Meltron filter that psi has replaced.
+    """
+    numeric = pd.api.types.is_numeric_dtype(regions["region_id"]) or regions.empty
+    outside = 0 if numeric else "outside"
+    if regions["region_id"].eq(outside).any():
+        raise ValueError(f"region_id {outside} is reserved for peaks outside the candidate regions")
+    peaks, report = ebmg.call_ebmg_gls_peaks(chroms, params, gate_mode)
+    rows, masks, summaries = [], [], {}
+    for _, region in regions.iterrows():
+        clusters, region_masks, _ = _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b)
+        masks.extend(region_masks)
+        summaries[region["region_id"]] = _coverage_summary(region, region_masks)
+        for _, cluster in clusters[clusters["event_type"].eq("broad_shift")].iterrows():
+            end = int(cluster["event_end"])
+            if not allow_terminal_end_mismatch:
+                end = min(end, int(region["region_end"]))
+            rows.append({
+                "region_id": region["region_id"], "chrom": cluster["chrom"], "event_start": int(cluster["event_start"]),
+                "event_end": end, "summit": np.nan, "is_change_type": "broad_shift",
+                "confidence_tier": cluster["confidence_tier"], "support_scale_bands": cluster["support_scale_bands"],
+                "support_scales": cluster["support_scales"],
+                "max_amplitude_percentile": cluster["max_amplitude_percentile"],
+                "max_transition_percentile": cluster["max_transition_percentile"],
+                "max_pulse_percentile": cluster["max_pulse_percentile"],
+                "broad_shift_length_bp": end - int(cluster["event_start"]), "discovery_mode": "original",
+                "original_summit": np.nan, "refinement_direction": np.nan, "refinement_support_scale_bands": "",
+                **blank_state()})
+    for peak in peaks.itertuples():
+        start = peak.bin * settings.resolution_bp
+        inside = regions[regions["chrom"].eq(peak.chrom) & regions["region_start"].le(start)
+                         & regions["region_end"].gt(start)]
+        state = summit_state(chroms[peak.chrom].is_a, chroms[peak.chrom].is_b, peak.bin, boundary.tau, boundary.delta)
+        agrees = state["direction_evaluable"] and np.sign(state["delta_bs"]) == peak.caller_direction
+        rows.append({
+            "region_id": inside["region_id"].iloc[0] if len(inside) else outside, "chrom": peak.chrom,
+            "event_start": start, "event_end": min(start + settings.resolution_bp, sizes[peak.chrom]), "summit": start,
+            "is_change_type": "ebmg_peak", "confidence_tier": "primary" if agrees else "single_band_preliminary",
+            "support_scale_bands": peak.support_scale_bands, "support_scales": peak.support_scales,
+            "max_amplitude_percentile": np.nan, "max_transition_percentile": np.nan, "max_pulse_percentile": np.nan,
+            "broad_shift_length_bp": 0, "discovery_mode": "ebmg_gls", "original_summit": start,
+            # As in v2 this names the shape of the IS change: a stronger boundary is a valley.
+            "refinement_direction": "valley" if peak.caller_direction > 0 else "peak",
+            "refinement_support_scale_bands": peak.support_scale_bands, **state,
+            **{name: getattr(peak, name) for name in ebmg.V3_COLUMNS}})
+    columns = PRIMARY_COLUMNS + list(ebmg.V3_COLUMNS)
+    frame = pd.DataFrame(rows, columns=columns).assign(
+        comparison=comparison, mask_status="clean", refinement_status="unchanged", rank_within_region=0)
+    frame["coverage_state_summary"] = frame["region_id"].map(summaries).fillna("outside_candidate_regions")
+    frame["summit_subbin_bp"] = frame["summit_subbin_bp"].astype("Int64")
+
+    def finish(part):
+        part = part.sort_values(["region_id", "locus_score", "chrom", "event_start"], kind="stable",
+                                ascending=[True, False, True, True], na_position="last").reset_index(drop=True)
+        part["rank_within_region"] = part.groupby("region_id", sort=False).cumcount() + 1
+        return part
+    primary = frame["confidence_tier"].eq("primary")
+    masked = pd.DataFrame(sorted(set(masks)), columns=MASK_COLUMNS)
+    return finish(frame[primary]), finish(frame[~primary]), masked, report
+
+
+def run_record_path(out_primary):
+    """The record that ties a v3 table to its null parameters; the provenance check reads it."""
+    return Path(out_primary).with_suffix(".ebmg.json")
+
+
+def write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes):
+    """20 kb inputs of locus_fdr.py, then the run record; without a record the run is unfinished."""
+    from compute_knn_empirical_pvalue import atomic_json
+    from knn_background import sha256
+    evaluable = report.pop("evaluable")
+    called = primary[primary["is_change_type"].ne("broad_shift") & primary["boundary_state"].ne("not_at_boundary")]
+    _write_together([table for table in (
+        (ebmg.project_to_20kb(called, sizes), args.out_20kb, True),
+        (ebmg.evaluable_20kb(evaluable, sizes), args.out_evaluable_20kb, False)) if table[1]])
+    meltron = args.meltron_tables or []
+    atomic_json({
+        "caller_mode": caller.mode, "gate_mode": caller.gate_mode,
+        "null_params_json": str(Path(caller.null_params_json).resolve()),
+        "null_params_sha256": sha256(caller.null_params_json), "null_exclusion_units": null_record["exclusion_units"],
+        "null_warnings": null_record["warnings"], "tuning_check": "pass" if args.samples else "not checked",
+        "code_sha256": {name: sha256(Path(__file__).with_name(name))
+                        for name in ("ebmg_gls_caller.py", "call_is_change_loci.py")},
+        "inputs": {str(Path(path).resolve()): sha256(path) for path in (args.is_a, args.is_b, *meltron)},
+        "outputs": {str(Path(path).resolve()): sha256(path) for path in (args.out_primary, args.out_preliminary)},
+        "counts": {"primary_peaks": int(primary["locus_score"].notna().sum()),
+                   "preliminary_peaks": int(preliminary["locus_score"].notna().sum()),
+                   "broad_shifts": int(sum(t["is_change_type"].eq("broad_shift").sum() for t in (primary, preliminary)))},
+        **report}, run_record_path(args.out_primary))
+
+
 def atomic_write(primary, preliminary, masked, paths):
-    tables = ((primary, paths[0], True), (preliminary, paths[1], True), (masked, paths[2], False))
+    _write_together(((primary, paths[0], True), (preliminary, paths[1], True), (masked, paths[2], False)))
+
+
+def _write_together(tables):
+    """Write every (table, path, header), then move all of them into place."""
     temporary = []
     try:
         for table, target, header in tables:
@@ -390,22 +588,63 @@ def main():
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
-    chrom_sizes = read_chrom_sizes(args.cool_a)
-    if chrom_sizes != read_chrom_sizes(args.cool_b):
-        raise ValueError("sample chromosome lengths disagree")
-    regions = read_regions(args.candidate_regions, settings.resolution_bp, chrom_sizes)
+    caller = caller_settings(args, config)
+    if args.allow_terminal_end_mismatch:
+        terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
+        regions = read_regions(
+            args.candidate_regions,
+            settings.resolution_bp,
+            terminal_ends=terminal_ends,
+        )
+    else:
+        chrom_sizes = read_chrom_sizes(args.cool_a)
+        if chrom_sizes != read_chrom_sizes(args.cool_b):
+            raise ValueError("sample chromosome lengths disagree")
+        regions = read_regions(args.candidate_regions, settings.resolution_bp, chrom_sizes)
     track_a = index_is_track(read_is_track(args.is_a, settings))
     track_b = index_is_track(read_is_track(args.is_b, settings))
     bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
     bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
-    primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison,
-                                               parse_boundary_strength(config))
-    if list(primary.columns) != PRIMARY_COLUMNS or list(preliminary.columns) != PRIMARY_COLUMNS:
+    boundary = parse_boundary_strength(config)
+    columns = PRIMARY_COLUMNS
+    if caller.mode == ebmg.CALLER_V3:
+        columns = PRIMARY_COLUMNS + list(ebmg.V3_COLUMNS)
+        params, null_record = ebmg.load_null_params(caller.null_params_json)
+        if args.samples:
+            from knn_background import read_sample_units, units_for
+            units = units_for(read_sample_units(args.sample_units), args.samples)
+            ebmg.refuse_overlap(null_record, units, "query accessions")
+        sizes = {}                       # the longer one where --allow-terminal-end-mismatch lets them differ
+        for path in (*args.cool_a, *args.cool_b):
+            for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
+                sizes[chrom] = max(sizes.get(chrom, 0), int(length))
+        chroms, sizes = v3_chromosomes(args, settings, track_a, track_b, sizes)
+        primary, preliminary, masked, report = output_rows_v3(
+            regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
+            gate_mode=caller.gate_mode, allow_terminal_end_mismatch=args.allow_terminal_end_mismatch, boundary=boundary,
+        )
+    else:
+        primary, preliminary, masked = output_rows(
+            regions,
+            settings,
+            track_a,
+            track_b,
+            bins_a,
+            bins_b,
+            comparison,
+            allow_terminal_end_mismatch=args.allow_terminal_end_mismatch,
+            boundary=boundary,
+        )
+    if list(primary.columns) != columns or list(preliminary.columns) != columns:
         raise AssertionError("invalid IS-change output schema")
     if list(masked.columns) != MASK_COLUMNS:
         raise AssertionError("invalid mask output schema")
     atomic_write(primary, preliminary, masked, (args.out_primary, args.out_preliminary, args.out_masked))
+    if caller.mode == ebmg.CALLER_V3:
+        write_v3_extras(args, caller, null_record, primary, preliminary, report, sizes)
+        for warning in (*null_record["warnings"], *report["warnings"]):
+            log(f"[WARN] {warning}", args.log)
     log(f"Wrote {len(primary)} primary, {len(preliminary)} preliminary, and {len(masked)} masked rows", args.log)
 
 
