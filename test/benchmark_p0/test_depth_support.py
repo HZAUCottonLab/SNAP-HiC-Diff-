@@ -295,6 +295,17 @@ def test_expected_chromosomes_from_yaml_or_list():
     assert len(thin_cool.read_expected_chroms(str(REPO / "config/chroms.yaml"))) == 26
 
 
+def test_measure_rejects_different_bin_sizes(genome, tmp_path):
+    paths = split_by_chromosome(genome, tmp_path / "split")
+    bins = cooler.binnify(pd.Series({"chr3": SIZES["chr3"]}), BIN * 2)
+    paths[-1] = tmp_path / "coarser.cool"
+    cooler.create_cooler(str(paths[-1]), bins, pd.DataFrame({"bin1_id": [0], "bin2_id": [1], "count": [1]}))
+    for path in paths:
+        write_weights(path)
+    with pytest.raises(ValueError, match="one fixed bin size"):
+        thin_cool.measure_sample("S", paths, paths, expected_chroms=list(SIZES))
+
+
 def test_real_hictk_balancing_converges(genome, tmp_path):
     if shutil.which("hictk") is None:
         pytest.skip("hictk is not on PATH")
@@ -324,6 +335,34 @@ def test_workflow_switches_the_extraction_rule(plan):
 
 
 # ── S5-ext: depth table and tiers ────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", ["off", "thin", "external"])
+def test_knn_depth_workflow(plan, tmp_path, mode):
+    import yaml
+    config = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    knn = config["knn_empirical_pvalue"]
+    if mode == "thin":
+        config["depth_matching"].update(enabled=True, target_cis_contacts=300_000_000)
+        knn["analysis_role"] = "confirmatory"
+    if mode == "external":
+        table = tmp_path / "depth input.tsv"
+        table.touch()
+        knn.update(depth_table=str(table), target_cis=300_000_000, analysis_role="exploratory")
+    pair = "H1398_vs_L134"
+    target = f"results/window_scales/r4000/w25/knn_empirical_pvalue/{pair}/{pair}.background.json"
+    code, rules, text = plan(config, target)
+    assert code == 0, text
+    assert "8kb" not in text and "knn_empirical_pvalue" in rules
+    assert ("collect_depth_table" in rules) == (mode == "thin")
+    if mode == "off":
+        assert "--depth-table" not in text and "--analysis-role" not in text and "--target-cis" not in text
+    else:
+        command = text.split("compute_knn_empirical_pvalue.py \\", 1)[-1]
+        assert "--depth-table" in command and "--target-cis 300000000" in command
+        assert f"--analysis-role {knn['analysis_role']}" in command
+        assert ("results/depth_table.tsv" if mode == "thin" else f"'{table}'") in command
+        if mode == "thin":
+            assert "depth/H1398.depth.json" in text and "depth/L134.depth.json" in text
 
 BACKGROUND = [(f"b{i}_rep1", f"b{i}_rep2") for i in range(6)]
 

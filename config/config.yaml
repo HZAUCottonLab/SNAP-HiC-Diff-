@@ -92,6 +92,11 @@ knn_empirical_pvalue:
   knn_k: 10000                      # upper limit; k = min(knn_k, max(1000, 2% of the background windows))
   background_mode: "knn"            # global_null compares with every background window (exploratory)
   sample_units: "config/benchmark_sample_units.tsv"   # sample_id -> exclusion_unit, looked up exactly
+  # With depth_matching enabled, null builds outdir/depth_table.tsv from all samples.
+  # Supply a complete table explicitly for backgrounds outside this manifest.
+  depth_table: null
+  analysis_role: exploratory       # confirmatory requires unpooled, matched whole-genome records
+  target_cis: null                 # inherits depth_matching.target_cis_contacts
   knn_metric: "euclidean"
   scaler: "robust"
   score_columns:

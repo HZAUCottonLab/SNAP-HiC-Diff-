@@ -18,6 +18,9 @@ def plan(tmp_path):
     work = tmp_path / "work"
     (work / "data").mkdir(parents=True)
     (work / "config").mkdir()
+    # Keep Snakefile-relative persistence (including .snakemake) in the fixture.
+    (work / "Snakefile").write_bytes((REPO / "Snakefile").read_bytes())
+    (work / "config/benchmark_sample_units.tsv").symlink_to(REPO / "config/benchmark_sample_units.tsv")
     for name in ("scripts", "rules", "env"):
         (work / name).symlink_to(REPO / name, target_is_directory=True)
     rows = []
@@ -39,7 +42,7 @@ def plan(tmp_path):
             Path(preset["file"]).touch()
         (work / "config" / "config.yaml").write_text(yaml.safe_dump(config))
         done = subprocess.run(
-            ["snakemake", "-n", "-p", "-s", str(REPO / "Snakefile"),
+            ["snakemake", "-n", "-p", "-s", "Snakefile",
              "--configfile", "config/config.yaml", "--", *targets],
             cwd=work, capture_output=True, text=True,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "XDG_CACHE_HOME": str(tmp_path / "cache")})

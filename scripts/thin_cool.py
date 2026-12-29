@@ -222,6 +222,13 @@ def publish(moves):
         raise
 
 
+def fixed_binsize(located):
+    binsizes = {cooler.Cooler(uri).binsize for uri in set(located.values())}
+    if len(binsizes) != 1 or None in binsizes:
+        raise ValueError("inputs must share one fixed bin size")
+    return binsizes.pop()
+
+
 def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms=None, threads=1, balance=True,
                 balanced_before=None, is_merged=False):
     """Write raw, balanced and depth files of one thinned sample; returns the depth record."""
@@ -242,9 +249,7 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
     before = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in located.items()}
     probability = thin_probability(sum(before.values()), target_cis)
     ignored = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in left_out.items()}
-    binsizes = {cooler.Cooler(uri).binsize for uri in located.values()}
-    if len(binsizes) != 1 or None in binsizes:
-        raise ValueError("inputs must share one fixed bin size")
+    binsize = fixed_binsize(located)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=out_dir, prefix=f".thin-{sample_id}-"))
@@ -273,7 +278,7 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
             if audits[chrom]["nan_weight_status"] == "FAIL":
                 raise ValueError(f"ERROR[NAN_WEIGHT_GROWTH] {sample_id} {chrom}: the share of bins without a weight "
                                  f"grew by {audits[chrom]['nan_weight_frac_increase']:.3f}")
-        record = _record(sample_id, inputs, depth, before, audits, binsizes.pop(), target_cis=int(target_cis),
+        record = _record(sample_id, inputs, depth, before, audits, binsize, target_cis=int(target_cis),
                          seed=int(seed), probability=probability, is_merged=is_merged, ignored=ignored)
         record["balance_command"] = shlex.join(balance_command("FILE", threads, "DIR")) if balance else None
         report = work / json_target.name
@@ -288,12 +293,13 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
 def measure_sample(sample_id, inputs, balanced, *, expected_chroms=None, is_merged=False):
     """Depth record of a sample that is not thinned."""
     located, left_out = locate_chromosomes(inputs, expected_chroms)
+    binsize = fixed_binsize(located)
     weights = locate_chromosomes(_expand(balanced), list(located))[0]
     depth = _depth(located)
     audits = {chrom: balance_audit(None, weights[chrom], chrom) for chrom in located}
     before = {chrom: entry["cis"] for chrom, entry in depth["by_chrom"].items()}
     ignored = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in left_out.items()}
-    return {**_record(sample_id, inputs, depth, before, audits, cooler.Cooler(str(inputs[0])).binsize,
+    return {**_record(sample_id, inputs, depth, before, audits, binsize,
                       target_cis=None, seed=None, probability=1, is_merged=is_merged, ignored=ignored),
             "balance_command": None}
 
