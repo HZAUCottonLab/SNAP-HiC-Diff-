@@ -675,6 +675,16 @@ def test_diagnostics_record_depth_mismatch_but_never_accept_pooled_queries(score
     assert "pooled" in error and output is None
 
 
+@pytest.mark.parametrize("genome_cis, message", [(1000, "no cis contacts"), (None, "DEPTH_BELOW_TARGET")])
+def test_an_empty_chromosome_is_a_clear_error(tmp_path, balanced, genome_cis, message):
+    empty = tmp_path / "empty.cool"
+    pixels = pd.DataFrame({"bin1_id": [], "bin2_id": [], "count": []}, dtype="int64")
+    cooler.create_cooler(str(empty), cooler.binnify(pd.Series({"chr1": SIZES["chr1"]}), BIN), pixels)
+    with pytest.raises(ValueError, match=message):
+        thin([empty], tmp_path / "out", target=100, genome_cis=genome_cis)
+    assert files_under(tmp_path / "out") == []
+
+
 def test_genome_cis_cannot_be_below_the_chromosome(genome, tmp_path, balanced):
     split = split_by_chromosome(genome, tmp_path / "split")
     with pytest.raises(ValueError, match="smaller"):

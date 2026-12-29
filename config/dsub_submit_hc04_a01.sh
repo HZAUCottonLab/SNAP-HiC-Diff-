@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Submit the HC04_A01 300M calibration (scripts/hc04_a01.py) as 162 Donau jobs.
-#   --dry-run   print every dsub command; writes nothing and needs no scheduler
-#   --submit    create the output folder and submit
+# Submit the HC04_A01 300M calibration (scripts/hc04_a01.py) as 182 Donau jobs.
+#   --dry-run   print every dsub command with placeholder job ids; writes nothing and needs no scheduler
+#   --submit    create the output folder, submit, and list all jobs in logs/dsub/submitted.tsv
 # A failed job blocks the jobs that depend on it. Its command can be submitted again as printed.
 set -euo pipefail
 
@@ -17,16 +17,19 @@ python="$(setting snaphic)/bin/python"
 samples=($(awk -F '\t' 'NR > 1 {print $1}' "$root/$(setting inventory)"))
 pairs=($(awk -F '\t' 'NR > 1 {print $1}' "$root/$(setting pairs)"))
 
-# submit NAME CPU DEPENDENCY ARGUMENTS...  sets job_id
+# One thread for Python itself: the libraries would otherwise start one per core of the node.
+stage_env="env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_MAX_THREADS=256 OMP_MAX_ACTIVE_LEVELS=1"
+placeholder=10000000
+
+# submit NAME CPU DEPENDENCY COMMAND  sets job_id
 submit() {
     local name="$1" cpus="$2" dependency="$3" message
-    shift 3
     local command=(dsub -n "hc04a01_$name" -q arm -aa -R "cpu=$cpus" -o "$out/logs/dsub/${name}_%J.log")
     [[ -z "$dependency" ]] || command+=(-D "$dependency")
-    command+=("$python -B $out/code/scripts/hc04_a01.py $*")
+    command+=("$4")
     if [[ "$mode" == --dry-run ]]; then
         printf 'dsub'; printf " '%s'" "${command[@]:1}"; printf '\n'
-        job_id="ID_$name"
+        job_id=$((++placeholder))
         return
     fi
     message="$("${command[@]}")"
@@ -34,7 +37,19 @@ submit() {
     job_id="${BASH_REMATCH[1]}"
     printf '%s\t%s\t%s\n' "$job_id" "$name" "$dependency" | tee -a "$out/logs/dsub/submitted.tsv"
 }
+# stage NAME CPU DEPENDENCY ARGUMENTS...  submits one stage of scripts/hc04_a01.py
+stage() { submit "$1" "$2" "$3" "$stage_env $python -B $out/code/scripts/hc04_a01.py ${*:4}"; }
 all_succeeded() { local list; list="$(printf '&&%s=SUCCEEDED' "$@")"; echo "${list:2}"; }
+
+# barriers PREFIX  replaces ids by one empty job per 8 of them, because dsub limits the length of -D
+barriers() {
+    local members=("${ids[@]}") first
+    ids=()
+    for ((first = 0; first < ${#members[@]}; first += 8)); do
+        submit "$1_bar_$((first / 8 + 1))" 1 "$(all_succeeded "${members[@]:first:8}")" true
+        ids+=("$job_id")
+    done
+}
 
 if [[ "$mode" == --submit ]]; then
     command -v dsub > /dev/null || { echo "dsub is not on PATH" >&2; exit 1; }
@@ -43,14 +58,16 @@ fi
 
 # Stage A: thin and balance, then one gate for all replicates.
 ids=()
-for sample in "${samples[@]}"; do submit "A_$sample" "$(cpu thin)" "" thin "$sample"; ids+=("$job_id"); done
-submit A_audit "$(cpu audit)" "$(all_succeeded "${ids[@]}")" audit
+for sample in "${samples[@]}"; do stage "A_$sample" "$(cpu thin)" "" thin "$sample"; ids+=("$job_id"); done
+barriers A
+stage A_audit "$(cpu audit)" "$(all_succeeded "${ids[@]}")" audit
 gate="$(all_succeeded "$job_id")"
 
 # Stage B: window metrics per pair; insulation per replicate, which is single-threaded and slow.
 ids=()
-for sample in "${samples[@]}"; do submit "B_IS_$sample" "$(cpu is)" "$gate" is "$sample"; ids+=("$job_id"); done
-for pair in "${pairs[@]}"; do submit "B_$pair" "$(cpu pair)" "$gate" pair "$pair"; ids+=("$job_id"); done
+for sample in "${samples[@]}"; do stage "B_IS_$sample" "$(cpu is)" "$gate" is "$sample"; ids+=("$job_id"); done
+for pair in "${pairs[@]}"; do stage "B_$pair" "$(cpu pair)" "$gate" pair "$pair"; ids+=("$job_id"); done
 
 # Stage C: pool, KNN, Meltron, candidate union and summary.
-submit C_final "$(cpu final)" "$(all_succeeded "${ids[@]}")" final
+barriers B
+stage C_final "$(cpu final)" "$(all_succeeded "${ids[@]}")" final

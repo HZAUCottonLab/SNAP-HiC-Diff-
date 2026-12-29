@@ -61,6 +61,27 @@ def without_scheduler(**extra):
     return {**os.environ, **extra}
 
 
+def check_job_graph(jobs):
+    """``jobs`` maps a job name to (job id, -D argument). Barriers keep every -D short but lose no job."""
+    names = {number: name for name, (number, _) in jobs.items()}
+    assert len(jobs) == len(names) == 64 + 8 + 1 + 64 + 32 + 12 + 1
+
+    def needs(name):
+        terms = [term.split("=") for term in jobs[name][1].split("&&") if term]
+        assert all(state == "SUCCEEDED" for _, state in terms)
+        return [names[number] for number, _ in terms]
+    assert all(len(needs(name)) <= 12 and len(dependency) <= 260 for name, (_, dependency) in jobs.items())
+    barriers = {stage: [f"{stage}_bar_{i}" for i in range(1, count + 1)] for stage, count in (("A", 8), ("B", 12))}
+    thin = [n for n in jobs if n.startswith("A_") and n != "A_audit" and n not in barriers["A"]]
+    stage_b = [n for n in jobs if n.startswith("B_") and n not in barriers["B"]]
+    assert len(thin) == 64 and len(stage_b) == 96 and sum(n.startswith("B_IS_") for n in stage_b) == 64
+    for last, stage, work in (("A_audit", "A", thin), ("C_final", "B", stage_b)):
+        assert sorted(needs(last)) == sorted(barriers[stage])
+        assert all(len(needs(barrier)) == 8 for barrier in barriers[stage])
+        assert sorted(n for barrier in needs(last) for n in needs(barrier)) == sorted(work)
+    assert all(needs(name) == [] for name in thin) and all(needs(name) == ["A_audit"] for name in stage_b)
+
+
 def test_dry_run_lists_every_job_and_writes_nothing():
     import hc04_a01 as pilot
     settings, pairs = pilot.load_plan()
@@ -68,17 +89,28 @@ def test_dry_run_lists_every_job_and_writes_nothing():
     done = subprocess.run(["bash", str(REPO / "config/dsub_submit_hc04_a01.sh"), "--dry-run"], check=True,
                           capture_output=True, text=True, env=without_scheduler(PATH="/usr/bin:/bin"))
     jobs = [shlex.split(line) for line in done.stdout.splitlines()]
-    assert len(jobs) == 64 + 1 + 64 + 32 + 1 and all(job[0] == "dsub" for job in jobs)
-    names = [job[job.index("-n") + 1] for job in jobs]
-    assert len(set(names)) == 162
-    for job in jobs:
+    assert len(jobs) == 182 and all(job[0] == "dsub" for job in jobs)
+    names = [job[job.index("-n") + 1].removeprefix("hc04a01_") for job in jobs]
+    # The placeholder ids count up in submission order and are as long as real ones.
+    check_job_graph({name: (str(10_000_000 + i), job[job.index("-D") + 1] if "-D" in job else "")
+                     for i, (name, job) in enumerate(zip(names, jobs), 1)})
+    cpus = {}
+    for name, job in zip(names, jobs):
         assert job[job.index("-q") + 1] == "arm" and "-aa" in job
         assert job[job.index("-o") + 1].startswith(settings["outdir"] + "/logs/dsub/")
-        assert f"{settings['outdir']}/code/scripts/hc04_a01.py" in job[-1]
+        kind = re.sub(r"_(H|L)\d.*|_\d+$", "", name)
+        cpus.setdefault(kind, set()).add(job[job.index("-R") + 1])
+        if "_bar_" in name:
+            assert job[-1] == "true"
+            continue
+        words = job[-1].split()
+        assert words[0] == "env" and f"{settings['outdir']}/code/scripts/hc04_a01.py" in words
+        before = words[:words.index(f"{settings['snaphic']}/bin/python")]
+        assert {"OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "NUMEXPR_MAX_THREADS=256",
+                "OMP_MAX_ACTIVE_LEVELS=1"} == set(before[1:])
         assert "call_is_change" not in job[-1] and "locus_fdr" not in job[-1]
-    cpus = {name.split("_", 2)[1] + ("_IS" if "_B_IS_" in name else ""): job[job.index("-R") + 1]
-            for name, job in zip(names, jobs) if name != "hc04a01_A_audit"}
-    assert cpus == {"A": "cpu=4", "B": "cpu=12", "B_IS": "cpu=5", "C": "cpu=16"}
+    assert cpus == {"A": {"cpu=4"}, "A_bar": {"cpu=1"}, "A_audit": {"cpu=1"}, "B_IS": {"cpu=5"}, "B": {"cpu=12"},
+                    "B_bar": {"cpu=1"}, "C_final": {"cpu=16"}}
     assert Path(settings["outdir"]).exists() == existed
     for arguments in ([], ["--dry-run", "--submit"], ["--sumbit"]):
         assert subprocess.run(["bash", str(REPO / "config/dsub_submit_hc04_a01.sh"), *arguments],
@@ -111,7 +143,7 @@ def test_submission_chains_the_stages(repository, tmp_path):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "dsub").write_text(f"""#!/usr/bin/env bash
-n=$(( $(cat {stub}/count 2> /dev/null || echo 1000) + 1 )); echo $n > {stub}/count
+n=$(( $(cat {stub}/count 2> /dev/null || echo 40000000) + 1 )); echo $n > {stub}/count
 echo "Submit job <$n> successfully."
 """)
     (stub / "dsub").chmod(0o755)
@@ -124,22 +156,12 @@ echo "Submit job <$n> successfully."
     done = subprocess.run(command, capture_output=True, text=True, env=environment)
     assert done.returncode == 0, done.stderr
     rows = [line.split("\t") for line in (out / "logs/dsub/submitted.tsv").read_text().splitlines()]
-    jobs = {name: (number, dependency) for number, name, dependency in rows}
-    assert len(rows) == len(jobs) == 162
-
-    def needs(name):
-        return set(jobs[name][1].split("&&"))
-    thin = {f"{number}=SUCCEEDED" for name, (number, _) in jobs.items() if name.startswith("A_") and name != "A_audit"}
-    stage_b = {f"{number}=SUCCEEDED" for name, (number, _) in jobs.items() if name.startswith("B_")}
-    assert len(thin) == 64 and len(stage_b) == 96
-    assert all(not jobs[name][1] for name in jobs if name.startswith("A_") and name != "A_audit")
-    assert needs("A_audit") == thin and needs("C_final") == stage_b
-    gate = {f"{jobs['A_audit'][0]}=SUCCEEDED"}
-    assert all(needs(name) == gate for name in jobs if name.startswith("B_"))
+    assert len(rows) == 182
+    check_job_graph({name: (number, dependency) for number, name, dependency in rows})
     assert (out / "code/scripts/hc04_a01.py").is_file() and len(list((out / "runs").iterdir())) == 64 + 32 + 1
     again = subprocess.run(command, capture_output=True, text=True, env=environment)
     assert again.returncode and "already exists" in again.stderr
-    assert (stub / "count").read_text().strip() == "1162"
+    assert (stub / "count").read_text().strip() == "40000182"
 
 
 @pytest.fixture

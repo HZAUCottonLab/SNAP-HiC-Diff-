@@ -261,6 +261,8 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
         raise ValueError("genome_cis is smaller than the cis contacts of the chromosome")
     probability = thin_probability(sum(before.values()) if genome_cis is None else genome_cis, target_cis)
     expected = target_cis if genome_cis is None else sum(before.values()) * probability
+    if expected <= 0:
+        raise ValueError(f"{', '.join(located)} has no cis contacts to thin")
     ignored = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in left_out.items()}
     binsize = fixed_binsize(located)
 
