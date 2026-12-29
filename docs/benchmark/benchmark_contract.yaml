@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.6
+  version: 1.1.7
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -550,13 +550,24 @@ candidate_gate:
         locus_fdr.py reads them from the .ebmg.json record beside each table and refuses a mismatch.
 
 v3_confirmation:
-  status: locked in v1.1.6, approved by the owner before any v3 run on these data; nothing here has been run
+  status: locked in v1.1.6, fold aggregation in v1.1.7, approved by the owner before any v3 run on these data; nothing here has been run
   rule: gates, thresholds and decision rules may not change after a v3 result on Gate A or Gate B data has been read
   exposed_data: [HCT116 RAD21 merged matrices, HCT116 chr19 of all replicates, Drosophila WT vs SF1 pilot]
   fixed_operating_points:
     top_200: used by these gates only; operating_points.top_k is unchanged
     matched_K: "K = min(n_v2, n_v3), capped at 200"
     ci: the 95% interval of ata.bootstrap
+  fold_aggregation:
+    folds: [call_rep1, call_rep2]
+    replace_v2_and_B2: >-
+      Per fold. call_rep1 and call_rep2 must each meet the call-count and A1_auprc conditions of replace_v2.i, as in B1.
+      One fold below a threshold fails the condition.
+    keep_psi_ii: >-
+      Two-fold mean, and no single-fold regression: the means must meet the call-count and A1_auprc conditions, and each
+      fold must also gain >= 0% calls and have A1_auprc (ebmg - 1d) >= -0.02.
+    E3: >-
+      A2, B3, matched_K and top_200 use the two-fold mean. Its 95% CI resamples the chromosome blocks jointly for both
+      folds (and for both arms of a paired difference), 1000 iterations of ata.bootstrap.
   gate_A:
     name: cotton_D_star_300M
     independence: independent species, whole genome
@@ -579,16 +590,16 @@ v3_confirmation:
     excluded_chromosomes: [chr19]
     D_star_human_cis_contacts: 300000000
     null_parameters_from: [GM12878_bio3_bio5, IMR90_bio1_bio2, HFFc6_bio1_bio2]
+    null_pairs_table: config/human_tuning_null_pairs.tsv
     never: any HCT116 library in the null parameters or in the background
     null_pair: HCT116_RAD21_UT_bio1_bio2
     checks:
       B1: default 20 kb peaks of call_rep1 and of call_rep2 each exceed those of the null pair
-      B2: "E2 at tau 0.1 minus matched background has a 95% CI above 0, with the full A5 grid reported, and A1_auprc exceeds v2"
+      B2: "E2 at tau 0.1 minus matched background has a 95% CI above 0, with the full A5 grid reported, and A1_auprc >= v2 + 0.03 in each fold"
       B3: "two-fold mean held-out boundary ATA E_minus_background at fixed top_200 has a 95% CI above 0"
     passes: B1 and B2 and B3
     waits_for:
       - thinning of all human pairs to D_star_human, then background, IS and Meltron
-      - a table of human null pairs with role tuning, because ebmg_gls_caller.py fit-null accepts registered tuning pairs only
   external_replication:
     data: Mouse_mESC_RAD21_UT_vs_IAA_MicroC
     role: before submission, once replicate matrices exist; does not block the confirmation of v3
@@ -599,22 +610,21 @@ v3_confirmation:
   decision_rules:
     replace_v2:
       requires: [gate_A passes, gate_B passes, both conditions below on gate_B]
-      i: "calls at equal_fpr 0.001 increase by >= 50% over v2, and A1_auprc increases by >= 0.03"
-      ii: "at matched_K, the paired held-out E3 E_minus_background (v3 - v2) has a 95% CI lower bound >= -0.05"
+      i: "in each of call_rep1 and call_rep2: calls at equal_fpr 0.001 increase by >= 50% over v2, and A1_auprc >= v2 + 0.03"
+      ii: "at matched_K, the two-fold mean paired held-out E3 E_minus_background (v3 - v2) has a 95% CI lower bound >= -0.05"
       thresholds: {min_call_gain: 0.50, min_auprc_gain: 0.03, e3_margin: -0.05}
       otherwise: v2 stays the default and v3 is reported as unconfirmed
     keep_psi:
       applies: only after replace_v2 holds
       requires: gate_A S6 LOO stays pass, and either condition below
-      i: "at fixed top_200, the paired E3 E_minus_background (ebmg - 1d) has a 95% CI above 0 on gate_B and a lower bound >= -0.05 on gate_A"
+      i: "at fixed top_200, the two-fold mean paired E3 E_minus_background (ebmg - 1d) has a 95% CI above 0 on gate_B and a lower bound >= -0.05 on gate_A"
       ii: >-
-        On gate_B, ebmg gives >= 20% more calls than 1d_only at equal_fpr 0.001, and at top_200 the paired E3
-        (ebmg - 1d) has a CI lower bound >= -0.05 and A1_auprc (ebmg - 1d) >= -0.01
+        On gate_B, ebmg gives >= 20% more calls than 1d_only at equal_fpr 0.001 and A1_auprc (ebmg - 1d) >= -0.01, both
+        as two-fold means; each fold alone has a call gain >= 0% and A1_auprc (ebmg - 1d) >= -0.02; and at top_200 the
+        two-fold mean paired E3 (ebmg - 1d) has a CI lower bound >= -0.05
       thresholds: {min_call_gain: 0.20, min_auprc_change: -0.01, e3_margin: -0.05}
+      per_fold_thresholds: {min_call_gain: 0.0, min_auprc_change: -0.02}
       otherwise: gate_mode 1d_only (psi = 1)
-  open_before_first_run: >-
-    The rules do not say how the two folds of gate_B combine for call counts and A1_auprc (each fold, or their mean).
-    The owner fixes this before the first v3 run.
 
 background:
   status: locked
@@ -1055,3 +1065,11 @@ changelog:
       parameters of calibration and query; v3 provenance reports were accepted without current code hashes; and
       processes started by a tool could outlive it. No default, call, threshold or score of v2 or of another tool changes,
       and no real data was run for this version.
+  - version: 1.1.7
+    date: 2026-12-29
+    approved_by: owner, by dispatch of task_8fce22c4c891
+    note: >-
+      Fixes how the two folds combine in v3_confirmation, which v1.1.6 had left open, and registers the three human tuning
+      pairs. replace_v2.i and B2 hold in each fold; B2 now asks for A1_auprc >= v2 + 0.03, not only above v2. keep_psi.ii
+      uses the two-fold mean and allows no regression in a single fold. E3 uses the two-fold mean with one joint block
+      bootstrap. Written before any v3 run on Gate A or Gate B data. No code, call or score changes.

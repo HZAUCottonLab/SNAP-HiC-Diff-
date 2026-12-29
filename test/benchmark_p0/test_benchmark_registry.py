@@ -79,11 +79,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_6():
+def test_the_contract_and_the_specification_are_both_v1_1_7():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.6"
-    assert "- 版本：1.1.6" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.7"
+    assert "- 版本：1.1.7" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -189,7 +189,23 @@ def test_v1_1_6_confirmation_gates_are_locked(rows):
     replace, keep = plan["decision_rules"]["replace_v2"], plan["decision_rules"]["keep_psi"]
     assert replace["thresholds"] == {"min_call_gain": 0.50, "min_auprc_gain": 0.03, "e3_margin": -0.05}
     assert keep["thresholds"] == {"min_call_gain": 0.20, "min_auprc_change": -0.01, "e3_margin": -0.05}
+    assert keep["per_fold_thresholds"] == {"min_call_gain": 0.0, "min_auprc_change": -0.02}
+    folds = plan["fold_aggregation"]
+    assert "open_before_first_run" not in plan and folds["folds"] == ["call_rep1", "call_rep2"]
+    assert folds["replace_v2_and_B2"].startswith("Per fold") and folds["keep_psi_ii"].startswith("Two-fold mean")
+    assert "0.03 in each fold" in human["checks"]["B2"] and "two-fold mean" in folds["E3"]
     assert keep["otherwise"].startswith("gate_mode 1d_only") and "does not block" in plan["external_replication"]["role"]
+
+
+def test_the_human_tuning_table_is_the_null_of_gate_b(rows):
+    from locus_fdr import read_null_pairs
+    gate = CONTRACT["v3_confirmation"]["gate_B"]
+    table = read_null_pairs(REPO / gate["null_pairs_table"], kb.read_sample_units(TABLE))
+    assert list(table["pair_id"]) == gate["null_parameters_from"] and set(table["role"]) == {"tuning"}
+    known = {pair["id"]: pair for pair in HUMAN["registered_pairs"]}
+    for row in table.itertuples():
+        assert libraries(rows[row.sample_a]) == known[row.pair_id]["a"]
+        assert libraries(rows[row.sample_b]) == known[row.pair_id]["b"]
 
 
 def test_the_contract_screen_matches_the_configuration():

@@ -1,6 +1,6 @@
 # EBMG-GLS v3 找峰器规格
 
-- 配套契约：`docs/benchmark/benchmark_contract.yaml` 1.1.6，条目 `tools.SNAP-HiC-Diff.v3_ebmg_gls`、`tools.SNAP-HiC-Diff_1D`、`v3_confirmation`。两份文件冲突时以契约为准。
+- 配套契约：`docs/benchmark/benchmark_contract.yaml` 1.1.7，条目 `tools.SNAP-HiC-Diff.v3_ebmg_gls`、`tools.SNAP-HiC-Diff_1D`、`v3_confirmation`。两份文件冲突时以契约为准。
 - 实现：`scripts/ebmg_gls_caller.py`（算法与零参数拟合）、`scripts/call_is_change_loci.py`（命令行）、`scripts/locus_fdr.py`（S6）。
 - 状态：**候选，未确认**。默认找峰器仍是 `v2_region_percentile`。本版没有在真实数据上运行过 v3。
 - 标记：**[规定]** 实现必须照做；**[合成]** 只在合成数据上验证；**[已曝光]** 来自人 chr19 试点，只作诊断。
@@ -228,15 +228,15 @@ is_change:
 | 检查 | 条件 |
 |---|---|
 | B1 | `call_rep1` 和 `call_rep2` 的默认 20 kb 峰数都大于 `HCT116_UT_bio1_vs_bio2` 零对照 |
-| B2 | E2（τ = 0.1）减背景的 95% CI > 0，并报告完整 A5 网格；且 `A1_auprc` 高于 v2 |
+| B2 | E2（τ = 0.1）减背景的 95% CI > 0，并报告完整 A5 网格；且两折各自满足 `A1_auprc` ≥ v2 + 0.03 |
 | B3 | 固定 top_200，双折平均留出边界 ATA 的 `E_minus_background` 95% CI > 0 |
 
 ### 12.3 规则一：是否用 v3 替换 v2
 
 关口 A、B 都通过，并且在关口 B 上同时满足：
 
-1. `equal_fpr_0.001` 检出数比 v2 增加 ≥ 50%，且 `A1_auprc` 增加 ≥ 0.03。
-2. 在 K = min(n_v2, n_v3)（上限 200）处，配对留出 E3 的 `E_minus_background(v3 − v2)` 95% CI 下界 ≥ −0.05（非劣效）。
+1. **逐折判定**：`call_rep1` 和 `call_rep2` 各自满足 `equal_fpr_0.001` 检出数比 v2 增加 ≥ 50%，且 `A1_auprc` ≥ v2 + 0.03。任一折不达标即不通过。
+2. 在 K = min(n_v2, n_v3)（上限 200）处，双折平均的配对留出 E3 的 `E_minus_background(v3 − v2)` 95% CI 下界 ≥ −0.05（非劣效）。
 
 否则默认仍为 v2，v3 报告为未确认。
 
@@ -244,10 +244,15 @@ is_change:
 
 只在规则一成立后使用。关口 A 的 S6 留一检查须仍为 `pass`，并满足下列之一：
 
-1. 固定 top_200，配对 E3 的 `E_minus_background(ebmg − 1d)` 在关口 B 的 95% CI > 0，在关口 A 的下界 ≥ −0.05。
-2. 在关口 B，`equal_fpr_0.001` 下 `ebmg` 的检出数比 `1d_only` 多 ≥ 20%；且在 top_200 处，配对 E3 差值的 CI 下界 ≥ −0.05，`A1_auprc(ebmg − 1d)` ≥ −0.01。
+1. 固定 top_200，双折平均配对 E3 的 `E_minus_background(ebmg − 1d)` 在关口 B 的 95% CI > 0，在关口 A 的下界 ≥ −0.05。
+2. 在关口 B 同时满足：
+   - **双折平均**：`equal_fpr_0.001` 下 `ebmg` 的检出数比 `1d_only` 多 ≥ 20%，且 `A1_auprc(ebmg − 1d)` ≥ −0.01；
+   - **单折不退步**：每一折的检出数增幅 ≥ 0%，且 `A1_auprc(ebmg − 1d)` ≥ −0.02；
+   - top_200 处双折平均配对 E3 差值的 CI 下界 ≥ −0.05。
 
 否则默认采用 `gate_mode = "1d_only"`（ψ ≡ 1）。
+
+E3 的所有判定（A2、B3、`matched_K`、`top_200`）都用双折平均。95% CI 对两折（配对时也对两个方法）联合重抽染色体区块，迭代 1,000 次。
 
 ### 12.5 外部重复：小鼠 dRAD21 Micro-C
 
@@ -255,6 +260,5 @@ is_change:
 
 ### 12.6 运行前还缺什么
 
-- **负责人须明确折间合并方式。** 规则没有说明关口 B 的检出数和 `A1_auprc` 是每一折都要达标，还是取两折平均。
 - 棉花：背景池在 $D^*$ 重建，再补跑 32 对的 IS 和 Meltron。
-- 人：所有对抽稀到 300M，再计算背景、IS 和 Meltron；并登记一张 `role = tuning` 的人零对照表，因为 `fit-null` 只接受已登记的调参对。
+- 人：所有对抽稀到 300M，再计算背景、IS 和 Meltron。零对照表已登记：`config/human_tuning_null_pairs.tsv`（1.1.7）。
