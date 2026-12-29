@@ -30,11 +30,13 @@ SCORE_COLUMN = {"decondensation": "melting_score", "condensation": "compaction_s
 
 
 def r_environment(rscript):
-    """Return an environment without thread caps, led by the chosen Rscript."""
+    """Allow Meltron to set data.table threads independently of the BLAS thread pool."""
     env = {
         key: value for key, value in os.environ.items()
         if not key.startswith(("OMP_", "R_DATATABLE_"))
     }
+    # Without OMP_NUM_THREADS, the R environment can start one OpenBLAS thread per host CPU.
+    env["OPENBLAS_NUM_THREADS"] = "1"
     env["PATH"] = f"{Path(rscript).parent}{os.pathsep}{env['PATH']}"
     return env
 

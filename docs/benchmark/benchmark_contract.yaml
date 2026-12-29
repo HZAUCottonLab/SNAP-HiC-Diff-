@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.3
+  version: 1.1.4
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -60,9 +60,25 @@ tools:
     native_unit: domain_interval
     enters: [boundary_primary_derived, domain_secondary]
     ranking_score: "-log10(BH-adjusted p)"
+    input: >-
+      Test each distinct A/B union interval with at least 10 bins once. Write a BED header because loadtads
+      skips the first line. Use --hicnorm weight and the scratch symlinks in environment.diffdomain_isolation.
     ties: >-
       raw p, then the raw Tracy-Widom statistic (output column 5) in descending order, then genomic coordinate.
       p is a decreasing function of the statistic and underflows to 0 above about 13.6.
+    empty_subdiagonal:
+      upstream_bug: >-
+        diffdomain_py3 0.2.2, utils.py normDiffbyMeanSD: np.max over a diagonal without a finite value raises
+        "ValueError: zero-size array to reduction operation maximum which has no identity" and aborts dvsd multiple
+      rule: >-
+        Retry only when the current dvsd multiple traceback identifies normDiffbyMeanSD and ends with this
+        exact error. Run the unmodified upstream test separately for each domain. Mark this exception with
+        pvalue NaN and status empty_subdiagonal_error. Keep native missing values separate as no_pvalue.
+        Apply BH once over all valid p-values. Any other exception fails the cell. Charge both runs.
+      recorded: [total_domains, failed_domains, failed_domain_ids, domains_without_p, tested_one_by_one, domain_status.tsv]
+      counts: >-
+        total_domains counts eligible intervals after the 10-bin minimum. failed_domains counts only the
+        isolated exceptions. domains_without_p counts native missing values separately.
     direction: "boundary rows: derived_common_rule at each endpoint; domain rows: domain_direction_rule"
   hicDifferentialTAD:
     native_unit: domain_interval
@@ -73,6 +89,13 @@ tools:
     requirement: >-
       equal total cis contacts in both matrices; the adapter checks the ratio on the chromosomes of the run and
       records an error above max_cis_depth_ratio (see depth_matching.single_chromosome_check)
+    threads:
+      value: 1
+      upstream_bug: >-
+        hicexplorer 3.7.6, hicDifferentialTAD.py:335-434: on a chromosome with fewer TADs than threads the tool drops
+        to one thread but keeps the result buffers of the previous chromosome, so rows are repeated and others are lost
+      check: row count and interval coordinates must match the input TADs for each target, otherwise the cell fails
+      recorded: [threads, thread_workaround]
   TADCompare:
     native_unit: boundary_point
     enters: [boundary_primary, domain_secondary_derived]
@@ -140,7 +163,10 @@ tools:
 tool_common_rules:
   parameters: documented defaults unless a value is listed here; every value is written to the run manifest
   outcome_required: every tool x comparison cell holds a result or a recorded failure reason
-  domain_input: "union of A and B TADs, identical for DiffDomain and hicDifferentialTAD; both directions tested, then BH once"
+  domain_input: >-
+    The same neutral A and B TADs supply both tools. DiffDomain tests the distinct union.
+    hicDifferentialTAD requires non-overlapping neighbours, so it tests the A and B lists separately,
+    with their respective samples as targets, then applies BH once across both directions.
   domain_input_caller:
     tool: hicFindTADs
     version: 3.7.6
@@ -392,9 +418,13 @@ samples:
     forbidden_source: attrs sum of a genome-wide .cool or .mcool, which also counts trans contacts
     downsampling_probability: one value D_target / D_genome for all chromosomes of a sample; per_chrom scope excepted
     common_depth_D_star:
-      status: proposed; waits for confirmation by Home
+      status: cotton target recorded in v1.1.4 for S7, background rebuild still blocked
       cotton_cis_contacts: 300000000
-      effect: 32 of 36 accessions and all 6 tuning accessions stay; 24 calibration pairs remain for H1398_vs_L134
+      implementation: >-
+        scripts/thin_cool.py and rules/thin_extract.smk use one keep probability per sample, seed each chromosome
+        from SHA-256 of (snap-thin-v1, sample_id, target_cis, seed, chrom), then repeat ICE.
+        depth_matching in config/config.yaml is off by default and has no default target.
+      effect: 32 of 36 accessions remain, including 6 tuning and 26 calibration pairs, 24 after excluding H1398 and L134
       scope: cotton only; other species need their own value, set per species or per evaluable Mb
     max_cis_depth_ratio: 1.10
     scopes:
@@ -410,7 +440,7 @@ samples:
     pilot_common_targets:
       human_chr19: {scope: per_chrom, cis_contacts: 12047421, set_by: HCT116_RAD21_UT_bio2}
       drosophila_genome: {scope: genome_wide, cis_contacts: 194401551, set_by: WT1}
-    random_stream: "from (seed, file name, chromosome), so a library is thinned identically in every comparison"
+    random_stream: "The pilot uses (seed, file name, chromosome) per library. S7 uses the sample key in common_depth_D_star."
     single_chromosome_check:
       reason: one genome-wide probability does not equalise a single chromosome when karyotype or coverage differ
       measured: 2026-12-28, chr19, read-only, raw 4 kb counts thinned in memory with seed 11, default target (shallower sample)
@@ -443,7 +473,23 @@ candidate_gate:
     n_tests: windows of the comparison and scale with at least one finite KNN p-value, from *_screen.json
     score_threshold: 5.0
     meaning: descriptive filter, not a valid p-value; never write that a window is Meltron significant
-  locus_level_confirmation: open; the confirmatory FDR is not part of v1.1.3
+  locus_level_confirmation:
+    status: implemented in v1.1.4, calibration pending, unused in the v1.1.3 pilot
+    implementation: scripts/locus_fdr.py
+    test_unit: evaluable 20 kb bin x direction. A unit without a call keeps p = 1 and stays in the denominator
+    single_fold: BH
+    two_fold: adaFilter (doi 10.1214/21-AOS2139)
+    rho: median pairwise Spearman correlation of dense absolute delta_bs tracks over shared bins of null pairs
+    f_pseudo: >-
+      Fraction of all B * (B - 1) ordered pairs of distinct null pairs with at least one adaFilter discovery.
+      Calibrate on the remaining pairs. Only fold 2 and its null use the same-direction one-bin neighbourhood.
+    fallback:
+      method: BH on max(p1, p2)
+      triggers: ["rho >= 0.25", "f_pseudo > 0.10"]
+      rule: either trigger or an undefined diagnostic selects the fallback
+    method_choice: fixed by calibrate before a query is read
+    min_null_pairs: 21  # fewer pairs, a failed leave-one-out gate or a missing pair make a result provisional
+    null_pairs: config/confirmatory_null_pairs.tsv
 
 background:
   status: locked
@@ -471,6 +517,17 @@ background:
   support_check:
     covariates: [EC, IB, SP]
     rule: ">= 95% of query windows inside the background 1st-99th percentile of every covariate"
+    depth_and_distance:
+      implementation: depth_tier and support_tier in scripts/knn_background.py
+      status: limits provisional until the held-out null pairs are scored
+      rho: geometric mean of the two query cis densities per evaluable Mb over the median of distinct background pair densities
+      rho_pass: [0.90, 1.10]
+      rho_conditional: [0.80, 1.25]
+      max_pair_ratio: 1.10
+      joint_in_box_pass: 0.90
+      distance_ratio: {metrics: [R, R_95], pass: 1.5, conditional: 2.5}
+      tier: the worst tier of all checks, with every reason listed
+      without_depth_table: rho is unknown and the tier is at most CONDITIONAL
   tiers:
     PASS: all minima met, >= 6 pairs, support check met, held-out null calibration passes
     CONDITIONAL: ">= 3 pairs and window minima met; p-values labelled provisional"
@@ -776,7 +833,10 @@ gates:
     owner: codex
     auditor: antigravity
     checks:
-      - LOO sample overlap is 0 and 35 pairs remain (34 for H1398_vs_L134)
+      - >-
+        LOO sample overlap is 0. Verify 35 remaining pairs (34 for H1398_vs_L134) in the 36-pair source inventory.
+        At cotton D_star, account for all 32 depth-eligible pairs and report the exclusions separately.
+        S6 excludes the 6 tuning pairs, leaving 24 calibration pairs for H1398_vs_L134.
       - "held-out null P(p <= 0.05) between 0.03 and 0.07 per metric and scale"
       - "joint P(any of the 5 metrics p <= 0.05) reported per scale; above 0.15 it goes to amendment_policy (min-P or Holm)"
       - background tier recorded; delta_threshold fixed from null data; tau stays 0.1
@@ -839,3 +899,13 @@ changelog:
       external null pair for the human CHESS thresholds. Implementation choices that follow from these: one common
       target per pilot arm, one random stream per library, and the three Drosophila null pairs that reach the common
       depth as CHESS references. Only contact totals were read.
+  - version: 1.1.4
+    date: 2026-12-29
+    approved_by: tianshu_coordinator, by dispatch of task_687893d8e65d
+    note: >-
+      Adds three changes by Home: S7 thinning to one genome-wide cis depth (thin_cool.py, D_star = 300M for cotton),
+      S5-ext depth, joint support and neighbour distance tiers (depth_tier, support_tier), and S6 locus-level FDR
+      (locus_fdr.py, adaFilter with BH on max p after either of two triggers). The v1.1.3 Stage 2 pilot reported
+      failures for DiffDomain in 6 of 6 cells and hicDifferentialTAD in 3 of 3 Drosophila cells. This amendment
+      follows that exposure. It isolates DiffDomain empty subdiagonals and sets hicDifferentialTAD to one thread.
+      Caller thresholds and the original pilot tables stay unchanged. Re-run all affected tools before using their results.

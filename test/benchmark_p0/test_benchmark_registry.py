@@ -79,10 +79,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_3():
+def test_the_contract_and_the_specification_are_both_v1_1_4():
+    from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.3"
-    assert "- 版本：1.1.3" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.4"
+    assert "- 版本：1.1.4" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -113,6 +114,31 @@ def test_v1_1_3_locks():
     needed = targets["drosophila_genome"]["cis_contacts"] / 1.10 / 1e6
     deep = [pair["exclusion_unit"] for pair in FLY["registered_pairs"] if min(pair["cis_contacts_m"]) >= needed]
     assert chess["drosophila_wt_vs_sf1"]["reference_pairs"] == deep == ["Dfd_3Ins", "Scr_DTE", "AntpDTE1"]
+
+
+def test_v1_1_4_locks_match_the_code():
+    import locus_fdr
+    from benchmark.adapters import diffdomain_isolate, hicdifferentialtad_adapter
+    limits = CONTRACT["background"]["support_check"]["depth_and_distance"]
+    assert tuple(limits["rho_pass"]) == kb.RHO_PASS
+    assert tuple(limits["rho_conditional"]) == kb.RHO_CONDITIONAL
+    assert limits["max_pair_ratio"] == kb.MAX_PAIR_RATIO
+    assert limits["joint_in_box_pass"] == kb.MIN_JOINT_IN_BOX
+    assert limits["distance_ratio"]["pass"] == kb.R_PASS
+    assert limits["distance_ratio"]["conditional"] == kb.R_CONDITIONAL
+    locus = CONTRACT["candidate_gate"]["locus_level_confirmation"]
+    assert locus["min_null_pairs"] == locus_fdr.MIN_PAIRS
+    assert (locus_fdr.RHO_FALLBACK, locus_fdr.PSEUDO_FALLBACK) == (0.25, 0.10)
+    assert locus["two_fold"].startswith("adaFilter") and "ordered" in locus["f_pseudo"]
+    assert locus["fallback"]["method"] == "BH on max(p1, p2)"
+    assert locus["fallback"]["triggers"] == ["rho >= 0.25", "f_pseudo > 0.10"]
+    assert CONTRACT["samples"]["depth_matching"]["common_depth_D_star"]["cotton_cis_contacts"] == 300_000_000
+    tools = CONTRACT["tools"]
+    assert tools["hicDifferentialTAD"]["threads"]["value"] == hicdifferentialtad_adapter.THREADS == 1
+    workaround = tools["DiffDomain"]["empty_subdiagonal"]
+    assert diffdomain_isolate.EMPTY_MESSAGE in workaround["upstream_bug"]
+    assert diffdomain_isolate.EMPTY_STATUS in workaround["rule"]
+    assert {"failed_domains", "total_domains"} <= set(workaround["recorded"])
 
 
 def test_the_contract_screen_matches_the_configuration():

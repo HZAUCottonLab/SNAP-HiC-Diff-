@@ -4,7 +4,8 @@
 The tool compares each TAD with its left and right neighbour in the list and stops with a
 TypeError when TADs overlap or nest, which the A/B union always does. The TADs of each
 sample are therefore tested as their own list, with that sample as the target, and BH is
-applied once over both directions. Rows of *_rejected.diff_tad ARE the differential TADs.
+applied once over both directions. It always runs on one thread (THREAD_NOTE).
+Rows of *_rejected.diff_tad ARE the differential TADs.
 """
 from pathlib import Path
 import sys
@@ -26,6 +27,9 @@ RESOLUTION = 20000
 ALPHA = 0.05
 P_COLUMNS = ["p_left", "p_right", "p_intra"]
 W_COLUMNS = ["w_left", "w_right", "w_intra"]
+THREADS = 1
+THREAD_NOTE = ("hicDifferentialTAD 3.7.6 reuses stale result buffers from the previous chromosome when it "
+               "reduces the thread count on a chromosome with fewer TADs than threads (hicDifferentialTAD.py:335-434)")
 OUTPUT_COLUMNS = ["chrom", "start", "end", "name", "tad_score", "strand", *P_COLUMNS, *W_COLUMNS]
 
 
@@ -55,6 +59,18 @@ def scored(table):
     return table
 
 
+def check_domains(part, domains, target):
+    """Check completeness before filtering or combining the two directions."""
+    if len(part) != len(domains):
+        raise ToolFailure("error", 1, f"hicDifferentialTAD returned {len(part)} of {len(domains)} {target} TADs")
+    # Accepted and rejected rows can be reordered. A repeated row can also mask a missing one.
+    coords = ["chrom", "start", "end"]
+    actual = pd.MultiIndex.from_frame(part[coords]).sort_values()
+    expected = pd.MultiIndex.from_frame(domains[coords]).sort_values()
+    if not actual.equals(expected):
+        raise ToolFailure("error", 1, f"hicDifferentialTAD returned mismatched {target} TAD coordinates")
+
+
 def run(context):
     depth = {label: base.cis_total(context, label) for label in base.SAMPLES}
     limit = load_contract()["samples"]["depth_matching"]["max_cis_depth_ratio"]
@@ -71,10 +87,9 @@ def run(context):
         prefix = context.scratch / f"target_{target}"
         context.run(["hicDifferentialTAD", "-tm", context.uri(target, RESOLUTION), "-cm",
                      context.uri(control, RESOLUTION), "-td", bed, "-o", prefix, "-p", ALPHA, "-m", "all",
-                     "-mr", "one", "-t", context.cpus])
+                     "-mr", "one", "-t", THREADS])
         part = parse(prefix)
-        if len(part) != len(domains):
-            raise ToolFailure("error", 1, f"hicDifferentialTAD returned {len(part)} of {len(domains)} {target} TADs")
+        check_domains(part, domains, target)
         parts.append(part)
     if not parts:
         raise ToolFailure("error", 1, "hicFindTADs found no TAD in either sample")
@@ -82,6 +97,7 @@ def run(context):
     # An interval present in both samples was tested twice; the schema keeps its best row.
     table = table.merge(tads["union"], on=["chrom", "start", "end"], how="left", validate="many_to_one")
     parameters = {"resolution": RESOLUTION, "pvalue": ALPHA, "mode": "all", "modeReject": "one",
+                  "threads": THREADS, "thread_workaround": THREAD_NOTE,
                   "neutral_tads": neutral_tads.settings(context.parameters.get("neutral_tads")),
                   "cis_contacts": depth, "tests": len(table), "p_below_double": int((table["pvalue"] == 0).sum())}
     return neutral_tads.domain_result(context, tads, table, base.package_version("hicexplorer"), parameters)

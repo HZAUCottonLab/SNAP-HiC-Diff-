@@ -1,6 +1,6 @@
 # P0 修复与背景池规格
 
-- 版本：1.1.3。1.1.0 关闭 Gate 0 审计的 B1–B8（第 11 节）；1.1.1 加入 Meltron 修复、KNN 初筛、顺式深度口径和外部样本登记（第 12 节）。1.1.2 锁定试点前的五项修订（第 13 节）。1.1.3 锁定试点启动设置（第 14 节）。前文与后面的章节不一致时，以后面的章节为准。
+- 版本：1.1.4。1.1.0 关闭 Gate 0 审计的 B1–B8（第 11 节）；1.1.1 加入 Meltron 修复、KNN 初筛、顺式深度口径和外部样本登记（第 12 节）。1.1.2 锁定试点前的五项修订（第 13 节）。1.1.3 锁定试点启动设置（第 14 节）。1.1.4 合入 S5 扩展、S6、S7，并绕开两个上游缺陷（第 15 节）。前文与后面的章节不一致时，以后面的章节为准。
 - 基准提交：`a09cc62`；行号均以此为准。
 - 配套契约：`docs/benchmark/benchmark_contract.yaml`。两份文件冲突时以契约为准，并上报天枢。
 - 分工：Codex 按 TDD 实现（先提交失败测试），Antigravity 用自己的脚本审计。
@@ -991,3 +991,36 @@ candidate_screen: {pvalue_threshold: 0.05, min_metrics: 1}   # 唯一来源
 
 - 人：`HFFc6 bio1 vs bio2`，抽稀到 HCT116 的共同深度。只有一对，无法估计对间差异。
 - 果蝇：`Dfd_3Ins`、`Scr_DTE`、`AntpDTE1`。另外三对达不到共同深度的 1/1.10，不使用。
+
+## 15. 1.1.4 的变更
+
+本次修订发生在查看 1.1.3 试点结果之后。所有工具的判定阈值保持不变，原试点表保留报错记录。按修订规则，受影响的工具要重跑后才能使用其结果。
+
+### 15.1 合入 Home 的三项实现 [规定]
+
+| 项 | 实现 | 要点 |
+|---|---|---|
+| S7 | `scripts/thin_cool.py`、`rules/thin_extract.smk` | 棉花 D* = 300M 顺式接触。每个样本用一个保留概率，各染色体用独立随机流，抽稀后重新 ICE。默认关闭，启用时须显式给出目标深度 |
+| S5-ext | `scripts/knn_background.py` 的 `depth_tier`、`support_tier` | 深度比 ρ 在 0.90–1.10 为 PASS，超出该区间但在 0.80–1.25 内为 CONDITIONAL。R 与 R_95 ≤ 1.5 为 PASS，超过 1.5 但 ≤ 2.5 为 CONDITIONAL。上述指标再越界为 FAIL。两样本深度比 > 1.10、joint_in_box < 0.90 或缺少深度表时至多为 CONDITIONAL。各项取最差等级 |
+| S6 | `scripts/locus_fdr.py` | 每个可评估的 20 kb bin 按方向检验，未检出的单元取 p = 1 并保留在分母中。单折用 BH，双折由 `calibrate` 在读取查询前选定方法 |
+
+棉花的 36 对原始重复中有 32 对达到 D*。`config/confirmatory_null_pairs.tsv` 列出 6 对调参样本和 26 对校准样本。排除 H1398 与 L134 后，该比较有 24 对可用于校准。背景池仍未重建，S5-ext 的界限在留出 null 评分前为暂定值。
+
+S6 双折默认用 [adaFilter](https://doi.org/10.1214/21-AOS2139)。S6 中的 ρ 表示跨 null 对的相关性，取各对密集 |ΔBS| 轨道在共同 bin 上的 Spearman 相关系数中位数。伪双折遍历 B 个 null 对的全部 B × (B − 1) 个有序组合，每次用其余对校准，统计至少检出一个位点的组合比例 `f_pseudo`。只有第二折和它的零分布会在同方向上扩展到相邻一个 bin，因此交换顺序也要检验。
+
+当 `ρ >= 0.25` 或 `f_pseudo > 0.10`，或任一诊断值未定义时，改对 max(p1, p2) 做 BH。校准对不足 21 对、留一检查未通过或缺少应有的校准对时，结果仅标为 provisional。S6 尚未完成实际校准，未用于试点结果。
+
+### 15.2 DiffDomain 空对角线 [规定]
+
+`diffdomain_py3` 0.2.2 的 `normDiffbyMeanSD` 对副对角线过滤后留下的空数组取最大值时会报错，导致 `dvsd multiple` 整批失败。
+
+- 沿用独立临时目录、输入软链和源目录前后快照。对 A/B 并集内至少 10 个 bin 的区间去重，给 BED 补表头以保留首个区间，指定 `--hicnorm weight`。
+- 先运行 `dvsd multiple`。只有本次调用的回溯包含上游 `normDiffbyMeanSD`，且最终异常为 `ValueError: zero-size array to reduction operation maximum which has no identity` 时，才由 `diffdomain_isolate.py` 用原上游函数逐域检验。
+- 只有再次触发该错误的域记为 `pvalue = NaN`、`status = empty_subdiagonal_error`。上游原生缺失值单列为 `no_pvalue`，其他异常仍使该格失败。
+- 对所有合法 p 值统一做一次 BH。p = 0 并列时按原始 Tracy–Widom 统计量降序排列。
+- `parameters.json` 用 `total_domains` 记录达到长度要求的域数，用 `failed_domains` 和 `failed_domain_ids` 记录空副对角线异常的数量和编号。原生缺失值单独计入 `domains_without_p`。逐域状态写入 `*.domain_status.tsv`。
+- 该格的耗时包含失败的第一次运行。
+
+### 15.3 hicDifferentialTAD 单线程 [规定]
+
+HiCExplorer 3.7.6 在 TAD 数少于线程数的染色体上降为单线程，却保留上一条染色体的结果缓冲区，可能重复输出旧行并丢掉其他行。适配器固定使用 `-t 1`，在 A、B 两个方向分别核对行数和区间坐标，再对两个方向合并做一次 BH。`parameters.json` 记录 `threads: 1` 和原因 `thread_workaround`。
