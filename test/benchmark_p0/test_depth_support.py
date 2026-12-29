@@ -347,13 +347,15 @@ def test_knn_depth_workflow(plan, tmp_path, mode):
     if mode == "external":
         table = tmp_path / "depth input.tsv"
         table.touch()
-        knn.update(depth_table=str(table), target_cis=300_000_000, analysis_role="exploratory")
+        knn.update(depth_table=str(table), target_cis=300_000_000, analysis_role="exploratory",
+                   calibration_diagnostics=True)
     pair = "H1398_vs_L134"
     target = f"results/window_scales/r4000/w25/knn_empirical_pvalue/{pair}/{pair}.background.json"
     code, rules, text = plan(config, target)
     assert code == 0, text
     assert "8kb" not in text and "knn_empirical_pvalue" in rules
     assert ("collect_depth_table" in rules) == (mode == "thin")
+    assert ("--calibration-diagnostics" in text) == (mode == "external")
     if mode == "off":
         assert "--depth-table" not in text and "--analysis-role" not in text and "--target-cis" not in text
     else:
@@ -622,3 +624,59 @@ def test_a_pooled_query_is_rejected_even_at_equal_depth(score, tmp_path, source)
     error, table, audit = score("--depth-table", depth, "--allow-merged-query")
     assert error is None and table is not None
     assert audit["depth"]["query"]["q_rep1"]["is_merged"] is True and audit["pass_eligible"] is False
+
+
+def test_pilot_thins_the_same_pixels_as_the_genome(genome, tmp_path, balanced):
+    split = split_by_chromosome(genome, tmp_path / "split")
+    thin(genome, tmp_path / "whole")
+    earlier = tmp_path / "baseline.cool"
+    shutil.copy(split[0], earlier)
+    write_weights(earlier)
+    thin_cool.main(["thin", "--sample-id", "S", "--input", str(split[0]), "--balanced-before", str(earlier),
+                    "--expected-chroms", "chr1", "--target-cis", "300000", "--genome-cis", "1000000",
+                    "--seed", "7", "--out-dir", str(tmp_path / "pilot")])
+    raw = raw_output(tmp_path / "pilot", "S", "chr1")
+    pd.testing.assert_frame_equal(pixels_of(raw), pixels_of(raw_output(tmp_path / "whole", "S", "chr1")))
+    path = tmp_path / "pilot/depth/S.depth.json"
+    rec = json.loads(path.read_text())
+    assert rec["genome_cis_before"] == 1_000_000 and rec["genome_target_cis"] == 300_000
+    assert rec["target_cis"] is None and rec["probability"] == 0.3
+    assert rec["cis_contacts"] == int(pixels_of(raw)["count"].sum())
+    assert rec["expected_cis"] == pytest.approx(rec["cis_before"] * .3)
+    assert rec["relative_error"] == pytest.approx(rec["cis_contacts"] / rec["expected_cis"] - 1)
+    assert rec["by_chrom"]["chr1"]["nan_weight_frac_increase"] == 0
+    with pytest.raises(ValueError, match="single chromosome"):
+        thin(genome, tmp_path / "bad", genome_cis=1_000_000)
+
+
+def test_small_pool_diagnostics_cannot_upgrade_or_enter_confirmatory_runs(score, tmp_path, monkeypatch):
+    monkeypatch.setattr(kb, "MIN_WINDOWS", 50_000)  # restore the production floor in the small fixture
+    depth = write_depths(tmp_path / "d", depth_rows())
+    args = ["--depth-table", depth, "--target-cis", "300000000"]
+    error, output, audit = score(*args)
+    assert "BACKGROUND_FAIL" in error and output is None and audit["tier"] == "FAIL"
+    error, output, audit = score(*args, "--calibration-diagnostics")
+    assert error is None and output and audit["calibration_diagnostics"] is True
+    assert audit["tier"] == audit["support_tier"] == "FAIL" and not audit["pass_eligible"]
+    assert audit["knn_distance"]["R_95"] is not None and audit["depth"]["rho"] == 1
+    error, output, _ = score(*args, "--calibration-diagnostics", "--analysis-role", "confirmatory")
+    assert "exploratory" in error and output is None
+
+
+def test_diagnostics_record_depth_mismatch_but_never_accept_pooled_queries(score, tmp_path):
+    shallow = write_depths(tmp_path / "shallow", depth_rows(query=(600, 600)))
+    error, output, _ = score("--depth-table", shallow)
+    assert "DEPTH_SUPPORT" in error and output is None
+    error, output, audit = score("--depth-table", shallow, "--calibration-diagnostics")
+    assert error is None and output and audit["depth"]["tier"] == "FAIL" and audit["support_tier"] == "FAIL"
+    assert not audit["pass_eligible"]
+    pooled = write_depths(tmp_path / "pooled", depth_rows(merged=("q_rep1",)))
+    error, output, _ = score("--depth-table", pooled, "--calibration-diagnostics")
+    assert "pooled" in error and output is None
+
+
+def test_genome_cis_cannot_be_below_the_chromosome(genome, tmp_path, balanced):
+    split = split_by_chromosome(genome, tmp_path / "split")
+    with pytest.raises(ValueError, match="smaller"):
+        thin(split[:1], tmp_path / "out", target=100, genome_cis=1000)
+    assert files_under(tmp_path / "out") == []

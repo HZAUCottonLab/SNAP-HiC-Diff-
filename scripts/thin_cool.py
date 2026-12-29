@@ -5,6 +5,9 @@
   measure  the same depth record for a sample that is used as it is
   table    collect depth records into the table that the KNN background check reads
 
+A single chromosome can stand for its genome: thin with --genome-cis gives it the same pixels
+as thinning all chromosomes together.
+
 Depth is the sum of raw upper-triangle cis counts, diagonal included. The total in the file
 attributes is never used, because in a genome-wide file it also counts trans contacts. The
 input is one genome-wide matrix or one file per chromosome; both give the same pixels.
@@ -230,8 +233,13 @@ def fixed_binsize(located):
 
 
 def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms=None, threads=1, balance=True,
-                balanced_before=None, is_merged=False):
-    """Write raw, balanced and depth files of one thinned sample; returns the depth record."""
+                balanced_before=None, is_merged=False, genome_cis=None):
+    """Write raw, balanced and depth files of one thinned sample; returns the depth record.
+
+    With ``genome_cis``, the cis contacts of the whole genome, the input is one chromosome of it.
+    ``target_cis`` stays the genome-wide target. The record then has no target_cis of its own,
+    which keeps a single chromosome out of confirmatory runs.
+    """
     out_dir, inputs = Path(out_dir), list(inputs)
     located, left_out = locate_chromosomes(inputs, expected_chroms)
     raw_name, iced_name = f"{sample_id}__{{}}.raw.cool", f"{sample_id}__{{}}_iced.cool"
@@ -247,7 +255,12 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
         else:       # a balanced genome-wide input carries its own earlier weights
             earlier = {chrom: uri for chrom, uri in located.items() if _weights(uri, chrom)[0] is not None}
     before = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in located.items()}
-    probability = thin_probability(sum(before.values()), target_cis)
+    if genome_cis is not None and (len(located) != 1 or left_out):
+        raise ValueError("genome_cis needs a single chromosome")
+    if genome_cis is not None and genome_cis < sum(before.values()):
+        raise ValueError("genome_cis is smaller than the cis contacts of the chromosome")
+    probability = thin_probability(sum(before.values()) if genome_cis is None else genome_cis, target_cis)
+    expected = target_cis if genome_cis is None else sum(before.values()) * probability
     ignored = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in left_out.items()}
     binsize = fixed_binsize(located)
 
@@ -263,9 +276,9 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
             cooler.create_cooler(str(raw[chrom]), bins, thin_pixels(uri, chrom, probability, rng),
                                  ordered=True, dtypes={"count": "int32"})
         depth = _depth(raw)
-        error = depth["cis"] / target_cis - 1
+        error = depth["cis"] / expected - 1
         if abs(error) > MAX_RELATIVE_ERROR:
-            raise ValueError(f"ERROR[DEPTH_MISMATCH] {depth['cis']} cis contacts, {error:+.2%} from the target")
+            raise ValueError(f"ERROR[DEPTH_MISMATCH] {depth['cis']} cis contacts, {error:+.2%} from the expected depth")
 
         iced, audits = {}, {}
         for chrom in raw if balance else ():
@@ -278,8 +291,12 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
             if audits[chrom]["nan_weight_status"] == "FAIL":
                 raise ValueError(f"ERROR[NAN_WEIGHT_GROWTH] {sample_id} {chrom}: the share of bins without a weight "
                                  f"grew by {audits[chrom]['nan_weight_frac_increase']:.3f}")
-        record = _record(sample_id, inputs, depth, before, audits, binsize, target_cis=int(target_cis),
+        record = _record(sample_id, inputs, depth, before, audits, binsize,
+                         target_cis=int(target_cis) if genome_cis is None else None,
                          seed=int(seed), probability=probability, is_merged=is_merged, ignored=ignored)
+        if genome_cis is not None:
+            record.update(genome_cis_before=int(genome_cis), genome_target_cis=int(target_cis),
+                          expected_cis=expected, relative_error=error)
         record["balance_command"] = shlex.join(balance_command("FILE", threads, "DIR")) if balance else None
         report = work / json_target.name
         report.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n")
@@ -343,6 +360,8 @@ def main(argv=None):
         command.add_argument("--sample-units", help="sample unit table; bio_rep 'merged' also marks a pooled sample")
         if name == "thin":
             command.add_argument("--target-cis", required=True, type=int)
+            command.add_argument("--genome-cis", type=int,
+                                 help="cis contacts of the whole genome when the input is one chromosome of it")
             command.add_argument("--seed", required=True, type=int)
             command.add_argument("--out-dir", required=True)
             command.add_argument("--threads", type=int, default=1)
@@ -364,7 +383,8 @@ def main(argv=None):
                                                    and args.sample_id in merged_samples(args.sample_units))}
     if args.command == "thin":
         record = thin_sample(args.sample_id, args.input, args.target_cis, args.seed, args.out_dir,
-                             threads=args.threads, balanced_before=args.balanced_before, **options)
+                             threads=args.threads, balanced_before=args.balanced_before,
+                             genome_cis=args.genome_cis, **options)
         print(f"[INFO] {args.sample_id}: {record['cis_contacts']} cis contacts kept, "
               f"{record['effective_cis_contacts']} of them at |i-j| >= 2 ({record['effective_fraction']:.1%})")
         if record["nan_weight_status"] == "CONDITIONAL":

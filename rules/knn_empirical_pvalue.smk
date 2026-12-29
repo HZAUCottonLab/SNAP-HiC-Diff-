@@ -41,9 +41,13 @@ def knn_depth_flags():
         raise ValueError("invalid knn_empirical_pvalue.analysis_role")
     if role == "confirmatory" and (not DEPTH_TABLE or target is None):
         raise ValueError("confirmatory KNN requires a depth table and target_cis")
+    diagnostics = KNN_SETTINGS.get("calibration_diagnostics", False)
+    if type(diagnostics) is not bool or (diagnostics and role != "exploratory"):
+        raise ValueError("calibration_diagnostics must be a boolean and needs the exploratory role")
+    flags = ["--calibration-diagnostics"] if diagnostics else []
     if not DEPTH_TABLE:
-        return []
-    flags = ["--depth-table", DEPTH_TABLE, "--analysis-role", role]
+        return flags
+    flags += ["--depth-table", DEPTH_TABLE, "--analysis-role", role]
     if target is not None:
         if type(target) is not int or target <= 0:
             raise ValueError("target_cis must be a positive integer")

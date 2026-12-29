@@ -410,6 +410,9 @@ def main():
                         help="Regression tests only: keep background rows of the query's own units")
     parser.add_argument("--downsampled-background", action="store_true",
                         help="Calibration background: record the incomplete share without failing on it")
+    parser.add_argument("--calibration-diagnostics", action="store_true",
+                        help="Exploratory runs only: score and record an unsupported background (tier FAIL) "
+                             "instead of stopping")
     parser.add_argument("--out", required=True, help="Output TSV file")
     parser.add_argument("--log", required=True, help="Log file path")
     parser.add_argument("--config", required=True, help="Workflow YAML configuration")
@@ -425,6 +428,8 @@ def main():
     args = parser.parse_args()
     if args.analysis_role == "confirmatory" and not (args.depth_table and args.target_cis):
         raise ValueError("confirmatory runs need --depth-table and --target-cis")
+    if args.calibration_diagnostics and args.analysis_role != "exploratory":
+        raise ValueError("--calibration-diagnostics is for exploratory runs only")
 
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
     with open(args.config) as handle:
@@ -442,7 +447,9 @@ def main():
     )
 
     bg_df, audit, reasons, pairs = prepare_background(args, query_df, knn_cfg)
-    if reasons:
+    audit["calibration_diagnostics"] = args.calibration_diagnostics
+    # Diagnostics still need k neighbours to exist.
+    if reasons and not (args.calibration_diagnostics and len(bg_df) >= audit["k"] > 0):
         atomic_json(audit, args.background_json)
         raise ValueError(f"ERROR[BACKGROUND_FAIL] {'; '.join(reasons)}")
     audit["support"] = support_domain(query_df, bg_df)
@@ -453,6 +460,8 @@ def main():
         tier, notes = support_tier(
             background_tier=audit["tier"], n_pairs=audit["remaining_pairs"], rho=depth.get("rho"),
             pair_ratio=depth.get("pair_ratio"), support=audit["support"], distance=audit["knn_distance"])
+        if reasons:
+            tier, notes = "FAIL", [*reasons, *notes]
         audit["support_tier"], audit["support_reasons"] = tier, notes
         audit["pass_eligible"] = (tier == "PASS" and audit["background_mode"] == "knn"
                                   and not depth.get("pooled_query"))
@@ -460,8 +469,10 @@ def main():
 
     if args.depth_table and not query_df.empty:
         audit["depth"], problems = check_depth(args, query_df, pairs)
+        # A rho outside the range already grades FAIL; a pooled query still stops the run.
+        tolerated = args.calibration_diagnostics and audit["depth"]["tier"] == "FAIL" and len(problems) == 1
         grade()
-        if problems:
+        if problems and not tolerated:
             audit["support_tier"], audit["pass_eligible"] = "FAIL", False
             audit["support_reasons"] = [*audit["support_reasons"], *problems]
             atomic_json(audit, args.background_json)
@@ -486,7 +497,7 @@ def main():
         reference = leave_one_out_medians(scaled_features(bg_df, bg_df), audit["k"])
         audit["knn_distance"] = distance_ratios(knn_results["knn_dist_median"], reference)
         # Without a depth table the distance is reported only, as before.
-        if grade() == "FAIL" and args.depth_table:
+        if grade() == "FAIL" and args.depth_table and not args.calibration_diagnostics:
             atomic_json(audit, args.background_json)
             raise ValueError(f"ERROR[KNN_DISTANCE] {'; '.join(audit['support_reasons'])}")
     out_df = pd.concat(

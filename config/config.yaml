@@ -97,6 +97,7 @@ knn_empirical_pvalue:
   depth_table: null
   analysis_role: exploratory       # confirmatory requires unpooled, matched whole-genome records
   target_cis: null                 # inherits depth_matching.target_cis_contacts
+  calibration_diagnostics: false   # true scores an unsupported background and records tier FAIL (exploratory)
   knn_metric: "euclidean"
   scaler: "robust"
   score_columns:
