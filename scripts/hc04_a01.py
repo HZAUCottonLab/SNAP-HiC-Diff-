@@ -8,6 +8,8 @@
   pair PAIR     stage B: expected, O/E, gap QC, windows and window metrics of one replicate pair
   is SAMPLE     stage B: the ten CWorld insulation distances of one replicate
   final         stage C: pool, leave-one-accession-out KNN, Meltron, candidate union and summary
+  prepare-probe create the small folder of a probe: the clone, but no work folders
+  probe         try every program and import of all stages on this node; reads no matrix
 
 It ends at candidate_union.tsv; call_is_change_loci.py and locus_fdr.py never run. This program
 never submits jobs. config/dsub_submit_hc04_a01.sh does, and it has a --dry-run mode.
@@ -29,13 +31,16 @@ import pandas as pd
 import yaml
 
 from benchmark.cis_depth import cis_contacts
+from code_provenance import VARIABLE
 from knn_background import merged_samples, read_sample_units, units_for
 from thin_cool import balance_audit, depth_table, thin_probability
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "config/hc04_a01_d300m.yaml"
 CHROM = "HC04_A01"
+RUN_NAME = "hc04_a01_d300m_upstream_cal_r2"    # the first run stopped in stage A; its folder stays as it is
 SCALES = ("w25", "w50", "w75", "w100", "w125")
+PROVENANCE = "code_provenance.json"
 UNITS = ROOT / "config/benchmark_sample_units.tsv"
 
 
@@ -47,7 +52,7 @@ def records(path):
 def load_plan():
     settings = yaml.safe_load(PLAN.read_text())
     if (settings["chrom"] != CHROM or settings["target_cis"] != 300_000_000
-            or Path(settings["outdir"]).name != "hc04_a01_d300m_upstream_cal"):
+            or Path(settings["outdir"]).name != RUN_NAME):
         raise ValueError("wrong pilot chromosome, depth or output directory")
     pairs = records(ROOT / settings["pairs"])
     units, merged = read_sample_units(UNITS), merged_samples(UNITS)
@@ -202,13 +207,13 @@ def git(*command):
     return subprocess.run(["git", "-C", str(ROOT), *command], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def prepare(settings, pairs, rows):
+def prepare(settings, pairs, rows, probe=False):
     out = Path(settings["outdir"])
     if os.path.lexists(out):
         raise FileExistsError(f"output folder already exists: {out}")
     if git("status", "--porcelain"):
         raise ValueError("commit every change first; the jobs run a clone of HEAD")
-    if shutil.disk_usage(out.parent).free < settings["min_free_gb"] * 1e9:
+    if not probe and shutil.disk_usage(out.parent).free < settings["min_free_gb"] * 1e9:
         raise ValueError(f"less than {settings['min_free_gb']} GB free")
     (out / "logs/dsub").mkdir(parents=True)
     (out / "tmp").mkdir()
@@ -217,7 +222,10 @@ def prepare(settings, pairs, rows):
     if subprocess.run(["git", "-C", str(out / "code"), "rev-parse", "HEAD"], check=True, capture_output=True,
                       text=True).stdout.strip() != head:
         raise RuntimeError("the clone is not at HEAD")
-    make_run_folders(settings, pairs, rows, out)
+    # The compute nodes have no git. The tree was clean, and the jobs run this clone of it.
+    (out / PROVENANCE).write_text(json.dumps({"commit": head, "uncommitted_changes": False}) + "\n")
+    if not probe:
+        make_run_folders(settings, pairs, rows, out)
     # Only Rscript comes from the Meltron environment; Python stays the one that runs the workflow.
     (out / "bin").mkdir()
     (out / "bin/Rscript").write_text(f'#!/bin/sh\nexec {settings["meltron"]}/bin/Rscript "$@"\n')
@@ -234,6 +242,7 @@ def environment(settings, stage):
     keep = {key: value for key, value in os.environ.items()
             if not key.startswith(("PYTHON", "PERL", "R_LIBS", "CONDA"))}
     return {**keep, "PATH": os.pathsep.join(str(p) for p in path if p), "TMPDIR": str(out / "tmp"),
+            VARIABLE: str(out / PROVENANCE),
             "XDG_CACHE_HOME": str(out / "tmp/cache"), "MPLCONFIGDIR": str(out / "tmp/mpl"),
             "PYTHONDONTWRITEBYTECODE": "1",
             **dict.fromkeys(("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"), "1"),
@@ -279,7 +288,8 @@ def audit_row(settings, row):
     out, sample = Path(settings["outdir"]), row["sample_id"]
     record = json.loads((out / f"depth/{sample}.depth.json").read_text())
     wanted = dict(sample_id=sample, seed=settings["seed"], genome_target_cis=settings["target_cis"], is_merged=False,
-                  genome_cis_before=int(row["D_genome"]), probability=float(row["p"]), cis_before=int(row["cis_A01"]))
+                  genome_cis_before=int(row["D_genome"]), probability=float(row["p"]), cis_before=int(row["cis_A01"]),
+                  **json.loads((out / PROVENANCE).read_text()))
     wrong = [key for key, value in wanted.items() if record.get(key) != value]
     if wrong or list(record["by_chrom"]) != [CHROM]:
         raise ValueError(f"{sample}: depth record disagrees with the plan: {', '.join(wrong) or 'chromosomes'}")
@@ -351,15 +361,25 @@ def final(settings, pairs, rows):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["inventory", "prepare", "thin", "audit", "pair", "is", "final"])
+    parser.add_argument("command", choices=["inventory", "prepare", "thin", "audit", "pair", "is", "final",
+                                            "prepare-probe", "probe"])
     parser.add_argument("name", nargs="?", help="sample for thin and is, pair_id for pair")
+    parser.add_argument("--output-dir", help=f"instead of the planned one; its name must start with {RUN_NAME}")
     args = parser.parse_args(argv)
     settings, pairs = load_plan()
+    if args.output_dir:
+        if not Path(args.output_dir).name.startswith(RUN_NAME):
+            parser.error(f"the name of --output-dir must start with {RUN_NAME}")
+        settings["outdir"] = str(Path(args.output_dir).absolute())
     if args.command == "inventory":
         return inventory(settings, pairs)
     rows, out = read_inventory(settings, pairs), Path(settings["outdir"])
-    if args.command == "prepare":
-        return prepare(settings, pairs, rows)
+    if args.command.startswith("prepare"):
+        return prepare(settings, pairs, rows, probe=args.command == "prepare-probe")
+    if args.command == "probe":
+        from hc04_a01_probe import probe
+        row = next(iter(rows.values()))
+        return probe(settings, environment, lambda: chrom_metadata(row["raw"], CHROM))
     if socket.gethostname().startswith("cli"):
         raise RuntimeError("this is a login node; submit the stage with config/dsub_submit_hc04_a01.sh")
     if args.command == "audit":

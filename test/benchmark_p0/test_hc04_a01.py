@@ -1,5 +1,6 @@
 """Synthetic checks for the isolated, pre-locus cotton pilot. Never invoke a scheduler."""
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+from hc04_a01_probe import SCRIPTS
 
 
 def test_registered_plan_and_inputs(tmp_path):
@@ -107,27 +109,27 @@ def test_dry_run_lists_every_job_and_writes_nothing():
         assert words[0] == "env" and f"{settings['outdir']}/code/scripts/hc04_a01.py" in words
         before = words[:words.index(f"{settings['snaphic']}/bin/python")]
         assert {"OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "NUMEXPR_MAX_THREADS=256",
-                "OMP_MAX_ACTIVE_LEVELS=1"} == set(before[1:])
+                "OMP_MAX_ACTIVE_LEVELS=1",
+                f"SNAP_CODE_PROVENANCE={settings['outdir']}/code_provenance.json"} == set(before[1:])
         assert "call_is_change" not in job[-1] and "locus_fdr" not in job[-1]
     assert cpus == {"A": {"cpu=4"}, "A_bar": {"cpu=1"}, "A_audit": {"cpu=1"}, "B_IS": {"cpu=5"}, "B": {"cpu=12"},
                     "B_bar": {"cpu=1"}, "C_final": {"cpu=16"}}
     assert Path(settings["outdir"]).exists() == existed
-    for arguments in ([], ["--dry-run", "--submit"], ["--sumbit"]):
+    for arguments in ([], ["--dry-run", "--submit"], ["--sumbit"], ["--probe", "--submit"], ["--dry-run", "--probe"]):
         assert subprocess.run(["bash", str(REPO / "config/dsub_submit_hc04_a01.sh"), *arguments],
                               capture_output=True).returncode == 2
 
 
 @pytest.fixture
 def repository(tmp_path):
-    """A committed copy of the files the pilot needs, whose plan writes below tmp_path."""
+    """A committed copy of the files the pilot needs, whose plan writes below tmp_path. No job is submitted from it."""
     copy = tmp_path / "repository"
     copy.mkdir()
     for name in ("scripts", "rules", "config"):
         shutil.copytree(REPO / name, copy / name, ignore=shutil.ignore_patterns("__pycache__"))
-    (copy / "env").mkdir()
-    (copy / "env/keep").touch()
+    shutil.copytree(REPO / "env/cworld-dekker", copy / "env/cworld-dekker")
     shutil.copy(REPO / "Snakefile", copy)
-    out = tmp_path / "hc04_a01_d300m_upstream_cal"
+    out = tmp_path / "hc04_a01_d300m_upstream_cal_r2"
     plan = copy / "config/hc04_a01_d300m.yaml"
     text = re.sub(r"(?m)^outdir: .*", f"outdir: {out}", plan.read_text())
     plan.write_text(re.sub(r"(?m)^min_free_gb: .*", "min_free_gb: 0", text))
@@ -137,16 +139,22 @@ def repository(tmp_path):
     return copy, out
 
 
-def test_submission_chains_the_stages(repository, tmp_path):
-    """A stub takes the place of dsub, so nothing reaches a scheduler."""
-    copy, out = repository
+@pytest.fixture
+def stub(tmp_path):
+    """A stub takes the place of dsub, so nothing reaches a scheduler. It keeps the last command."""
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "dsub").write_text(f"""#!/usr/bin/env bash
+printf '%s\\n' "$@" > {stub}/last
 n=$(( $(cat {stub}/count 2> /dev/null || echo 40000000) + 1 )); echo $n > {stub}/count
 echo "Submit job <$n> successfully."
 """)
     (stub / "dsub").chmod(0o755)
+    return stub
+
+
+def test_submission_chains_the_stages(repository, stub):
+    copy, out = repository
     command = ["bash", str(copy / "config/dsub_submit_hc04_a01.sh"), "--submit"]
     environment = without_scheduler(PATH=f"{stub}:/usr/bin:/bin")
     (copy / "stray").touch()
@@ -158,10 +166,84 @@ echo "Submit job <$n> successfully."
     rows = [line.split("\t") for line in (out / "logs/dsub/submitted.tsv").read_text().splitlines()]
     assert len(rows) == 182
     check_job_graph({name: (number, dependency) for number, name, dependency in rows})
+    head = subprocess.run(["git", "-C", str(copy), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    assert json.loads((out / "code_provenance.json").read_text()) == {"commit": head, "uncommitted_changes": False}
     assert (out / "code/scripts/hc04_a01.py").is_file() and len(list((out / "runs").iterdir())) == 64 + 32 + 1
     again = subprocess.run(command, capture_output=True, text=True, env=environment)
     assert again.returncode and "already exists" in again.stderr
     assert (stub / "count").read_text().strip() == "40000182"
+
+
+def test_probe_dry_run_is_one_small_job():
+    import hc04_a01 as pilot
+    settings, _ = pilot.load_plan()
+    before = set(Path(settings["outdir"]).parent.glob("hc04_a01*"))
+    done = subprocess.run(["bash", str(REPO / "config/dsub_submit_hc04_a01.sh"), "--probe", "--dry-run"], check=True,
+                          capture_output=True, text=True, env=without_scheduler(PATH="/usr/bin:/bin"))
+    line, = done.stdout.splitlines()
+    job = shlex.split(line)
+    assert job[:2] == ["dsub", "-n"] and job[2] == "hc04a01_probe" and "-D" not in job
+    assert job[job.index("-q") + 1] == "arm" and "-aa" in job and job[job.index("-R") + 1] == "cpu=1"
+    folder = job[-1].split()[-1]
+    assert re.fullmatch(re.escape(settings["outdir"]) + r"_probe_\d{8}_\d{6}", folder)
+    assert job[job.index("-o") + 1] == f"{folder}/logs/dsub/probe_%J.log"
+    assert f"SNAP_CODE_PROVENANCE={folder}/code_provenance.json" in job[-1].split()
+    assert job[-1].endswith(f"{folder}/code/scripts/hc04_a01.py probe --output-dir {folder}")
+    assert set(Path(settings["outdir"]).parent.glob("hc04_a01*")) == before
+
+
+def test_submitted_probe_command_runs_here(repository, stub):
+    """The real programs run on synthetic input; then one missing program must fail the probe."""
+    copy, out = repository
+    done = subprocess.run(["bash", str(copy / "config/dsub_submit_hc04_a01.sh"), "--probe"], capture_output=True,
+                          text=True, env=without_scheduler(PATH=f"{stub}:/usr/bin:/bin"))
+    assert done.returncode == 0, done.stderr
+    folder, = out.parent.glob(f"{out.name}_probe_*")
+    assert (stub / "count").read_text().strip() == "40000001" and not out.exists()
+    assert not (folder / "runs").exists()
+    job = (stub / "last").read_text().splitlines()[-1]
+    done = subprocess.run(["bash", "-c", job], capture_output=True, text=True)
+    lines = [line.split("\t") for line in done.stdout.splitlines() if line.startswith(("PASS", "FAIL"))]
+    assert done.returncode == 0 and "PROBE PASSED" in done.stdout, done.stdout + done.stderr
+    assert not [line for line in lines if line[0] == "FAIL"]
+    names = " ".join(line[1] for line in lines)
+    for part in ("hictk", "snakemake", "cooltools", "matrix2insulation.pl on a synthetic", "Meltron.R", "without git"):
+        assert part in names
+    shutil.rmtree(folder / "tmp/probe")
+    (folder / "bin/Rscript").write_text("#!/bin/sh\nexit 127\n")
+    done = subprocess.run(["bash", "-c", job], capture_output=True, text=True)
+    assert done.returncode == 1 and "PROBE FAILED" in done.stdout
+    assert {line.split("\t")[1] for line in done.stdout.splitlines() if line.startswith("FAIL")} == {
+        "final: R packages of Meltron", "final: Meltron.R --help"}
+
+
+def test_output_dir_cannot_name_the_failed_run():
+    import hc04_a01 as pilot
+    with pytest.raises(SystemExit):
+        pilot.main(["probe", "--output-dir", "/x/hc04_a01_d300m_upstream_cal"])
+
+
+def test_depth_records_must_carry_the_submitted_commit(tmp_path, monkeypatch):
+    import hc04_a01 as pilot
+    settings, pairs = pilot.load_plan()
+    settings["outdir"] = str(tmp_path)
+    sample, row = next(iter(pilot.read_inventory(settings, pairs).items()))
+    entry = dict(converged=True, nan_weight_frac_before=0.0, nan_weight_frac_after=0.0, nan_weight_frac_increase=0.0,
+                 nan_weight_status="PASS")
+    monkeypatch.setattr(pilot, "balance_audit", lambda *args: entry)
+    code = {"commit": "a" * 40, "uncommitted_changes": False}
+    record = dict(sample_id=sample, seed=settings["seed"], genome_target_cis=settings["target_cis"], is_merged=False,
+                  genome_cis_before=int(row["D_genome"]), probability=float(row["p"]), cis_before=int(row["cis_A01"]),
+                  cis_contacts=1, relative_error=0.0, by_chrom={"HC04_A01": entry}, **code)
+    (tmp_path / "code_provenance.json").write_text(json.dumps(code))
+    (tmp_path / "depth").mkdir()
+    path = tmp_path / f"depth/{sample}.depth.json"
+    path.write_text(json.dumps(record))
+    assert pilot.audit_row(settings, row)["converged"] is True
+    path.write_text(json.dumps({**record, "commit": None}))
+    with pytest.raises(ValueError, match="commit"):
+        pilot.audit_row(settings, row)
 
 
 @pytest.fixture
@@ -188,15 +270,27 @@ def touch(out, *names):
         (out / name).touch()
 
 
+def stage_scripts(settings, stage, name, targets):
+    """The Python programs in the commands that Snakemake would run; the probe must try all of them."""
+    import hc04_a01 as pilot
+    command, run, environment, _ = pilot.planned_rules(settings, stage, name, targets)
+    text = subprocess.run([*command, "-n", "--", *map(str, targets)], cwd=run, env=environment, capture_output=True,
+                          text=True, check=True).stdout
+    return set(re.findall(r"scripts/(\w+\.py)", "\n".join(
+        line for line in text.splitlines() if line.strip().startswith("python"))))
+
+
 def test_stage_b_plans_only_its_own_rules(prepared):
     pilot, settings, pair, out = prepared
     targets = [pilot.pair_file(out, scale, pair) for scale in pilot.SCALES]
     rules = pilot.planned_rules(settings, "pair", f"pair_{pair['pair_id']}", targets)[3]
     assert {"extract_expected_tsv", "compute_oe_matrix", "compute_gap_qc", "merge_window_pair_metrics"} <= rules
     assert not rules & {"compute_IS_chrom", "knn_empirical_pvalue", "meltron_per_comparison"}
+    assert stage_scripts(settings, "pair", f"pair_{pair['pair_id']}", targets) <= set(SCRIPTS["pair"])
     sample = pair["sample_a"]
     target = [out / f"IS/{sample}/{sample}_IS.tsv"]
     assert pilot.planned_rules(settings, "is", f"is_{sample}", target)[3] == {"compute_IS_chrom", "merge_IS"}
+    assert stage_scripts(settings, "is", f"is_{sample}", target) == set(SCRIPTS["is"])
     # A missing stage A file must stop the job; the workflow must not make it again from the unthinned source.
     (out / f"balanced/{sample}/{sample}__HC04_A01_iced.cool").unlink()
     with pytest.raises(RuntimeError, match="extract_and_balance_sample"):
@@ -225,6 +319,7 @@ def test_stage_c_scores_with_the_depth_table_and_stops_at_the_union(prepared):
                      "build_is_change_candidates"}
     text = subprocess.run([*command, "-n", "--", str(pilot.union_file(out, pair))], cwd=run, env=environment,
                           capture_output=True, text=True, check=True).stdout
+    assert stage_scripts(settings, "final", "final", [pilot.union_file(out, pair)]) == set(SCRIPTS["final"])
     assert text.count("--depth-table") == 5 and text.count("--calibration-diagnostics") == 5
     assert text.count(f"--exclude-accessions \"{pair['unit']}\"") == 5
     with pytest.raises(RuntimeError, match="call_is_change_loci"):

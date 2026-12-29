@@ -1,7 +1,7 @@
 # Plan of the HC04_A01 calibration at a common genome-wide depth of 300M cis contacts.
 # Sources are read only. Everything new, scheduler logs and temporary files included, is under outdir.
 source: /share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k
-outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_upstream_cal
+outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_upstream_cal_r2
 pairs: config/confirmatory_null_pairs.tsv
 inventory: config/hc04_a01_d300m.inputs.tsv
 chrom: HC04_A01
