@@ -15,6 +15,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import boundary_strength_state as strength
 import knn_background as kb
 import locus_fdr as lf
+import thin_cool
 
 BIN = 20_000
 DOWN, UP = lf.DIRECTIONS
@@ -613,3 +614,30 @@ def test_uncommitted_code_is_not_confirmatory(project, monkeypatch, state):
     with pytest.raises(ValueError, match="uncommitted"):
         project.query("two-fold", "two")
     assert project.query("two-fold", "open", role="exploratory")[1]["uncommitted_changes"] is state
+
+
+def test_locus_fdr_on_a_node_without_git(project, tmp_path, monkeypatch):
+    """git_state itself runs here: unknown code is exploratory only, a clean provenance file is confirmatory."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    monkeypatch.setattr(lf, "git_state", thin_cool.git_state)
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("SNAP_CODE_PROVENANCE", raising=False)
+    project.use_ready()
+    with pytest.raises(ValueError, match="uncommitted"):
+        project.query("two-fold", "unknown")
+    report = project.query("two-fold", "open", role="exploratory")[1]
+    assert report["commit"] is None and report["uncommitted_changes"] is None
+
+    source = tmp_path / "provenance.json"
+    monkeypatch.setenv("SNAP_CODE_PROVENANCE", str(source))
+    source.write_text(json.dumps({"commit": commit, "uncommitted_changes": True}))
+    with pytest.raises(ValueError, match="uncommitted"):
+        project.query("two-fold", "dirty")
+    source.write_text(json.dumps({"commit": commit, "uncommitted_changes": False}))
+    calibration = project.calibrate("node.json")
+    assert calibration["commit"] == commit and calibration["uncommitted_changes"] is False
+    for command in ("two-fold", "single"):
+        report = project.query(command, command, cal="node.json")[1]
+        assert report["analysis_role"] == "confirmatory"
+        assert report["commit"] == report["calibration_commit"] == commit and report["uncommitted_changes"] is False

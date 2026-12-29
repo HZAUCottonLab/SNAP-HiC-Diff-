@@ -29,6 +29,7 @@ from ebmg_gls_caller import CALLER_V2, CALLER_V3, V3_COLUMNS, load_null_params, 
 from is_boundary_io import (UNIFIED_BOUNDARY_COLUMNS, BOUNDARY_EVENT_COLUMNS,
                             atomic_write_tsv, read_multires_boundaries,
                             read_unified_boundaries)
+from code_provenance import git_state
 from is_boundary_point_state import (POINT_STATE_COLUMNS, POINT_BOUNDARY_COLUMNS,
                                      BoundaryIndex, attach_point_state)
 from locus_heatmap_workflow import heatmap_context
@@ -80,8 +81,15 @@ def code_metadata(snapshot=None):
         commit = (snapshot / 'code_commit.txt').read_text().strip()
         diff_hash = sha256(snapshot / 'dirty.diff')
     else:
-        commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
-        diff_hash = hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD'], cwd=REPO)).hexdigest()
+        try:
+            commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
+            diff_hash = hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD'], cwd=REPO)).hexdigest()
+        except OSError as error:
+            # No git here. Only a state recorded as clean has a known diff: the empty one.
+            state = git_state(REPO)
+            if state['uncommitted_changes'] is not False:
+                raise ValueError('git is not available and SNAP_CODE_PROVENANCE names no clean commit') from error
+            commit, diff_hash = state['commit'], hashlib.sha256(b'').hexdigest()
     if len(commit) != 40 or any(character not in '0123456789abcdef' for character in commit):
         raise ValueError('invalid code commit')
     return {'code_commit': commit, 'dirty_diff_sha256': diff_hash, 'code_hashes': hashes}
