@@ -15,7 +15,6 @@ import hashlib
 import json
 from pathlib import Path
 import platform
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -27,17 +26,13 @@ from benchmark.adapters import (
     base, chess_adapter, cooltools_baselines, diffdomain_adapter, hicdifferentialtad_adapter, neutral_tads,
     snap_adapter, tadcompare_adapter,
 )
-from benchmark.contract import CONTRACT_PATH, REPO, load_contract
+from benchmark.contract import CONTRACT_PATH, load_contract
 from benchmark.runner import Limits, ToolFailure
+from code_provenance import git_state
 
 ADAPTERS = {adapter.TOOL: adapter for adapter in (
     snap_adapter, snap_adapter.ABLATION, diffdomain_adapter, hicdifferentialtad_adapter, tadcompare_adapter, chess_adapter,
     *cooltools_baselines.ADAPTERS.values())}
-
-
-def _git(*arguments):
-    result = subprocess.run(["git", "-C", str(REPO), *arguments], text=True, capture_output=True, check=False)
-    return result.stdout.strip() if result.returncode == 0 else "unavailable"
 
 
 def _input_record(uri):
@@ -89,7 +84,7 @@ def make_plan(args):
         "provenance": {
             "contract_version": load_contract()["contract"]["version"],
             "contract_sha256": hashlib.sha256(CONTRACT_PATH.read_bytes()).hexdigest(),
-            "commit": _git("rev-parse", "HEAD"), "uncommitted_changes": bool(_git("status", "--porcelain")),
+            **git_state(),
             "python": platform.python_version(), "host": platform.node(), "argv": sys.argv[1:],
         },
     }

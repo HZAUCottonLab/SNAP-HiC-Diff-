@@ -72,7 +72,18 @@ def read_run_record(loci_path):
         raise ToolFailure("error", 1, f"{path.name} describes another table")
     if record.get("tuning_check") != "pass":
         raise ToolFailure("error", 1, "the null was not checked against the query; run the caller with --samples")
+    if "masked_bp" not in record:
+        raise ToolFailure("error", 1, f"{path.name} does not list the masked bins; run the caller again")
     return record
+
+
+def apply_mask(track, masked_bp):
+    """Repeat the ICE mask of caller v3 on an insulation track, so that BS can be recomputed exactly."""
+    track = {chrom: values.copy() for chrom, values in track.items()}
+    for chrom, intervals in masked_bp.items():
+        for start, end in intervals if chrom in track else ():
+            track[chrom][start // is_tracks.RESOLUTION:end // is_tracks.RESOLUTION] = np.nan
+    return track
 
 
 def select(loci, tau, delta, score_column=None):
@@ -124,7 +135,7 @@ def run(context, tool=TOOL):
         raise ToolFailure("error", 1, "the main track needs a table made with gate_mode ebmg")
     calls, counts = select(loci[loci["chrom"].isin(context.chroms)], *direction_settings(),
                            "z_1d" if tool == ABLATION_TOOL else None)
-    tracks = [is_tracks.from_pipeline(path, context.chrom_sizes) for path in paths[1:]]
+    tracks = [apply_mask(is_tracks.from_pipeline(path, context.chrom_sizes), record.get("masked_bp", {})) for path in paths[1:]]
     for call in calls.itertuples():
         own = [strength.boundary_strength(track[call.chrom], call.point_bp // is_tracks.RESOLUTION) for track in tracks]
         if not np.allclose(own, [call.bs_a, call.bs_b], atol=1e-6):

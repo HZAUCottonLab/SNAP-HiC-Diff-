@@ -79,11 +79,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_5():
+def test_the_contract_and_the_specification_are_both_v1_1_6():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.5"
-    assert "- 版本：1.1.5" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.6"
+    assert "- 版本：1.1.6" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -163,16 +163,33 @@ def test_v1_1_5_locks_match_the_code():
 
 
 def test_v3_is_unconfirmed_and_its_exposure_is_disclosed():
-    v3, plan = CONTRACT["tools"]["SNAP-HiC-Diff"]["v3_ebmg_gls"], CONTRACT["v3_confirmation"]
+    v3 = CONTRACT["tools"]["SNAP-HiC-Diff"]["v3_ebmg_gls"]
     assert v3["chr19_exposure"]["status"].startswith("exposed") and "chr19" in CONTRACT["contract"]["prior_exposure_disclosure"]
-    assert set(plan["gates"]) == {"cotton_null_calibration", "mouse_drad21_microc"}
-    # The mouse gate cannot open while the contract knows no mouse Micro-C replicate pair.
-    assert CONTRACT["background"]["pools"]["mouse_microc"]["tier"] == "FAIL"
-    assert plan["gates"]["mouse_drad21_microc"]["status"].startswith("blocked")
-    with (REPO / "config/confirmatory_null_pairs.tsv").open() as handle:
-        roles = Counter(row["role"] for row in csv.DictReader(handle, delimiter="\t"))
-    assert roles == {"calibration": 26, "tuning": 6}
+    assert CONTRACT["tools"]["SNAP-HiC-Diff"]["caller_modes"]["v3_ebmg_gls"]["status"] == "candidate, unconfirmed"
     assert (REPO / v3["specification"]).is_file()
+
+
+def test_v1_1_6_confirmation_gates_are_locked(rows):
+    plan = CONTRACT["v3_confirmation"]
+    cotton, human = plan["gate_A"], plan["gate_B"]
+    assert plan["status"].startswith("locked") and set(cotton["checks"]) == {"A1", "A2"} and set(human["checks"]) == {"B1", "B2", "B3"}
+    with (REPO / "config/confirmatory_null_pairs.tsv").open() as handle:
+        pairs = list(csv.DictReader(handle, delimiter="\t"))
+    assert Counter(row["role"] for row in pairs) == {"calibration": 26, "tuning": 6}
+    left = [row for row in pairs if row["role"] == "calibration" and rows[row["sample_a"]]["exclusion_unit"] not in ("H1398", "L134")]
+    assert len(left) == 24 and cotton["calibration"].startswith("24 ")
+    # chr19 shaped v3, so it must stay out; the null comes from other cell lines that reach the common depth.
+    assert set(human["chromosomes"]) == {f"chr{n}" for n in range(1, 23)} - {"chr19"} and len(human["chromosomes"]) == 21
+    assert human["independence"] == "within_experiment_held_out_chromosomes"
+    known = {pair["id"]: pair for pair in HUMAN["registered_pairs"]}
+    chosen = [known[name] for name in human["null_parameters_from"]]
+    assert len({pair["exclusion_unit"] for pair in chosen}) == 3 and "HCT116" not in {pair["exclusion_unit"] for pair in chosen}
+    assert all(min(pair["cis_contacts_m"]) * 1e6 >= human["D_star_human_cis_contacts"] == 300_000_000 for pair in chosen)
+    assert human["null_pair"] == HUMAN["hct116_null_pair"]["id"]
+    replace, keep = plan["decision_rules"]["replace_v2"], plan["decision_rules"]["keep_psi"]
+    assert replace["thresholds"] == {"min_call_gain": 0.50, "min_auprc_gain": 0.03, "e3_margin": -0.05}
+    assert keep["thresholds"] == {"min_call_gain": 0.20, "min_auprc_change": -0.01, "e3_margin": -0.05}
+    assert keep["otherwise"].startswith("gate_mode 1d_only") and "does not block" in plan["external_replication"]["role"]
 
 
 def test_the_contract_screen_matches_the_configuration():

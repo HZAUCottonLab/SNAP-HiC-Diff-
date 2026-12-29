@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.5
+  version: 1.1.6
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -474,7 +474,8 @@ samples:
         from SHA-256 of (snap-thin-v1, sample_id, target_cis, seed, chrom), then repeat ICE.
         depth_matching in config/config.yaml is off by default and has no default target.
       effect: 32 of 36 accessions remain, including 6 tuning and 26 calibration pairs, 24 after excluding H1398 and L134
-      scope: cotton only; other species need their own value, set per species or per evaluable Mb
+      human_cis_contacts: 300000000  # v3_confirmation.gate_B only
+      scope: cotton, and human for gate_B; other species need their own value, set per species or per evaluable Mb
     max_cis_depth_ratio: 1.10
     scopes:
       genome_wide: {use: full-genome runs, probability: D_target / D_genome, max_ratio: 1.10}
@@ -544,33 +545,76 @@ candidate_gate:
       v3_ebmg_gls: --score-column locus_score for the main track, or the 1d_only run for the ablation
       deduplication: with a score column the best call per chrom, 20 kb bin and direction; otherwise per chrom and bin
       rho_track: dense-ebmg, so that rho describes the score that is tested
-      rule: calibration and query use the same score column, null parameters and gate mode
+      rule: >-
+        Calibration pairs and query folds use the same score column, null parameters (SHA-256) and gate mode.
+        locus_fdr.py reads them from the .ebmg.json record beside each table and refuses a mismatch.
 
 v3_confirmation:
-  status: registered before any v3 run on these data; nothing here has been run
-  exposed_data: [HCT116 RAD21 replicates and merged matrices, HCT116 chr19 null pair, Drosophila WT vs SF1 pilot]
-  gates:
-    cotton_null_calibration:
-      data: 26 calibration pairs at D_star = 300M cis contacts, 24 for H1398_vs_L134
-      null_parameters_from: the 6 tuning pairs of config/confirmatory_null_pairs.tsv
-      endpoints: [E1, equal_fpr, S6 leave-one-out]
-      pass: S6 calibrate with score column locus_score is not provisional, for the main track and for the ablation
-      supports: null calibration and applicability only, never accuracy or direction
-      waits_for: background rebuild at D_star, then IS and Meltron on all 32 pairs
-    mouse_drad21_microc:
-      data: Mouse_mESC_RAD21_UT_vs_IAA_MicroC
-      endpoints: [E2 at tau 0.1 with the A5 grid, E3]
-      pass: E2 above matched background, and the 95% CI of E3 above 0
-      status: >-
-        blocked. GSE178982 deposits pooled matrices only, so there is no mouse Micro-C replicate pair and v3 has no null
-        parameters, not even for psi = 1. Replicate matrices must be rebuilt from the raw reads first.
-      null_parameters_from: UT and IAA replicate pairs of dCTCF, dWAPL and dYY1; never dRAD21
-      never: null parameters of another species or protocol
-  decision_rule:
-    status: proposed with this version; the owner confirms it before the first v3 run on either data set
-    replace_v2: both gates pass, and the paired E3 contrast v3 minus v2 on mouse dRAD21 has a 95% CI above 0
-    keep_psi: the paired E3 contrast SNAP-HiC-Diff minus SNAP-HiC-Diff_1D has a 95% CI above 0; otherwise psi = 1
-    otherwise: v2 stays the default and v3 is reported as unconfirmed
+  status: locked in v1.1.6, approved by the owner before any v3 run on these data; nothing here has been run
+  rule: gates, thresholds and decision rules may not change after a v3 result on Gate A or Gate B data has been read
+  exposed_data: [HCT116 RAD21 merged matrices, HCT116 chr19 of all replicates, Drosophila WT vs SF1 pilot]
+  fixed_operating_points:
+    top_200: used by these gates only; operating_points.top_k is unchanged
+    matched_K: "K = min(n_v2, n_v3), capped at 200"
+    ci: the 95% interval of ata.bootstrap
+  gate_A:
+    name: cotton_D_star_300M
+    independence: independent species, whole genome
+    disclosure: KNN pass counts of H1398_vs_L134 were seen before v1.1.1; no v3 result has been
+    null_parameters_from: the 6 tuning pairs of config/confirmatory_null_pairs.tsv
+    calibration: 24 calibration pairs through S6 leave-one-out
+    query: H1398 vs L134, two held-out folds
+    checks:
+      A1: "S6 calibrate --score-column locus_score is not provisional: LOO status pass and floor_q <= 0.05"
+      A2: "two-fold held-out boundary ATA E_minus_background at fixed top_200 has a 95% CI lower bound > 0"
+    passes: A1 and A2
+    waits_for: background rebuild at D_star, then IS and Meltron on all 32 pairs
+  gate_B:
+    name: human_HCT116_RAD21_held_out_chromosomes
+    independence: within_experiment_held_out_chromosomes
+    disclosure: >-
+      Not an independent experiment. chr19 of these replicates shaped the design of v3 and is excluded; the direction of
+      the merged RAD21 matrices was seen genome-wide (contract.prior_exposure_disclosure).
+    chromosomes: [chr1, chr2, chr3, chr4, chr5, chr6, chr7, chr8, chr9, chr10, chr11, chr12, chr13, chr14, chr15, chr16, chr17, chr18, chr20, chr21, chr22]
+    excluded_chromosomes: [chr19]
+    D_star_human_cis_contacts: 300000000
+    null_parameters_from: [GM12878_bio3_bio5, IMR90_bio1_bio2, HFFc6_bio1_bio2]
+    never: any HCT116 library in the null parameters or in the background
+    null_pair: HCT116_RAD21_UT_bio1_bio2
+    checks:
+      B1: default 20 kb peaks of call_rep1 and of call_rep2 each exceed those of the null pair
+      B2: "E2 at tau 0.1 minus matched background has a 95% CI above 0, with the full A5 grid reported, and A1_auprc exceeds v2"
+      B3: "two-fold mean held-out boundary ATA E_minus_background at fixed top_200 has a 95% CI above 0"
+    passes: B1 and B2 and B3
+    waits_for:
+      - thinning of all human pairs to D_star_human, then background, IS and Meltron
+      - a table of human null pairs with role tuning, because ebmg_gls_caller.py fit-null accepts registered tuning pairs only
+  external_replication:
+    data: Mouse_mESC_RAD21_UT_vs_IAA_MicroC
+    role: before submission, once replicate matrices exist; does not block the confirmation of v3
+    status: >-
+      waiting. GSE178982 deposits pooled matrices only, so v3 has no mouse Micro-C null parameters yet.
+    null_parameters_from: UT and IAA replicate pairs of dCTCF, dWAPL and dYY1; never dRAD21
+    never: null parameters of another species or protocol
+  decision_rules:
+    replace_v2:
+      requires: [gate_A passes, gate_B passes, both conditions below on gate_B]
+      i: "calls at equal_fpr 0.001 increase by >= 50% over v2, and A1_auprc increases by >= 0.03"
+      ii: "at matched_K, the paired held-out E3 E_minus_background (v3 - v2) has a 95% CI lower bound >= -0.05"
+      thresholds: {min_call_gain: 0.50, min_auprc_gain: 0.03, e3_margin: -0.05}
+      otherwise: v2 stays the default and v3 is reported as unconfirmed
+    keep_psi:
+      applies: only after replace_v2 holds
+      requires: gate_A S6 LOO stays pass, and either condition below
+      i: "at fixed top_200, the paired E3 E_minus_background (ebmg - 1d) has a 95% CI above 0 on gate_B and a lower bound >= -0.05 on gate_A"
+      ii: >-
+        On gate_B, ebmg gives >= 20% more calls than 1d_only at equal_fpr 0.001, and at top_200 the paired E3
+        (ebmg - 1d) has a CI lower bound >= -0.05 and A1_auprc (ebmg - 1d) >= -0.01
+      thresholds: {min_call_gain: 0.20, min_auprc_change: -0.01, e3_margin: -0.05}
+      otherwise: gate_mode 1d_only (psi = 1)
+  open_before_first_run: >-
+    The rules do not say how the two folds of gate_B combine for call counts and A1_auprc (each fold, or their mean).
+    The owner fixes this before the first v3 run.
 
 background:
   status: locked
@@ -1000,3 +1044,14 @@ changelog:
       follows exposure of chr19, which is disclosed, and v3 needs v3_confirmation before it can replace v2. v2 stays
       the default. No call, threshold or score of v2 or of any other tool changes, so no earlier table is invalidated.
       No real data was run for this version.
+  - version: 1.1.6
+    date: 2026-12-29
+    approved_by: owner, by dispatch of task_1a44b36eea96
+    note: >-
+      Replaces the draft v3_confirmation of v1.1.5 with two locked gates (cotton at 300M; HCT116 RAD21 on 21 autosomes
+      without chr19) and two decision rules, all fixed before any v3 run on these data. Mouse dRAD21 Micro-C becomes an
+      external replication that does not block v3. Four defects found by the Wave 16 review are fixed: IS values of bins
+      rejected by ICE reached the flanks of their neighbours in v3; locus_fdr.py did not compare the gate and the null
+      parameters of calibration and query; v3 provenance reports were accepted without current code hashes; and
+      processes started by a tool could outlive it. No default, call, threshold or score of v2 or of another tool changes,
+      and no real data was run for this version.

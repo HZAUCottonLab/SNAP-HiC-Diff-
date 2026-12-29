@@ -1,6 +1,6 @@
 # EBMG-GLS v3 找峰器规格
 
-- 配套契约：`docs/benchmark/benchmark_contract.yaml` 1.1.5，条目 `tools.SNAP-HiC-Diff.v3_ebmg_gls`、`tools.SNAP-HiC-Diff_1D`、`v3_confirmation`。两份文件冲突时以契约为准。
+- 配套契约：`docs/benchmark/benchmark_contract.yaml` 1.1.6，条目 `tools.SNAP-HiC-Diff.v3_ebmg_gls`、`tools.SNAP-HiC-Diff_1D`、`v3_confirmation`。两份文件冲突时以契约为准。
 - 实现：`scripts/ebmg_gls_caller.py`（算法与零参数拟合）、`scripts/call_is_change_loci.py`（命令行）、`scripts/locus_fdr.py`（S6）。
 - 状态：**候选，未确认**。默认找峰器仍是 `v2_region_percentile`。本版没有在真实数据上运行过 v3。
 - 标记：**[规定]** 实现必须照做；**[合成]** 只在合成数据上验证；**[已曝光]** 来自人 chr19 试点，只作诊断。
@@ -126,6 +126,7 @@ python scripts/ebmg_gls_caller.py fit-null --manifest <表> --null-pairs config/
 - 只接受 `role = tuning` 的重复对。查询自身的重复和 S6 的 `calibration` 对都不能用，违反时报 `ERROR[CALIBRATION_LEAK]` 或 `ERROR[TUNING_LEAK]`。
 - JSON 记录代码哈希、常量、样本编号、`exclusion_units` 和警告。代码、常量或格式版本不同时拒绝读取，需要重新拟合。
 - 没有外部 Meltron 零对照时 ψ ≡ 1，结果只作探索，并写入警告。
+- ICE 剔除的 bin 没有 IS 值。拟合、打分和峰顶的 `bs_a`、`bs_b` 都先把这些 bin 设为缺失，IS 表中残留的数值不会影响邻近 bin。剔除区间写入运行记录的 `masked_bp`。
 - 没有任何外部重复对时，$\sigma_0$、$\Sigma$、$r_0$ 都无从估计，**v3 不能运行，包括 ψ ≡ 1 的消融**。
 
 ## 7. 与 S6 衔接 [规定]
@@ -133,9 +134,23 @@ python scripts/ebmg_gls_caller.py fit-null --manifest <表> --null-pairs config/
 1. `--out-20kb` 按 (染色体, 20 kb bin, 方向) 保留最高分，`--out-evaluable-20kb` 给出可评估单元。
 2. 每个零对照对用 `locus_fdr.py dense-ebmg` 生成密集轨道，使 ρ 描述真正进入检验的分数。
 3. `calibrate`、`single`、`two-fold` 都加 `--score-column locus_score`。校准与查询所用的列不同会报错。
-4. 校准与查询必须使用同一份零参数和同一个 `--gate-mode`。重复之间的位置容差只由折 2 的 ±1 bin 扩张提供。
+4. 校准与查询必须使用同一份零参数和同一个 `--gate-mode`。`locus_fdr.py` 从每张表旁的 `.ebmg.json` 读取两者，写入校准 JSON，不一致时报 `ERROR[CALLER_MISMATCH]`。没有记录的表须用 `--null-params-json` 和 `--gate-mode` 声明，声明不能与记录冲突。重复之间的位置容差只由折 2 的 ±1 bin 扩张提供。
 
 不加 `--score-column` 时，S6 的行为与之前完全相同：每个 bin 只留 $|\Delta BS|$ 最大的一条。按方向去重只在给出分数列时生效，因为 Home 的现有测试要求默认路径每个 bin 只留一条。
+
+### 7.1 Snakemake 配置
+
+```yaml
+is_change:
+  caller_mode: v3_ebmg_gls
+  ebmg_gls:
+    null_params_json: /绝对路径/null_params.json   # 相对路径以 config/ 为基准
+    gate_mode: ebmg                                # 或 1d_only
+    write_20kb: true                               # 可选，输出 S6 所需的 20 kb 表
+  allow_terminal_end_mismatch: false               # 可选，v2、v3 通用
+```
+
+不写 `caller_mode` 时使用 v2，规则的命令和参数与之前相同。
 
 ## 8. 基准中的两条轨道 [规定]
 
@@ -161,10 +176,20 @@ python scripts/ebmg_gls_caller.py fit-null --manifest <表> --null-pairs config/
 
 ## 10. 已知限制
 
-1. **密集的宽弱边界仍会漂移。** 边界较宽、较弱且被 Meltron 标记时，最大漂移为 8.75%，前 10 个召回仍为 100%，200 个的召回为 97%。间隔缩到 40 bin 时，漂移最高 6.7%。原因是去基线的旁瓣移动了静默区中位数。
+1. **密集、同向的宽弱边界会使分数偏高。** 200 个边界全部朝一个方向变化、且 Meltron 只标记峰芯时，间隔 85 bin 的最大漂移为 +8.75%。前 10 个召回仍为 100%，200 个的召回为 97%。
+
+   原因是未被标记的边界侧翼仍留在静默区，使静默中位数偏移（ΔBS 约 −0.008，去基线 IS 约 −0.014）。分数随之升高，不是互相压制。把静默中位数固定为 K = 10 时的值，漂移即为 0。
+
+   | 间隔 | 方向 | 漂移范围 | 固定中位数后的漂移（只剩去基线窗口重叠） |
+   |---|---|---|---|
+   | 85 bin | 全部同向 | +4.5% 至 +8.75% | 0 |
+   | 85 bin | 正反交替 | −0.20% 至 +0.17% | 0 |
+   | 40 bin | 全部同向 | +2.7% 至 +6.6% | −1.6% 至 0 |
+   | 40 bin | 正反交替 | −0.57% 至 +3.5% | −0.06% 至 +3.2% |
+
+   双向变化时漂移低于 0.5%，但只限间隔 85 bin。间隔 40 bin 时，相邻的反向边界落入去基线窗口，会抬高分数。
 2. **宽平移的陡峭边缘会被当成峰。** 平移内部归零，但两端在 $2h_s$ 以内（最远 76 bin）仍有响应。
-3. **下游两个脚本尚不支持候选区外的峰。** `plot_is_change_loci.py` 和 `is_boundary_permutation.py` 会拒绝 `region_id = 0`。
-4. **Snakemake 尚未接入 v3。** `rules/is_change.smk` 没有传递 `--meltron-tables`，v3 目前只能从命令行运行。
+3. **候选区外的峰不能用旧图和置换检验。** `plot_is_change_loci.py` 和 `is_boundary_permutation.py` 会拒绝 `region_id = 0`。因此 v3 流程不生成 `figures/manifest.tsv`；同时开启 v3 和置换检验时，Snakemake 直接报错。
 
 ## 11. chr19 曝光说明 [已曝光]
 
@@ -179,17 +204,57 @@ python scripts/ebmg_gls_caller.py fit-null --manifest <表> --null-pairs config/
 
 其中有三点对 v3 不利：AUPRC 仍低于 `cooltools_delta_BS`；门控增加了 FPR 0.001 下的检出，却降低了留出 ATA；v3 的 rep2 留出 ATA 低于 v2。
 
-## 12. 未曝光确认
+## 12. 确认方案 [规定]
 
-| 关口 | 数据 | 能支持的结论 | 当前状态 |
-|---|---|---|---|
-| 棉花零校准 | $D^*$ = 300M 的 26 个校准对，H1398_vs_L134 可用 24 对；零参数来自 6 个调参对 | 零校准和适用性，不支持准确性或方向 | 等待背景池在 $D^*$ 重建，并补跑 32 对的 IS 和 Meltron |
-| 小鼠 dRAD21 Micro-C | `Mouse_mESC_RAD21_UT_vs_IAA_MicroC` | E2 方向（τ = 0.1，附 A5 网格）和 E3 留出 ATA | **受阻**，原因见下 |
+本方案由负责人在 v3 首次运行于这些数据之前批准。读到关口 A 或 B 的任何 v3 结果后，关口、阈值和判定规则都不得更改。
 
-GSE178982 只提供合并矩阵，没有小鼠 Micro-C 重复对，v3 因此没有零参数可用。需要先从原始 reads 重建重复矩阵，再用 dCTCF、dWAPL、dYY1 的重复对拟合，dRAD21 本身排除在外。不得借用其他物种或协议的零参数。
+### 12.1 关口 A：棉花，$D^*$ = 300M，全基因组
 
-判定规则随本版提出，**须由负责人在首次运行前确认**：
+独立物种。6 个 `tuning` 对拟合零参数，24 个 `calibration` 对做 S6 留一检查，查询为 H1398 vs L134 的双折留出。A1、A2 都满足才通过。
 
-- **替换 v2：** 两个关口都通过，且 dRAD21 上 v3 减 v2 的配对 E3 差值 95% CI 高于 0。
-- **保留 ψ：** 主轨道减 `SNAP-HiC-Diff_1D` 的配对 E3 差值 95% CI 高于 0；否则采用 ψ ≡ 1。
-- **其他情况：** 默认仍为 v2，v3 报告为未确认。
+| 检查 | 条件 |
+|---|---|
+| A1 | `calibrate --score-column locus_score` 不是 provisional：留一检查为 `pass`，且 `floor_q <= 0.05` |
+| A2 | 固定 top_200，双折留出边界 ATA 的 `E_minus_background` 95% CI 下界 > 0 |
+
+曝光说明：v1.1.1 之前看过 H1398_vs_L134 的 KNN 通过数，没有看过 v3 结果。
+
+### 12.2 关口 B：人 HCT116 RAD21，21 条常染色体
+
+使用 chr1–18 和 chr20–22，严格排除 chr19，深度 $D^*_{human}$ = 300M 顺式接触。零参数来自 3 个非 HCT116 细胞系：`GM12878_bio3/5`、`IMR90_bio1/2`、`HFFc6_bio1/2`。
+
+证据类型标为 `within_experiment_held_out_chromosomes`。它**不是独立实验**：同一批重复的 chr19 影响过 v3 的设计，合并矩阵的全基因组方向结果也已看过。B1、B2、B3 都满足才通过。
+
+| 检查 | 条件 |
+|---|---|
+| B1 | `call_rep1` 和 `call_rep2` 的默认 20 kb 峰数都大于 `HCT116_UT_bio1_vs_bio2` 零对照 |
+| B2 | E2（τ = 0.1）减背景的 95% CI > 0，并报告完整 A5 网格；且 `A1_auprc` 高于 v2 |
+| B3 | 固定 top_200，双折平均留出边界 ATA 的 `E_minus_background` 95% CI > 0 |
+
+### 12.3 规则一：是否用 v3 替换 v2
+
+关口 A、B 都通过，并且在关口 B 上同时满足：
+
+1. `equal_fpr_0.001` 检出数比 v2 增加 ≥ 50%，且 `A1_auprc` 增加 ≥ 0.03。
+2. 在 K = min(n_v2, n_v3)（上限 200）处，配对留出 E3 的 `E_minus_background(v3 − v2)` 95% CI 下界 ≥ −0.05（非劣效）。
+
+否则默认仍为 v2，v3 报告为未确认。
+
+### 12.4 规则二：是否保留 ψ
+
+只在规则一成立后使用。关口 A 的 S6 留一检查须仍为 `pass`，并满足下列之一：
+
+1. 固定 top_200，配对 E3 的 `E_minus_background(ebmg − 1d)` 在关口 B 的 95% CI > 0，在关口 A 的下界 ≥ −0.05。
+2. 在关口 B，`equal_fpr_0.001` 下 `ebmg` 的检出数比 `1d_only` 多 ≥ 20%；且在 top_200 处，配对 E3 差值的 CI 下界 ≥ −0.05，`A1_auprc(ebmg − 1d)` ≥ −0.01。
+
+否则默认采用 `gate_mode = "1d_only"`（ψ ≡ 1）。
+
+### 12.5 外部重复：小鼠 dRAD21 Micro-C
+
+投稿前补做，不阻塞 v3 的确认。GSE178982 只有合并矩阵，需要先重建重复矩阵，再用 dCTCF、dWAPL、dYY1 的重复对拟合零参数。不得借用其他物种或协议的零参数。
+
+### 12.6 运行前还缺什么
+
+- **负责人须明确折间合并方式。** 规则没有说明关口 B 的检出数和 `A1_auprc` 是每一折都要达标，还是取两折平均。
+- 棉花：背景池在 $D^*$ 重建，再补跑 32 对的 IS 和 Meltron。
+- 人：所有对抽稀到 300M，再计算背景、IS 和 Meltron；并登记一张 `role = tuning` 的人零对照表，因为 `fit-null` 只接受已登记的调参对。

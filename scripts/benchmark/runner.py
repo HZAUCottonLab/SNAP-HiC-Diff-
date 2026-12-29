@@ -12,6 +12,7 @@ import psutil
 from benchmark.contract import load_contract
 
 POLL_SECONDS = 0.2
+GRACE_SECONDS = 2.0
 
 
 class ToolFailure(RuntimeError):
@@ -67,6 +68,25 @@ def _tree_usage(process, cpu):
     return rss
 
 
+def _end_group(process, grace=GRACE_SECONDS):
+    """End every process of the session that ``process`` started, also after it has exited itself.
+
+    Spawned workers and their resource tracker outlive a killed or careless parent. SIGTERM comes
+    first; whatever ignores it is killed after the grace time.
+    """
+    for sent in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + grace
+        try:
+            os.killpg(process.pid, sent)
+            while time.monotonic() < deadline:
+                process.poll()                       # a leader nobody waited for stays in the group
+                os.killpg(process.pid, 0)
+                time.sleep(0.02)
+        except ProcessLookupError:                   # the group is empty
+            break
+    process.wait()
+
+
 def run_command(command, log_path, limits, cwd=None):
     """Return the resource record; raise ToolFailure on timeout, memory limit, SIGKILL or a non-zero exit."""
     command = [str(part) for part in command]
@@ -94,10 +114,9 @@ def run_command(command, log_path, limits, cwd=None):
                     break
                 time.sleep(POLL_SECONDS)
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-    record = {"command": shlex.join(command), "wall_seconds": time.monotonic() - started,
+            wall = time.monotonic() - started        # ending leftovers is not part of the cost
+            _end_group(process)
+    record = {"command": shlex.join(command), "wall_seconds": wall,
               "cpu_seconds": float(sum(cpu.values())), "peak_rss_gb": peak / 1024 ** 3}
     code = process.returncode
     if outcome is None and code in (-signal.SIGKILL, 128 + signal.SIGKILL):

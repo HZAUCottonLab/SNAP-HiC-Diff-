@@ -235,7 +235,7 @@ def test_v3_scores_that_cannot_come_from_the_caller_are_refused(changes, message
         snap_adapter.select(v3_loci(**changes), 0.1, 0.05)
 
 
-RECORD = {"caller_mode": "v3_ebmg_gls", "gate_mode": "ebmg", "null_params_sha256": "0" * 64, "tuning_check": "pass"}
+RECORD = {"caller_mode": "v3_ebmg_gls", "gate_mode": "ebmg", "null_params_sha256": "0" * 64, "tuning_check": "pass", "masked_bp": {}}
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -254,6 +254,13 @@ def test_the_run_record_must_belong_to_the_table(tmp_path, changes, message):
     with pytest.raises(ToolFailure) as error:
         snap_adapter.read_run_record(path)
     assert message in error.value.reason
+
+
+def test_the_mask_of_the_caller_is_repeated_on_the_tracks():
+    track = {"chr1": np.zeros((10, 2)), "chr2": np.zeros((3, 2))}
+    masked = snap_adapter.apply_mask(track, {"chr1": [[0, 4000], [16000, 24000]], "chrX": [[0, 4000]]})
+    assert np.flatnonzero(np.isnan(masked["chr1"]).all(axis=1)).tolist() == [0, 4, 5]
+    assert np.isfinite(masked["chr2"]).all() and np.isfinite(track["chr1"]).all()
 
 
 def test_evaluable_mask_equals_the_pipeline_function():
