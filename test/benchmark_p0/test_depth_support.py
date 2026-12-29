@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 import cooler
@@ -288,6 +289,70 @@ def test_measure_and_table_commands(genome, tmp_path, balanced):
     table = pd.read_csv(tmp_path / "depth.tsv", sep="\t")
     assert table.columns.tolist() == ["sample_id", "cis_contacts", "evaluable_mb", "is_merged", "depth_json"]
     assert table["sample_id"].tolist() == ["M", "S"] and table["is_merged"].tolist() == [True, False]
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+def no_git(tmp_path, monkeypatch):
+    """A compute node: git is not on PATH. The returned function names a provenance file."""
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("SNAP_CODE_PROVENANCE", raising=False)
+
+    def use(text):
+        (tmp_path / "provenance.json").write_text(text)
+        monkeypatch.setenv("SNAP_CODE_PROVENANCE", str(tmp_path / "provenance.json"))
+    return use
+
+
+def test_thinning_without_git_records_an_unknown_state(genome, tmp_path, balanced, no_git):
+    record = thin(genome, tmp_path / "out")
+    assert record["commit"] is None and record["uncommitted_changes"] is None
+    assert json.loads((tmp_path / "out/depth/S.depth.json").read_text())["commit"] is None
+
+
+@pytest.mark.parametrize("changes", [False, True])
+def test_thinning_without_git_reads_the_provenance_file(genome, tmp_path, balanced, no_git, changes):
+    no_git(json.dumps({"commit": COMMIT, "uncommitted_changes": changes}))
+    record = thin(genome, tmp_path / "out")
+    assert record["commit"] == COMMIT and record["uncommitted_changes"] is changes
+
+
+@pytest.mark.parametrize("text", [
+    None, "", "not json", "[]", "{}", json.dumps({"commit": COMMIT}),
+    json.dumps({"commit": "", "uncommitted_changes": False}),
+    json.dumps({"commit": None, "uncommitted_changes": False}),
+    json.dumps({"commit": COMMIT, "uncommitted_changes": 0}),
+    json.dumps({"commit": COMMIT, "uncommitted_changes": "false"})])
+def test_an_unusable_provenance_file_is_never_a_clean_state(tmp_path, monkeypatch, capsys, no_git, text):
+    no_git(text or "")
+    if text is None:
+        (tmp_path / "provenance.json").unlink()
+    assert thin_cool.git_state() == {"commit": None, "uncommitted_changes": None}
+    assert "SNAP_CODE_PROVENANCE" in capsys.readouterr().err
+
+
+def test_live_git_wins_over_the_provenance_file(tmp_path, monkeypatch):
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    for folder in (repo, other):
+        folder.mkdir()
+    def git(*command):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *command],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    (repo / "file").write_text("one")
+    git("add", "file")
+    git("commit", "-qm", "one")
+    (tmp_path / "provenance.json").write_text(json.dumps({"commit": COMMIT, "uncommitted_changes": False}))
+    monkeypatch.setenv("SNAP_CODE_PROVENANCE", str(tmp_path / "provenance.json"))
+    assert thin_cool.git_state(repo) == {"commit": git("rev-parse", "HEAD"), "uncommitted_changes": False}
+    (repo / "file").write_text("two")
+    assert thin_cool.git_state(repo)["uncommitted_changes"] is True
+    # git runs, but this folder is no repository.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert thin_cool.git_state(other) == {"commit": COMMIT, "uncommitted_changes": False}
 
 
 def test_expected_chromosomes_from_yaml_or_list():

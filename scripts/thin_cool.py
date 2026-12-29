@@ -31,6 +31,7 @@ import pandas as pd
 import yaml
 
 from benchmark.cis_depth import CHUNK_PIXELS, _integer_counts, cis_contacts, iter_cis_pixels
+from code_provenance import git_state
 from knn_background import DEPTH_COLUMNS, merged_samples, sha256
 
 METHOD = "snap-thin-v1"
@@ -39,7 +40,6 @@ FIRST_BALANCED_DIAGONAL = 2          # ICE ignores the two diagonals before it
 NAN_GROWTH_CONDITIONAL, NAN_GROWTH_FAIL = 0.02, 0.05
 BALANCE_OPTIONS = ("--mode gw --ignore-diags 2 --mad-max 5 --min-nnz 10 --min-count 0 --tolerance 1e-5 "
                    "--max-iters 500 --name weight --no-create-weight-link").split()
-REPO = Path(__file__).resolve().parents[1]
 
 
 def chrom_seed(sample_id, target_cis, seed, chrom):
@@ -162,14 +162,6 @@ def _expand(paths):
     for path in map(str, paths or []):
         result += sorted(map(str, Path(path).glob("*.cool"))) if Path(path).is_dir() else [path]
     return result
-
-
-def git_state():
-    def git(*command):
-        done = subprocess.run(["git", "-C", str(REPO), *command], capture_output=True, text=True)
-        return done.stdout.strip() if done.returncode == 0 else None
-    changes = git("status", "--porcelain", "--untracked-files=no")
-    return {"commit": git("rev-parse", "HEAD"), "uncommitted_changes": None if changes is None else bool(changes)}
 
 
 def _versions():

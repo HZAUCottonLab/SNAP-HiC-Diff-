@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import subprocess
 import json
+import os
 import pandas as pd
 import pytest
 
@@ -310,6 +311,23 @@ def test_missing_git_fails_before_scientific_recovery(tmp_path, monkeypatch):
     assert code == 1
     assert json.loads(report.read_text())['compatible'] is False
     assert 'FileNotFoundError' in json.loads(report.read_text())['error']
+
+
+def test_worker_without_git_needs_a_clean_provenance_file(tmp_path, monkeypatch):
+    (tmp_path / 'empty').mkdir()
+    monkeypatch.setenv('PATH', str(tmp_path / 'empty'))
+    monkeypatch.delenv('SNAP_CODE_PROVENANCE', raising=False)
+    with pytest.raises(ValueError, match='git is not available'):
+        provenance.code_metadata()
+    source = tmp_path / 'provenance.json'
+    monkeypatch.setenv('SNAP_CODE_PROVENANCE', str(source))
+    source.write_text(json.dumps({'commit': 'a' * 40, 'uncommitted_changes': True}))
+    with pytest.raises(ValueError, match='git is not available'):
+        provenance.code_metadata()
+    source.write_text(json.dumps({'commit': 'a' * 40, 'uncommitted_changes': False}))
+    record = provenance.code_metadata()
+    assert record['code_commit'] == 'a' * 40
+    assert record['dirty_diff_sha256'] == provenance.sha256(os.devnull)
 
 
 def test_submission_snapshot_binds_untracked_code(tmp_path, monkeypatch):
