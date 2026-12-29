@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.4
+  version: 1.1.5
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -22,6 +22,9 @@ contract:
     mESC CTCF Micro-C and H1hESC/HFFc6 Micro-C, so replicate splits of those data are only partly independent.
     Confirmation therefore requires the unexposed data in direction_rule.confirmation, and every E2 result is
     shown with the full A5 tau grid.
+    Caller v3_ebmg_gls was designed after the frozen HCT116 chr19 pilot had been read, including its null pair and
+    the CTCF/RAD21, held-out ATA and direction results of all tools. Its chr19 numbers are diagnostic only; see
+    tools.SNAP-HiC-Diff.v3_ebmg_gls.chr19_exposure and v3_confirmation.
 
 claims:
   primary:
@@ -56,6 +59,52 @@ tools:
       Sensitivity ranking: support-band count, max_transition_percentile, max_pulse_percentile,
       max_amplitude_percentile (all descending).
     call_filter: "primary confidence tier AND boundary locus (bs_a >= tau OR bs_b >= tau) AND direction_evaluable"
+    caller_modes:
+      v2_region_percentile: {status: default, ranking_score: "abs(delta_bs)"}
+      v3_ebmg_gls: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
+      rule: >-
+        ranking_score and ranking_note above describe v2. One evaluation uses one caller for every comparison, split
+        and null pair, and the unified tables state it in tool_version. v3 never replaces v2 before v3_confirmation.
+    v3_ebmg_gls:
+      specification: docs/benchmark/ebmg_gls_peak_caller_spec.md
+      implementation: scripts/ebmg_gls_caller.py, run by scripts/call_is_change_loci.py --caller-mode v3_ebmg_gls
+      score: "locus_score = psi_m * z_1d; z_1d is the smoothed gap-weighted 1D track at the peak"
+      order: smooth, find peaks, then multiply by psi; the gate never decides whether a peak exists
+      band_fusion: equal weights divided by the null standard deviation of the sum; no matrix inversion
+      constants:
+        psi_min: 0.20
+        peak: {height: 1.5, distance_bins: 5, prominence: 1.0}
+        silent_rule: "M <= null Q_0.50(M); all finite bins when fewer than 200 are silent"
+        m0: "null Q_0.99(M); 5.0 when that quantile is below 1.0"
+        n_strata: 5
+        nu_0: 50
+      null_parameters:
+        source: external tuning null pairs of the same species, protocol and depth
+        never: [replicates of the query pair, S6 calibration pairs]
+        frozen_in: JSON of ebmg_gls_caller.py fit-null, bound by SHA-256 in the run record
+        without_meltron_pool: psi = 1, the result is exploratory
+        without_any_tuning_pair: v3 cannot run, the cell is recorded as an error
+      projection: exact 20 kb bin; replicate tolerance only through fold 2 of locus_fdr.py
+      required_ablation: SNAP-HiC-Diff_1D
+      chr19_exposure:
+        status: exposed, diagnostic only, never used as evidence for v3
+        source: read-only prototype on the frozen v1.1.3 pilot of HCT116 chr19, not the committed implementation
+        auprc_rep1_rep2: {v2: [0.663, 0.626], v3_gated: [0.729, 0.719], v3_1d: [0.747, 0.719], cooltools_delta_BS: [0.774, 0.754]}
+        null_calls: {v2: 51, v3: 91, v3_with_gate_before_peaks: 0}
+        gate_effect: "psi 0.20 against psi = 1: calls at FPR 0.001 88/88 against 48/30, held-out ATA 0.370/0.267 against 0.385/0.349"
+        reading: >-
+          v3 stays below cooltools_delta_BS in AUPRC. The gate gives more calls at FPR 0.001 but a lower held-out ATA.
+  SNAP-HiC-Diff_1D:
+    role: ablation_baseline
+    native_unit: boundary_point
+    enters: [boundary_primary, domain_secondary_derived]
+    excluded_from: [holm_family, min_N]
+    requires: caller v3_ebmg_gls; on a v2 table the cell is recorded as an error
+    definition: the loci of SNAP-HiC-Diff under v3 with psi(M) = 1
+    ranking_score: z_1d
+    call_filter: same as SNAP-HiC-Diff
+    mandatory: shown wherever a v3 result of SNAP-HiC-Diff is shown
+    purpose: SNAP-HiC-Diff minus SNAP-HiC-Diff_1D = the contribution of the 2D Meltron gate
   DiffDomain:
     native_unit: domain_interval
     enters: [boundary_primary_derived, domain_secondary]
@@ -187,7 +236,7 @@ tool_common_rules:
     boundary_mapping: >-
       Endpoints only, each with its own common_direction. A border inside a called domain is never added to the
       boundary track of a domain tool.
-snap_ablations: [no_gap_fill, no_knn_gate, single_scale_is, cooltools_delta_BS]  # last one is defined under tools
+snap_ablations: [no_gap_fill, no_knn_gate, single_scale_is, cooltools_delta_BS, SNAP-HiC-Diff_1D]  # last two are defined under tools
 
 environment:
   status: verified 2026-12-28 (versions read from the installed packages)
@@ -224,7 +273,7 @@ resolution_tracks:
     status: locked
     role: secondary
     resolution_bp: 4000
-    tools: [SNAP-HiC-Diff, cooltools_delta_IS, cooltools_delta_BS]
+    tools: [SNAP-HiC-Diff, SNAP-HiC-Diff_1D, cooltools_delta_IS, cooltools_delta_BS]
     grid: "start = floor(point_bp / 4000) * 4000; end = min(start + 4000, chromosome length)"
     duplicate_policy: >-
       Calls of one tool with the same (chrom, start) collapse to one row, chosen by higher ranking_score, then
@@ -490,6 +539,38 @@ candidate_gate:
     method_choice: fixed by calibrate before a query is read
     min_null_pairs: 21  # fewer pairs, a failed leave-one-out gate or a missing pair make a result provisional
     null_pairs: config/confirmatory_null_pairs.tsv
+    score_column:
+      v2_region_percentile: abs(delta_bs), without --score-column
+      v3_ebmg_gls: --score-column locus_score for the main track, or the 1d_only run for the ablation
+      deduplication: with a score column the best call per chrom, 20 kb bin and direction; otherwise per chrom and bin
+      rho_track: dense-ebmg, so that rho describes the score that is tested
+      rule: calibration and query use the same score column, null parameters and gate mode
+
+v3_confirmation:
+  status: registered before any v3 run on these data; nothing here has been run
+  exposed_data: [HCT116 RAD21 replicates and merged matrices, HCT116 chr19 null pair, Drosophila WT vs SF1 pilot]
+  gates:
+    cotton_null_calibration:
+      data: 26 calibration pairs at D_star = 300M cis contacts, 24 for H1398_vs_L134
+      null_parameters_from: the 6 tuning pairs of config/confirmatory_null_pairs.tsv
+      endpoints: [E1, equal_fpr, S6 leave-one-out]
+      pass: S6 calibrate with score column locus_score is not provisional, for the main track and for the ablation
+      supports: null calibration and applicability only, never accuracy or direction
+      waits_for: background rebuild at D_star, then IS and Meltron on all 32 pairs
+    mouse_drad21_microc:
+      data: Mouse_mESC_RAD21_UT_vs_IAA_MicroC
+      endpoints: [E2 at tau 0.1 with the A5 grid, E3]
+      pass: E2 above matched background, and the 95% CI of E3 above 0
+      status: >-
+        blocked. GSE178982 deposits pooled matrices only, so there is no mouse Micro-C replicate pair and v3 has no null
+        parameters, not even for psi = 1. Replicate matrices must be rebuilt from the raw reads first.
+      null_parameters_from: UT and IAA replicate pairs of dCTCF, dWAPL and dYY1; never dRAD21
+      never: null parameters of another species or protocol
+  decision_rule:
+    status: proposed with this version; the owner confirms it before the first v3 run on either data set
+    replace_v2: both gates pass, and the paired E3 contrast v3 minus v2 on mouse dRAD21 has a 95% CI above 0
+    keep_psi: the paired E3 contrast SNAP-HiC-Diff minus SNAP-HiC-Diff_1D has a 95% CI above 0; otherwise psi = 1
+    otherwise: v2 stays the default and v3 is reported as unconfirmed
 
 background:
   status: locked
@@ -909,3 +990,13 @@ changelog:
       failures for DiffDomain in 6 of 6 cells and hicDifferentialTAD in 3 of 3 Drosophila cells. This amendment
       follows that exposure. It isolates DiffDomain empty subdiagonals and sets hicDifferentialTAD to one thread.
       Caller thresholds and the original pilot tables stay unchanged. Re-run all affected tools before using their results.
+  - version: 1.1.5
+    date: 2026-12-29
+    approved_by: tianshu_coordinator, by dispatch of task_b09fdf55506a
+    note: >-
+      Registers caller v3_ebmg_gls beside v2 and its mandatory ablation SNAP-HiC-Diff_1D (psi = 1, outside the Holm
+      family and min_N). v3 answers two faults of the v2 caller seen in the v1.1.3 pilot: percentiles within a region
+      suppress their own peaks, and the null pair of chr19 gave more calls than the test pairs. This amendment therefore
+      follows exposure of chr19, which is disclosed, and v3 needs v3_confirmation before it can replace v2. v2 stays
+      the default. No call, threshold or score of v2 or of any other tool changes, so no earlier table is invalidated.
+      No real data was run for this version.

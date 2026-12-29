@@ -31,7 +31,7 @@ from benchmark.contract import CONTRACT_PATH, REPO, load_contract
 from benchmark.runner import Limits, ToolFailure
 
 ADAPTERS = {adapter.TOOL: adapter for adapter in (
-    snap_adapter, diffdomain_adapter, hicdifferentialtad_adapter, tadcompare_adapter, chess_adapter,
+    snap_adapter, snap_adapter.ABLATION, diffdomain_adapter, hicdifferentialtad_adapter, tadcompare_adapter, chess_adapter,
     *cooltools_baselines.ADAPTERS.values())}
 
 
@@ -69,8 +69,9 @@ def make_plan(args):
     incomplete = []
     if "CHESS" in args.tools and not args.chess_reference:
         incomplete.append(f"CHESS: {chess_adapter.NO_REFERENCE}")
-    if "SNAP-HiC-Diff" in args.tools and not (args.snap_loci and args.snap_is_a and args.snap_is_b):
-        incomplete.append("SNAP-HiC-Diff needs --snap-loci, --snap-is-a and --snap-is-b")
+    for tool in (snap_adapter.TOOL, snap_adapter.ABLATION_TOOL):
+        if tool in args.tools and not (args.snap_loci and args.snap_is_a and args.snap_is_b):
+            incomplete.append(f"{tool} needs --snap-loci, --snap-is-a and --snap-is-b")
     limits = Limits.from_contract(args.cpus)
     scope = args.depth_match_scope or cis_depth.default_scope(args.chrom, names)
     if scope == "per_chrom" and len(set(args.chrom)) != 1:

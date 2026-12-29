@@ -73,3 +73,37 @@ def snap_result(prepared, tmp_path_factory):
         "--out-preliminary", str(folder / "preliminary.tsv"), "--out-masked", str(folder / "masked.bed"),
         "--log", str(folder / "log")], check=True, capture_output=True, text=True)
     return {"snap_loci": str(loci), "snap_is_a": str(tracks["A"]), "snap_is_b": str(tracks["B"])}
+
+
+@pytest.fixture(scope="session")
+def snap_result_v3(snap_result, prepared, tmp_path_factory):
+    """The same pair through caller v3, with a null of round numbers instead of one fitted on this pair."""
+    from dataclasses import asdict
+    import json
+    import numpy as np
+    import ebmg_gls_caller as ebmg
+    from knn_background import SAMPLE_UNIT_COLUMNS, sha256
+    folder, inputs = tmp_path_factory.mktemp("snap_v3"), Path(snap_result["snap_loci"]).parent
+    distance = np.abs(np.subtract.outer(range(len(ebmg.SCALES)), range(len(ebmg.SCALES))))
+    flat = (0.05,) * (ebmg.N_STRATA + 1)
+    params = ebmg.NullParams((), flat, (flat,) * len(ebmg.SCALES), tuple(map(tuple, (0.8 ** distance).tolist())),
+                             0.5, 0.0, "meltron", 5.0, 2.0)
+    (folder / "null.json").write_text(json.dumps({
+        "schema": ebmg.SCHEMA, "schema_version": ebmg.SCHEMA_VERSION, "pool_role": "tuning",
+        "code_sha256": sha256(ebmg.__file__), "constants": ebmg.locked_constants(), "params": asdict(params),
+        "exclusion_units": ["T"], "sample_ids": ["T_1", "T_2"], "warnings": []}))
+    pd.DataFrame([(name, name[0], "x", "Hi-C", "1", "NA") for name in ("T_1", "T_2", "Q_a", "Q_b")],
+                 columns=SAMPLE_UNIT_COLUMNS).to_csv(folder / "units.tsv", sep="\t", index=False)
+    pd.DataFrame({"chrom": "chr1", "start": [1_400_000], "end": [1_800_000], "meltron_best_score": [20.0]}).to_csv(
+        folder / "meltron.tsv", sep="\t", index=False)
+    loci = folder / "a_vs_b_is_change_loci.tsv"
+    subprocess.run([
+        sys.executable, str(REPO / "scripts" / "call_is_change_loci.py"), "--candidate-regions", str(inputs / "regions.tsv"),
+        "--is-a", snap_result["snap_is_a"], "--is-b", snap_result["snap_is_b"],
+        "--cool-a", f"{prepared}/A.mcool::resolutions/4000", "--cool-b", f"{prepared}/B.mcool::resolutions/4000",
+        "--config", str(REPO / "config" / "config.yaml"), "--out-primary", str(loci),
+        "--out-preliminary", str(folder / "preliminary.tsv"), "--out-masked", str(folder / "masked.bed"),
+        "--log", str(folder / "log"), "--caller-mode", ebmg.CALLER_V3, "--null-params-json", str(folder / "null.json"),
+        "--meltron-tables", str(folder / "meltron.tsv"), "--samples", "Q_a", "Q_b",
+        "--sample-units", str(folder / "units.tsv")], check=True, capture_output=True, text=True)
+    return {**snap_result, "snap_loci": str(loci)}

@@ -1,4 +1,5 @@
 """Adapter logic on hand-made tool output; the real programs run in test_smoke_cli.py."""
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -196,6 +197,63 @@ def test_snap_rejects_tables_of_the_old_classifier():
         snap_adapter.select(loci().drop(columns="delta_bs"), 0.1, 0.05)
     with pytest.raises(ValueError, match="classifier v2"):
         snap_adapter.select(loci(boundary_state="weakened_in_B"), 0.1, 0.05)
+
+
+def v3_loci(**changes):
+    """Two boundary calls whose order differs between |delta_bs|, the 1D score and the gated score."""
+    table = loci().assign(is_change_type=["ebmg_peak", "ebmg_peak", "broad_shift", "ebmg_peak", "ebmg_peak", "ebmg_peak"],
+                          z_1d=[4.0, 6.0, np.nan, 2.0, 2.0, 9.0], psi_m=[1.0, 0.25, np.nan, 0.5, 0.5, 1.0],
+                          w_gap=1.0, summit_subbin_bp=[402000, 802000, np.nan, 1202000, 1602000, 2002000])
+    return table.assign(locus_score=table["psi_m"] * table["z_1d"]).assign(**changes)
+
+
+def test_v3_main_track_and_ablation_rank_the_same_loci_differently():
+    main, counts = snap_adapter.select(v3_loci(), 0.1, 0.05)
+    ablation, same = snap_adapter.select(v3_loci(), 0.1, 0.05, "z_1d")
+    assert main["score"].tolist() == [4.0, 1.5] and ablation["score"].tolist() == [4.0, 6.0]
+    assert counts == same and counts["calls"] == 2
+    for column in ("point_bp", "direction", "change_class", "delta_bs"):
+        assert main[column].tolist() == ablation[column].tolist()
+    assert main["delta_bs"].tolist() == [-0.49, 0.38]  # kept for the sensitivity ranking
+
+
+def test_the_caller_version_follows_from_the_columns():
+    assert snap_adapter.caller_of(loci()) == "v2_region_percentile"
+    assert snap_adapter.caller_of(v3_loci()) == "v3_ebmg_gls"
+    with pytest.raises(ValueError, match="some columns of caller v3"):
+        snap_adapter.caller_of(v3_loci().drop(columns="psi_m"))
+    with pytest.raises(ValueError, match="no 1D score"):
+        snap_adapter.select(loci(), 0.1, 0.05, "z_1d")
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"locus_score": 1.0}, "psi_m"), ({"psi_m": 0.0, "locus_score": 0.0}, "psi_m"),
+    ({"z_1d": np.nan, "locus_score": np.nan}, "z_1d"), ({"z_1d": 0.0, "locus_score": 0.0}, "z_1d"),
+])
+def test_v3_scores_that_cannot_come_from_the_caller_are_refused(changes, message):
+    with pytest.raises(ValueError, match=message):
+        snap_adapter.select(v3_loci(**changes), 0.1, 0.05)
+
+
+RECORD = {"caller_mode": "v3_ebmg_gls", "gate_mode": "ebmg", "null_params_sha256": "0" * 64, "tuning_check": "pass"}
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({}, None), ({"caller_mode": "v2_region_percentile"}, "caller v3"), ({"outputs": {"x": "1"}}, "another table"),
+    ({"tuning_check": "not checked"}, "--samples"), (None, "ebmg.json"),
+])
+def test_the_run_record_must_belong_to_the_table(tmp_path, changes, message):
+    path = tmp_path / "c_is_change_loci.tsv"
+    path.write_text("table")
+    if changes is not None:
+        own = {"/elsewhere/c_is_change_loci.tsv": hashlib.sha256(b"table").hexdigest()}
+        path.with_suffix(".ebmg.json").write_text(json.dumps({**RECORD, "outputs": own, **changes}))
+    if message is None:
+        assert snap_adapter.read_run_record(path)["gate_mode"] == "ebmg"
+        return
+    with pytest.raises(ToolFailure) as error:
+        snap_adapter.read_run_record(path)
+    assert message in error.value.reason
 
 
 def test_evaluable_mask_equals_the_pipeline_function():

@@ -79,11 +79,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_4():
+def test_the_contract_and_the_specification_are_both_v1_1_5():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.4"
-    assert "- 版本：1.1.4" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.5"
+    assert "- 版本：1.1.5" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -139,6 +139,40 @@ def test_v1_1_4_locks_match_the_code():
     assert diffdomain_isolate.EMPTY_MESSAGE in workaround["upstream_bug"]
     assert diffdomain_isolate.EMPTY_STATUS in workaround["rule"]
     assert {"failed_domains", "total_domains"} <= set(workaround["recorded"])
+
+
+def test_v1_1_5_locks_match_the_code():
+    import ebmg_gls_caller as ebmg
+    from benchmark.adapters import snap_adapter
+    from benchmark.run_pilot import ADAPTERS
+    tools = CONTRACT["tools"]
+    snap, ablation = tools["SNAP-HiC-Diff"], tools["SNAP-HiC-Diff_1D"]
+    assert set(snap["caller_modes"]) - {"rule"} == set(ebmg.CALLER_MODES)
+    assert snap["caller_modes"][ebmg.CALLER_V2]["status"] == "default" and ebmg.CallerSettings().mode == ebmg.CALLER_V2
+    v3 = snap["v3_ebmg_gls"]
+    constants = v3["constants"]
+    assert constants["peak"] == {"height": ebmg.PEAK_HEIGHT, "distance_bins": ebmg.PEAK_DISTANCE,
+                                 "prominence": ebmg.PEAK_PROMINENCE}
+    assert (constants["psi_min"], constants["n_strata"], constants["nu_0"]) == (ebmg.PSI_MIN, ebmg.N_STRATA, ebmg.NU_0)
+    assert str(ebmg.MIN_SILENT_BINS) in constants["silent_rule"] and "<=" in constants["silent_rule"]
+    assert str(ebmg.M0_FALLBACK) in constants["m0"] and str(ebmg.MIN_NULL_Q99) in constants["m0"]
+    assert v3["required_ablation"] == snap_adapter.ABLATION_TOOL and {snap_adapter.TOOL, snap_adapter.ABLATION_TOOL} <= set(ADAPTERS)
+    assert ablation["role"] == "ablation_baseline" and ablation["excluded_from"] == ["holm_family", "min_N"]
+    assert set(ADAPTERS) == set(tools)
+    assert "S6 calibration pairs" in v3["null_parameters"]["never"]
+
+
+def test_v3_is_unconfirmed_and_its_exposure_is_disclosed():
+    v3, plan = CONTRACT["tools"]["SNAP-HiC-Diff"]["v3_ebmg_gls"], CONTRACT["v3_confirmation"]
+    assert v3["chr19_exposure"]["status"].startswith("exposed") and "chr19" in CONTRACT["contract"]["prior_exposure_disclosure"]
+    assert set(plan["gates"]) == {"cotton_null_calibration", "mouse_drad21_microc"}
+    # The mouse gate cannot open while the contract knows no mouse Micro-C replicate pair.
+    assert CONTRACT["background"]["pools"]["mouse_microc"]["tier"] == "FAIL"
+    assert plan["gates"]["mouse_drad21_microc"]["status"].startswith("blocked")
+    with (REPO / "config/confirmatory_null_pairs.tsv").open() as handle:
+        roles = Counter(row["role"] for row in csv.DictReader(handle, delimiter="\t"))
+    assert roles == {"calibration": 26, "tuning": 6}
+    assert (REPO / v3["specification"]).is_file()
 
 
 def test_the_contract_screen_matches_the_configuration():

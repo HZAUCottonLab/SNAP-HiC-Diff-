@@ -20,8 +20,8 @@ SCRIPTS = REPO / "scripts" / "benchmark"
 WORKERS = 4
 CHESS_WINDOW = ["--chess-window", "1000000", "--chess-step", "20000"]
 COOLTOOLS = ("cooltools_delta_IS", "cooltools_delta_IS_4kb", "cooltools_delta_BS")
-TOOLS = ("SNAP-HiC-Diff", "DiffDomain", "hicDifferentialTAD", "TADCompare", "CHESS", *COOLTOOLS)
-NATIVE = {"SNAP-HiC-Diff", "cooltools_delta_IS", "cooltools_delta_BS"}
+TOOLS = ("SNAP-HiC-Diff", "SNAP-HiC-Diff_1D", "DiffDomain", "hicDifferentialTAD", "TADCompare", "CHESS", *COOLTOOLS)
+NATIVE = {"SNAP-HiC-Diff", "SNAP-HiC-Diff_1D", "cooltools_delta_IS", "cooltools_delta_BS"}
 LOCALISING = [tool for tool in TOOLS if tool not in ("CHESS", "DiffDomain")]
 
 
@@ -63,12 +63,16 @@ def runs(raw_pair, request, tmp_path_factory):
                 for part in (f"--{name.replace('_', '-')}", path)]
         submit("cooltools", "cooltools_baselines.py", *snap[2:])
         submit("SNAP-HiC-Diff", "snap_adapter.py", *snap)
+        v3 = [part for name, path in request.getfixturevalue("snap_result_v3").items()
+              for part in (f"--{name.replace('_', '-')}", path)]
+        submit("SNAP_v3", "snap_adapter.py", *v3)
         results = {tool: job.result() for tool, job in jobs.items()}
     return {"out": out, "results": results, "before": before, "after": snapshot([prepared / "A.mcool"])}
 
 
 def folder_of(runs, tool):
-    return runs["out"] / ("cooltools" if tool in COOLTOOLS else tool)
+    """SNAP-HiC-Diff has the v2 table; the ablation exists only beside the main track of v3."""
+    return runs["out"] / ("cooltools" if tool in COOLTOOLS else "SNAP_v3" if tool == "SNAP-HiC-Diff_1D" else tool)
 
 
 def table(runs, tool, track="unified_20kb", kind="boundary"):
@@ -89,7 +93,7 @@ def test_cli_writes_valid_unified_tables(runs, tool):
         assert (folder / schema.file_name(tool, "a_vs_b", "null", track, "common_direction.tsv")).exists()
     outcome = schema.read_table(folder / "outcomes.tsv").query("tool == @tool")
     assert outcome["outcome"].eq("success").all()
-    if tool != "SNAP-HiC-Diff":  # its calls come from the workflow, so the adapter starts no program
+    if not tool.startswith("SNAP-HiC-Diff"):  # its calls come from the workflow, so the adapter starts no program
         assert (outcome["wall_seconds"] > 0).all() and (outcome["peak_rss_gb"] > 0.01).all()
     assert outcome["tool_version"].ne("NA").all()
     assert not list(folder.glob("scratch.*"))
@@ -104,6 +108,32 @@ def test_the_best_calls_are_the_lost_borders(runs, tool):
         assert len(near), f"{tool} missed the border at {border}"
         assert near["direction"].eq(schema.WEAKENED).all()
         assert near["change_class"].isin(["lost_in_B", "weakened_in_B"]).all()
+
+
+def test_v3_writes_the_main_track_and_its_ablation_on_the_same_loci(runs):
+    folder = runs["out"] / "SNAP_v3"
+    read = lambda name, track: schema.read_table(folder / f"{name}.a_vs_b.null.{track}.boundary.tsv", "boundary")
+    main, ablation = (read(name, "native_4kb").set_index("start") for name in ("SNAP-HiC-Diff", "SNAP-HiC-Diff_1D"))
+    assert len(main) and main.index.tolist() == ablation.index.tolist()
+    ratio = main["score"] / ablation["score"]
+    inside = (main.index >= 1_400_000) & (main.index < 1_800_000)     # the only Meltron window
+    assert np.allclose(ratio[inside], 1, atol=1e-3) and inside.any()
+    assert (ratio[~inside] < 0.3).all() and (~inside).any()
+    assert main["tool_version"].str.startswith("v3_ebmg_gls").all()
+    assert np.allclose(main["delta_bs"], ablation["delta_bs"])
+    recorded = json.loads((folder / "SNAP-HiC-Diff_1D.a_vs_b.null.parameters.json").read_text())["parameters"]
+    assert (recorded["caller_mode"], recorded["ranking_score"]) == ("v3_ebmg_gls", "z_1d")
+    assert recorded["ebmg_gls"]["tuning_check"] == "pass" and recorded["drop_lowest_delta_is_percent"] == 0
+
+
+def test_the_ablation_is_an_error_on_a_v2_table(snap_result, prepared, tmp_path):
+    from benchmark.adapters import base, snap_adapter
+    context = base.Context(prepared / "A.mcool", prepared / "B.mcool", "a_vs_b", "null", tmp_path / "out",
+                           parameters=snap_result)
+    assert base.run_cell(snap_adapter.ABLATION, context) == "error"
+    outcomes = schema.read_table(tmp_path / "out" / "outcomes.tsv")
+    assert len(outcomes) == 2 and outcomes["reason"].str.contains("no 1D score").all()
+    assert not list((tmp_path / "out").glob("*.boundary.tsv"))
 
 
 def test_diffdomain_ranks_the_merged_domains_first(runs):
@@ -138,7 +168,7 @@ def test_no_tool_touched_the_source_directory(runs):
 
 
 def test_resolution_is_labelled(runs):
-    expected = {"SNAP-HiC-Diff": 4000, "cooltools_delta_BS": 4000, "cooltools_delta_IS_4kb": 4000,
+    expected = {"SNAP-HiC-Diff": 4000, "SNAP-HiC-Diff_1D": 4000, "cooltools_delta_BS": 4000, "cooltools_delta_IS_4kb": 4000,
                 "cooltools_delta_IS": 20000, "TADCompare": 20000}
     for tool, resolution in expected.items():
         assert table(runs, tool)["information_resolution"].eq(resolution).all()
@@ -172,7 +202,7 @@ def test_pilot_fills_every_cell_and_keeps_provenance(runs):
     assert outcomes.loc[("CHESS", "unified_20kb"), "reason"].startswith("the 8000000 bp window")
     assert not list((folder / "calls").glob("CHESS*boundary.tsv"))  # a failure is not zero calls
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["provenance"]["contract_version"] == "1.1.4" and len(manifest["provenance"]["commit"]) == 40
+    assert manifest["provenance"]["contract_version"] == "1.1.5" and len(manifest["provenance"]["commit"]) == 40
     assert manifest["matched_depth"]["depth_unit"] == "cis contacts"
     assert manifest["matched_depth"]["matched_ratio_on_chroms"] <= 1.10
     assert manifest["started"] < manifest["finished"]
@@ -191,7 +221,7 @@ def test_dry_run_prints_the_plan_and_writes_nothing(raw_pair, tmp_path, capsys):
     plan = json.loads(capsys.readouterr().out)
     assert {cell[0] for cell in plan["expected_cells"]} == set(TOOLS)
     assert plan["depth"]["target_cis_contacts"] == 1000
-    assert [text.split()[0] for text in plan["will_be_recorded_as_error"]] == ["CHESS:", "SNAP-HiC-Diff"]
+    assert [text.split()[0] for text in plan["will_be_recorded_as_error"]] == ["CHESS:", "SNAP-HiC-Diff", "SNAP-HiC-Diff_1D"]
     assert plan["depth"]["depth_match_scope"] == "genome_wide"  # the synthetic genome has one chromosome
     assert not list(tmp_path.iterdir())
 
@@ -231,5 +261,5 @@ def test_failed_preparation_fills_every_cell(raw_pair, tmp_path):
     arguments = pilot_arguments((raw_pair[0], shallow), tmp_path / "x", "--target-depth", "700000")
     assert main(arguments) == 1
     outcomes = schema.read_table(tmp_path / "x" / "calls" / "outcomes.tsv")
-    assert len(outcomes) == 11 and outcomes["outcome"].eq("error").all()
+    assert len(outcomes) == 13 and outcomes["outcome"].eq("error").all()
     assert outcomes["reason"].str.contains("cis depth ratio stays above").all()
