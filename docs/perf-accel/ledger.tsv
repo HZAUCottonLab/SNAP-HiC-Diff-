@@ -33,15 +33,23 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43878163	stage A recheck_pair	1	5	2400	0.67	0.117	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_pair_43878163.log
 43878164	stage A recheck_plan	1	5	600	0.17	0.012	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_plan_43878164.log
 43878165	stage A full_again	2	10	450	0.25	0.027	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/full_again_43878165.log
-43878166	stage A suite_before	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/suite_before_43878166.log
-43878167	stage A suite_after	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/suite_after_43878167.log
+43878166	stage A suite_before	4	20	1800	2.00	1.176	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/suite_before_43878166.log
+43878167	stage A suite_after	4	20	1800	2.00	1.183	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/suite_after_43878167.log
 43878228	round 2 fixes: new tests against the old code (failures expected)	1	4	300	0.08	0.031	SUCCEEDED	outputs/perf_accel_round1/dev/red2_43878228.log
 43878232	round 2 fixes: backend switch tests	1	4	300	0.08	0.028	SUCCEEDED	outputs/perf_accel_round1/dev/green3a_43878232.log
 43878233	round 2 fixes: comparison tests	1	4	300	0.08	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/green3b_43878233.log
 43878235	round 2 fixes: empty job that waited for the tests	1	4	60	0.02	0.000	SUCCEEDED	outputs/perf_accel_round1/dev/wait_43878235.log
 43878244	stage A recheck_is	1	5	600	0.17	0.002	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/recheck_is_43878244.log
-43878245	stage A full_again	2	10	450	0.25		SUBMITTED	outputs/perf_accel_round1/stage_a_fix2/logs/full_again_43878245.log
-43878246	round 2 fixes: final tests, parity	1	4	1200	0.33		SUBMITTED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_parity_43878246.log
-43878247	round 2 fixes: final tests, switch	1	4	480	0.13		SUBMITTED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_switch_43878247.log
-43878248	round 2 fixes: final tests, comparison	1	4	240	0.07		SUBMITTED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_comparison_43878248.log
+43878245	stage A full_again	2	10	450	0.25	0.026	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/full_again_43878245.log
+43878246	round 2 fixes: final tests, parity	1	4	1200	0.33	0.073	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_parity_43878246.log
+43878247	round 2 fixes: final tests, switch	1	4	480	0.13	0.027	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_switch_43878247.log
+43878248	round 2 fixes: final tests, comparison	1	4	240	0.07	0.003	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_comparison_43878248.log
 43878249	round 2 fixes: final tests, driver	1	4	240	0.07	0.001	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_driver_43878249.log
+43878477	pair controls: driver tests	1	4	300	0.08	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/controls1_43878477.log
+43878481	4 cores: new test against the old code (failure expected)	1	4	300	0.08	0.003	SUCCEEDED	outputs/perf_accel_round1/dev/cores_red_43878481.log
+43878482	4 cores: all tests of the calibration (3 errors, no git on the node)	1	4	900	0.25	0.043	SUCCEEDED	outputs/perf_accel_round1/dev/cores_green_43878482.log
+43878498	pair control L319_rep1_vs_rep2	4	20	3000	3.33		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/L319_rep1_vs_rep2_43878498.log
+43878499	pair control H1409_rep1_vs_rep2	4	20	5400	6.00		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/H1409_rep1_vs_rep2_43878499.log
+43878500	pair control L227_rep1_vs_rep2	4	20	3000	3.33		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/L227_rep1_vs_rep2_43878500.log
+43878511	4 cores: selected tests (1 error, no git on the node)	1	4	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final_43878511.log
+43878512	4 cores: tests after the fix	1	4	300	0.08	0.007	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final2_43878512.log
