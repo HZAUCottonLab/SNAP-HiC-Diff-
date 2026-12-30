@@ -70,10 +70,19 @@ def prepare_run(out, stage, cores, name, pair_id, samples, change):
         (out / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / file, out / file)
     r2_run.make_run_folder(settings, rows, out, name, stage, [pair])
-    for table in (out / "runs" / name / "data").iterdir():
-        stamp = (source / "runs" / name / "data" / table.name).stat().st_mtime
-        os.utime(table, (stamp, stamp))
+    age_code_and_tables(out, name, source)
     edit_config(out / "runs" / name, change)
+
+
+def age_code_and_tables(out, name, source):
+    """Give the clone and the run's tables the time of r2's tables, which precede r2's thinned matrices.
+
+    The thinning step lists its own scripts as inputs; newer ones would make Snakemake rebuild the copies.
+    """
+    stamp = (source / "runs" / name / "data/manifest.tsv").stat().st_mtime
+    for path in [*(out / "code").rglob("*"), *(out / "runs" / name).rglob("*")]:
+        if ".git" not in path.parts:
+            os.utime(path, (stamp, stamp), follow_symlinks=False)
 
 
 def full_change(config):
