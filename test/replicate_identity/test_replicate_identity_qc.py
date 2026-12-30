@@ -102,6 +102,60 @@ def test_inflation_is_never_below_one():
     assert low == 1 and high == pytest.approx(4, rel=0.25)
 
 
+def test_inflation_leaves_out_the_flagged_and_the_tested_accession():
+    accessions = ["L319", "A", "B", "C"]
+    shift = np.ones((4, 40)) * np.array([[100.0], [10.0], [1.0], [1.0]])
+    table = qc.inflation_table(shift, np.ones((4, 40)), np.ones((4, 40)), accessions)
+    assert table[1, 1, 1] == pytest.approx(1 / 0.455)               # A does not see itself, and nobody sees L319
+    assert table[2, 2, 1] == pytest.approx(50.5 / 0.455) and (table[..., 0] == 1).all()
+    assert table[1, 2].tolist() == table[2, 1].tolist()
+
+
+def test_null_loci_keep_away_from_calls_gaps_and_each_other():
+    loci = qc.merge_calls([call("L319", 3_000_000, 5_000_000), call("L319", 8_000_000, 9_000_000, "+-", chrom="HC04_A01")])
+    ends = [("HC04_A08", 3_000_000), ("HC04_A08", 5_000_000), ("HC04_A01", 8_000_000), ("HC04_A01", 9_000_000)]
+    gaps, sizes = [("HC04_A08", 7_000_000)], {"HC04_A01": 12_000_000, "HC04_A08": 12_000_000}
+    found = qc.null_loci(loci, ends, gaps, sizes)
+    assert found.equals(qc.null_loci(loci, ends, gaps, sizes))      # reproducible
+    assert (found.pos2 - found.pos1).tolist() == [1_000_000, 2_000_000] and found.junctions.tolist() == ["+-", "++/--"]
+    for row in found.itertuples():
+        taken = np.array([p for c, p in ends + gaps if c == row.chrom])
+        assert min(abs(taken - row.pos1).min(), abs(taken - row.pos2).min()) >= qc.EVENT_BP
+    # Crowded chromosome: the pseudo-locus moves to the other one.
+    crowded = [("HC04_A08", p) for p in range(0, 12_000_000, 300_000)]
+    assert set(qc.null_loci(loci, ends + crowded, gaps, sizes).chrom) == {"HC04_A01"}
+
+
+def test_null_control_sees_local_structure_that_clipping_hides():
+    accessions, loci = [f"X{i}" for i in range(12)], pd.DataFrame({"locus": [f"N{i}" for i in range(20)], "chrom": CHROM})
+    sums, share = np.stack([block_sums(np.zeros(20), depth=40_000)] * 24), np.ones((24, 20, 2))
+    ones = np.ones((12, 12, 2))
+
+    def gates(sums):
+        checks, rows, parts = qc.null_control(sums, share, loci, accessions, ones)
+        return {c["control"]: c["result"] for c in checks if c["result"] != "report"}, parts
+    clean, parts = gates(sums)
+    assert clean == {"null_loci_state_0.0_discordant_rate": "PASS", "null_loci_state_0.5_discordant_rate": "PASS"}
+    assert parts.f_rep1[parts.state == 0.5].to_numpy() == pytest.approx(0.5, abs=0.05)
+    sums[1::2, ::5, qc.OR] *= 4             # rep2 has denser local contacts at one locus per chromosome
+    local, parts = gates(sums)
+    assert local == {"null_loci_state_0.0_discordant_rate": "PASS", "null_loci_state_0.5_discordant_rate": "FAILED"}
+    assert parts.raw_s_shift[parts.state == 0].max() > 2 and parts["shift"][parts.state == 0].abs().max() < 0.01
+
+
+@pytest.mark.parametrize("position, bin_", [(1_499_999, 149), (1_500_000, 150), (1_509_999, 150), (1_510_000, 151)])
+def test_windows_on_both_sides_of_a_bin_edge(position, bin_):
+    matrix, asked = object.__new__(qc.Matrix), []
+
+    def quadrant(chrom, rows, cols, distance):
+        asked.append((rows, cols))
+        return (np.ones((10, 10)),) * 4
+    matrix.quadrant = quadrant
+    matrix.score(pd.DataFrame([dict(chrom="c1", pos1=position, pos2=9_000_000, junctions="+-")]))
+    left, right = asked[1]                  # the reference junction at pos1
+    assert left.max() == bin_ - qc.GAP and right.min() == bin_ + qc.GAP
+
+
 def test_blend_hits_the_requested_contact_share():
     rng = np.random.default_rng(4)
     a, b = np.ceil(block_sums([0.0, 1.0], depth=50_000)), np.ceil(block_sums([1.0, 1.0], depth=100_000))
@@ -131,23 +185,31 @@ def test_reading_calls_checks_the_coordinates(tmp_path):
     rows = [[c, int(p), c, int(p) + 1_000_000, 0, 1, 0, 0, 0, 0, 5000, 2000] for c, p in qc.KNOWN]
     rows.append(["HC04_A01", 5_000_000, "HC04_A01", 7_000_000, 0, 0, 1, 0, 0, 0, 5000, 2000])
     pd.DataFrame(rows, columns=header).to_csv(tmp_path / "X.SV_calls.txt", sep="\t", index=False)
-    calls, check = qc.read_calls(tmp_path, {"HC04_A01": 119_507_322, "HC04_A08": 126_387_757})
-    assert len(calls) == 7 and check["n_calls"] == 8 and min(check["calls_near_known_breakpoints"]) == 1
+    calls, check, ends = qc.read_calls(tmp_path, {"HC04_A01": 119_507_322, "HC04_A08": 126_387_757})
+    assert len(calls) == 7 and len(ends) == 16 and check["n_calls"] == 8 and min(check["calls_near_known_breakpoints"]) == 1
     with pytest.raises(ValueError, match="not in L128 coordinates"):
         qc.read_calls(tmp_path, {"HC04_A01": 119_507_322, "HC04_A08": 50_000_000})
 
 
 def test_locus_status_and_event_choice():
-    f = np.zeros((72, 5))
+    f = np.zeros((72, 7))
     f[10:14] = 1
     f[0:2, 1] = 1                           # both replicates of the reference carry locus 1
     f[0, 2] = 1                             # one replicate only: contamination of the reference must stay visible
     f[10:14, 3] = 0
+    f[:2, 5] = [np.nan, 1]                  # one missing replicate of the reference: unmeasured, not a carrier
+    f[10:, 6] = 1
+    f[2:10, 6] = np.tile([0, 1], 4)         # reference and 4 half accessions: 6 replicates, but 1 accession, are non-carriers
     v = np.where(f > 0.5, 1.0, 0.0)
-    loci = pd.DataFrame({"near_gap": [False] * 4 + [True], "event": [0, 0, 1, 2, 3]})
+    loci = pd.DataFrame({"near_gap": [False] * 4 + [True, False, False], "event": [0, 0, 1, 2, 3, 4, 5]})
     status = qc.classify_loci(loci, f, v, ["L128"] + [f"X{i}" for i in range(35)])
-    assert status.tolist() == ["used", "L128_carrier", "used", "not_polymorphic", "reference_gap"]
-    sums = np.ones((72, 5, 6, 5, 5))
+    assert status.tolist() == ["used", "L128_carrier", "used", "not_polymorphic", "reference_gap",
+                               "unmeasured_in_L128", "not_polymorphic"]
+    f[1, 5], f[0, 5] = np.nan, 1            # the other replicate missing
+    assert qc.classify_loci(loci, f, v, ["L128"] + [f"X{i}" for i in range(35)])[5] == "unmeasured_in_L128"
+    f[12:20, 6] = 0                         # 1 + 4 accessions, both replicates
+    assert qc.classify_loci(loci, f, v, ["L128"] + [f"X{i}" for i in range(35)])[6] == "used"
+    sums = np.ones((72, 7, 6, 5, 5))
     assert qc.pick_events(loci, status == "used", f, sums).tolist() == [0, 2]
 
 
@@ -195,7 +257,22 @@ def test_an_existing_result_is_not_overwritten(tmp_path, monkeypatch):
         qc.main()
 
 
-def test_control_failure_is_reported():
-    assert qc.control("x", 0.5, "<= 0.1", False)["result"] == "FAIL"
-    assert qc.control("x", float("nan"), "<= 0.1", float("nan") <= 0.1)["result"] == "FAIL"
-    assert qc.control("x", 0.5, "reported", None)["result"] == "report"
+def test_failed_and_not_evaluable_controls_are_separate_and_both_block():
+    assert qc.control("x", 0.5, "<= 0.1", False, 10)["result"] == "FAILED"
+    assert qc.control("x", 0.0, "<= 0.1", True, 9)["result"] == "NOT EVALUABLE"
+    assert qc.control("x", float("nan"), "<= 0.1", False)["result"] == "NOT EVALUABLE"
+    assert qc.control("x", 0.5, "reported", None, 3)["result"] == "report"
+    assert qc.exit_code(["PASS", "report"]) == 0
+    assert qc.exit_code(["PASS", "NOT EVALUABLE"]) == qc.CONTROL_NOT_EVALUABLE != 0
+    assert qc.exit_code(["NOT EVALUABLE", "FAILED"]) == qc.CONTROL_FAILED != 0
+
+
+def test_flagged_accessions_are_never_passed_by_default():
+    names = list(qc.EARLIER)
+    verdicts = pd.DataFrame(dict(accession=names, verdict="not_testable", reason="r", n_events=1, n_chromosomes=1))
+    per_locus = pd.DataFrame(dict(accession=names[:2], chrom="HC04_A08", known=True, locus="SV1", f_rep1=[0.98, 0.98],
+                                  f_rep2=[0.52, 0.95], shift=[-0.46, -0.03], why="informative"))
+    table = qc.flagged_table(verdicts, verdicts, per_locus).set_index(["accession", "chrom"])
+    assert set(table.index.get_level_values(0)) == set(names) and table.primary.str.contains("not a pass").all()
+    assert table.reproduced["L319", "HC04_A08"].startswith("yes") and table.reproduced["L230", "HC04_A08"].startswith("no")
+    assert table.reproduced["L211", "HC04_A08"] == "not measured"

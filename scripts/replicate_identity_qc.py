@@ -47,6 +47,11 @@ FIGURE_SKILL = HOME / ".claude/skills/scipilot-figure-skill/scripts"
 GROUP = "resolutions/10000"
 BIN = 10_000
 REFERENCE = "L128"
+# Non-inverted share (about 1 - f) of rep1 and rep2 in the six accessions flagged by an earlier test of the known loci.
+EARLIER = {"L319": {"HC04_A08": (0.017, 0.480), "HC04_A01": (0.117, 0.599)},
+           "L230": {"HC04_A08": (0.018, 0.310), "HC04_A01": (0.126, 0.358)},
+           "L158": {"HC04_A08": (0.293, 0.532)}, "L201": {"HC04_A01": (0.328, 0.707)},
+           "L211": {"HC04_A08": (0.325, 0.034)}, "L134": {"HC04_A01": (0.235, 1.064)}}
 KNOWN = [("HC04_A08", 49.55e6), ("HC04_A08", 64.18e6), ("HC04_A08", 78.22e6), ("HC04_A08", 96.44e6),
          ("HC04_A01", 18.76e6), ("HC04_A01", 20.32e6), ("HC04_A01", 21.04e6)]
 
@@ -57,7 +62,8 @@ EVENT_BP = 200_000          # loci sharing a breakpoint are one event
 KNOWN_BP = 100_000
 WIDTH, GAP, BLOCK = 10, 2, 2    # window of 10 bins that starts 2 bins from the breakpoint; 2-bin blocks
 MIN_VALID, MIN_EXPECTED, MIN_SIGNAL = 0.5, 50, 0.3
-CARRIER, NONCARRIER, MIN_NONCARRIERS = 0.7, 0.2, 10
+CARRIER, NONCARRIER = 0.7, 0.2
+MIN_NONCARRIERS = 5         # accessions with f <= 0.2 in both replicates
 # Decision
 TAU = 0.05                  # SD of a replicate difference that counts alone do not explain
 MIN_EVENTS, MIN_CHROMS = 5, 2
@@ -69,10 +75,12 @@ MIN_RESOLVED = 0.8          # ... with at least this share of the other accessio
 MIN_MIXTURE = 0.1
 POWER_Z = 3.29              # 1.645 + 1.645: 95 % power at a one-sided 5 % level
 FINGERPRINT_MARGIN = 0.05
+MIN_GROUPS = 10             # a control rate from fewer groups is not evaluable
+MAX_FALSE = 0.05            # share of accessions that a control without any true shift may call discordant
 SEED = 20261230
 
 OV, AV, BV, OR, AR, CR = range(6)
-CONTROL_FAILED = 3
+CONTROL_FAILED, CONTROL_NOT_EVALUABLE = 3, 4
 
 
 # ---------------------------------------------------------------- inputs
@@ -120,7 +128,12 @@ def library_batches(samples, totals, tables=None):
 
 
 def read_calls(folder, sizes):
-    """Intrachromosomal calls that imply a lost reference junction, and a check of the coordinates."""
+    """Intrachromosomal calls that imply a lost reference junction, a check of the coordinates, and every call end.
+
+    Positions are 0-based bin starts: all 52,052 are divisible by the fine-mapped resolution of their call, which
+    1-based starts would not be. pos // BIN is therefore the bin that holds the start of the called bin. A breakpoint
+    inside a called bin of up to 20 kb lies in that bin or the next, and both are inside the 2-bin gap of the windows.
+    """
     kept, n_calls, outside, ends = [], 0, 0, []
     kinds = ("++", "+-", "-+", "--", "++/--", "+-/-+")
     for path in sorted(Path(folder).glob("*.SV_calls.txt")):
@@ -143,7 +156,7 @@ def read_calls(folder, sizes):
                                                                    if c in sizes)))
     if outside or not all(near):
         raise ValueError(f"SV calls are not in {REFERENCE} coordinates: {check}")
-    return kept, check
+    return kept, check, ends
 
 
 def merge_calls(calls, gaps=()):
@@ -183,6 +196,31 @@ def merge_calls(calls, gaps=()):
     loci["near_gap"] = near(gaps, (WIDTH + GAP) * BIN)
     loci.insert(0, "locus", [f"SV{i + 1:04d}" for i in range(len(loci))])
     return loci
+
+
+def null_loci(loci, ends, gaps, sizes):
+    """Pseudo-loci without a breakpoint: one per event, with the span, orientation and, if possible, chromosome of its
+    most often called locus. Both ends are at least EVENT_BP from every call end, gap and other pseudo-locus."""
+    rng = np.random.default_rng(SEED)
+    blocked = {chrom: [p for c, p in [*ends, *gaps] if c == chrom] for chrom in sizes}
+    model = loci[~loci.near_gap].sort_values("n_callers", ascending=False, kind="stable").drop_duplicates("event")
+    rows = []
+    for locus in model.sort_index().itertuples():
+        span = locus.pos2 - locus.pos1
+        for chrom in sorted(sizes, key=lambda c: (c != locus.chrom, c)):
+            starts = np.arange(EVENT_BP, sizes[chrom] - span - EVENT_BP, BIN)
+            taken = np.sort(np.r_[-np.inf, blocked[chrom], np.inf])
+            for points in (starts, starts + span):
+                after = np.searchsorted(taken, points)
+                starts = np.where(np.minimum(points - taken[after - 1], taken[after] - points) >= EVENT_BP, starts, -1)
+            starts = starts[starts >= 0]
+            if len(starts):
+                pos1 = int(rng.choice(starts))
+                blocked[chrom] += [pos1, pos1 + span]
+                rows.append(dict(locus=f"NULL{len(rows) + 1:04d}", chrom=chrom, pos1=pos1, pos2=pos1 + span,
+                                 type=locus.type, junctions=locus.junctions, model=locus.locus))
+                break
+    return pd.DataFrame(rows).sort_values(["chrom", "pos1"], ignore_index=True)
 
 
 # ---------------------------------------------------------------- scoring one matrix
@@ -281,12 +319,12 @@ def smooth_decay(observed, exposure):
 
 # ---------------------------------------------------------------- statistics
 
-def signals(total):
-    """v and s from [..., quantity]"""
+def signals(total, floor=0.0):
+    """v and s from [..., quantity], clipped at `floor`"""
     with np.errstate(divide="ignore", invalid="ignore"):
         v = (total[..., OV] - total[..., AV]) / (total[..., BV] - total[..., AV])
         s = (total[..., OR] - total[..., CR]) / (total[..., AR] - total[..., CR])
-    return np.maximum(v, 0), np.maximum(s, 0)
+    return np.maximum(v, floor), np.maximum(s, floor)
 
 
 def fractions(sums, share):
@@ -333,6 +371,18 @@ def inflation_factors(shift, var, mean):
         values = z2[stratum & np.isfinite(z2)]
         factors.append(max(1.0, float(np.median(values)) / 0.455) if len(values) >= 30 else 1.0)
     return tuple(factors)
+
+
+def inflation_table(shift, var, mean, accessions):
+    """[x, y]: factors from the pairs that were not flagged earlier, without accessions x and y; [x, x] judges x"""
+    n = len(accessions)
+    table = np.ones((n, n, 2))
+    for x in range(n):
+        for y in range(x, n):
+            keep = ~np.isin(accessions, list(EARLIER))
+            keep[[x, y]] = False
+            table[x, y] = table[y, x] = inflation_factors(shift[keep], var[keep], mean[keep])
+    return table
 
 
 def resolvable(gap, chrom):
@@ -413,7 +463,7 @@ def patterns(result, f1, f2, var, p):
     ok = np.isfinite(f1) & np.isfinite(f2)
     f1, f2, var, p = f1[ok], f2[ok], var[ok], p[ok]
     shift = f2 - f1
-    hit = (np.abs(shift) >= MIN_SHIFT) & (p * len(p) < ALPHA)
+    hit = (np.abs(shift) >= MIN_SHIFT) & (p * len(p) * N_ACCESSIONS < ALPHA)      # as in judge
     size, weight = np.abs(shift[hit]), 1 / var[hit]
     if hit.sum() < 2:
         return ["cannot_be_separated"]
@@ -526,9 +576,19 @@ def synthetic_control():
                     verdicts["genotype"][0]["verdict"] == "discordant")]
 
 
-def control(name, value, criterion, passed):
-    return dict(control=name, value=value if isinstance(value, str) else round(float(value), 4), criterion=criterion,
-                result="report" if passed is None else "PASS" if passed else "FAIL")
+def control(name, value, criterion, passed, n=None):
+    """`passed` is None for a value that is only reported; `n` is the number of groups behind a rate."""
+    missing = not isinstance(value, str) and not np.isfinite(value)
+    result = ("report" if passed is None else "NOT EVALUABLE" if missing or (n is not None and n < MIN_GROUPS)
+              else "PASS" if passed else "FAILED")
+    return dict(control=name, n="" if n is None else n, value=value if isinstance(value, str) else round(float(value), 4),
+                criterion=criterion, result=result)
+
+
+def exit_code(results):
+    """0 if every hard gate passed. A gate that could not be evaluated blocks the verdicts like a failed one."""
+    results = set(results)
+    return CONTROL_FAILED if "FAILED" in results else CONTROL_NOT_EVALUABLE if "NOT EVALUABLE" in results else 0
 
 
 def blend(pure, other, fraction, pure_total, other_total, rng):
@@ -542,6 +602,69 @@ def blend(pure, other, fraction, pure_total, other_total, rng):
             part[..., k, :, :] = rng.binomial(sums[..., k, :, :].astype(np.int64), q)
         mixed += part
     return mixed
+
+
+def plant(sums, share, chrom, rng, fraction=0.5):
+    """Give every pseudo-locus the same known carrier fraction, from observed contacts.
+
+    The near-diagonal contacts of the next pseudo-locus on the chromosome serve as those of the variant junction, so
+    its local structure enters v exactly as the structure around a real junction would."""
+    donor = np.arange(len(chrom))
+    for name in set(chrom):
+        at = np.flatnonzero(chrom == name)
+        donor[at] = np.roll(at, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = np.nan_to_num(fraction * sums[:, BV].sum((-1, -2)) / sums[donor, AR].sum((-1, -2)), posinf=2)
+    counts = sums.astype(np.int64)
+    planted, share = sums.copy(), np.c_[np.minimum(share[:, 0], share[donor, 1]), share[:, 1]]
+    planted[:, OV] = (rng.binomial(counts[:, OV], 1 - fraction)
+                      + rng.binomial(counts[donor, OR], np.minimum(q, 1)[:, None, None]))
+    planted[:, OR] = rng.binomial(counts[:, OR], 1 - fraction) + rng.poisson(fraction * sums[:, CR])
+    share[(donor == np.arange(len(chrom))) | (q > 1)] = 0       # no donor, or a donor with too few contacts
+    return planted, share
+
+
+def null_control(sums, share, loci, accessions, inflation):
+    """Pseudo-loci in the real pairs. Neither a mixture nor a swap can shift them, so all accessions are valid nulls.
+
+    State 0.0 is the pseudo-locus as it is. There v is near 0 and f hides changes of s, so state 0.5 repeats the test
+    with a planted fraction of one half in both replicates, where f responds most to local structure. The gate is the
+    decision rule itself: `judge`, with the variance and inflation of the verdicts, may call at most 5 % discordant."""
+    rng, chrom, rows, parts, checks = np.random.default_rng(SEED), loci.chrom.to_numpy(), [], [], []
+    nobody = np.zeros((len(loci), 0))
+    for state in (0.0, 0.5):
+        for x, accession in enumerate(accessions):
+            pair = [(sums[k], share[k]) if state == 0 else plant(sums[k], share[k], chrom, rng, state)
+                    for k in (2 * x, 2 * x + 1)]
+            (f1, j1, *_), (f2, j2, *_) = (fractions(*one) for one in pair)
+            shift, var, p = difference(f1, j1, f2, j2, inflation[x, x])
+            result = judge(f1, f2, var, p, chrom, nobody)
+            (v1, s1), (v2, s2) = (signals(one[0].sum((-1, -2)), -np.inf) for one in pair)
+            ok = np.isfinite(shift)
+            parts.append(pd.DataFrame(dict(accession=accession, state=state, locus=loci.locus, f_rep1=f1, f_rep2=f2, shift=shift,
+                                           p_uncorrected=p, raw_v_rep1=v1, raw_v_rep2=v2, raw_v_shift=v2 - v1,
+                                           raw_s_rep1=s1, raw_s_rep2=s2, raw_s_shift=s2 - s1))[ok])
+            row = dict(accession=accession, state=state, n_events=result["n_events"], n_chromosomes=result["n_chromosomes"],
+                       evaluable=result["reason"] != "too_few_informative_events", verdict=result["verdict"],
+                       n_shifted_events=result["n_shifted_events"], p_two_chromosomes=result["p_two_chromosomes"],
+                       max_abs_shift=result["max_abs_shift"])
+            for name, d in (("v", (v2 - v1)[ok]), ("s", (s2 - s1)[ok])):
+                row[f"raw_{name}_median_shift"] = np.median(d) if len(d) else np.nan
+                row[f"raw_{name}_abs_shift_95"] = np.quantile(np.abs(d), 0.95) if len(d) else np.nan
+            rows.append(row)
+    rows, parts = pd.DataFrame(rows), pd.concat(parts, ignore_index=True)
+    for state in (0.0, 0.5):
+        group, tests = rows[(rows.state == state) & rows.evaluable], parts[parts.state == state]
+        rate = (group.verdict == "discordant").mean()
+        name = f"null_loci_state_{state:.1f}"
+        checks += [control(f"{name}_discordant_rate", rate, f"<= {MAX_FALSE}", rate <= MAX_FALSE, len(group)),
+                   control(f"{name}_accessions_with_a_shifted_event", (group.n_shifted_events > 0).mean(), "reported", None,
+                           len(group)),
+                   control(f"{name}_events_shifted_by_{MIN_SHIFT}", (tests["shift"].abs() >= MIN_SHIFT).mean(), "reported",
+                           None, len(tests))]
+        checks += [control(f"{name}_raw_{k}_abs_shift_95_percentile", tests[f"raw_{k}_shift"].abs().quantile(.95), "reported",
+                           None, len(tests)) for k in "vs"]
+    return checks, rows, parts
 
 
 def real_controls(data, events, inflation):
@@ -567,7 +690,7 @@ def real_controls(data, events, inflation):
             for m in (0.0, 0.10, 0.25, 0.50):
                 mixed = blend(rest, sums[2 * y][events], m, total[2 * x] / 2, total[2 * y], rng)
                 fm, jm, *_ = fractions(mixed, both)
-                shift, var, p = difference(fh, jh, fm, jm, inflation)
+                shift, var, p = difference(fh, jh, fm, jm, inflation[x, y])
                 ok = np.isfinite(shift) & np.isfinite(f[2 * y][events])
                 gap = (f[2 * y][events] - fh)[:, None]
                 estimate = mixture_fit(shift[ok], var[ok], fh[ok], f[2 * y][events][ok][:, None])[0][0]
@@ -577,7 +700,8 @@ def real_controls(data, events, inflation):
                                  verdict=verdict["verdict"], reason=verdict["reason"]))
     for x in range(n):
         for y in range(x + 1, n):
-            shift, var, p = difference(f[2 * x][events], left[2 * x][events], f[2 * y][events], left[2 * y][events], inflation)
+            shift, var, p = difference(f[2 * x][events], left[2 * x][events], f[2 * y][events], left[2 * y][events],
+                                       inflation[x, y])
             verdict = judge(f[2 * x][events], f[2 * y][events], var, p, chrom,
                             mean[:, [k for k in range(n) if k not in (x, y)]])
             kind = "H-L" if accessions[x][0] != accessions[y][0] else accessions[x][0] + "-" + accessions[y][0]
@@ -588,32 +712,35 @@ def real_controls(data, events, inflation):
 
     checks = []
     r = accessions.index(REFERENCE)
+    # The reference accession has calls of its own: assembly errors or true differences. Their events cannot test it.
+    loci = data["loci"]
+    called = loci.event.isin(loci.event[[REFERENCE in c.split(",") for c in loci.callers]]).to_numpy()
     for replicate in (0, 1):
-        values = f[2 * r + replicate]
+        values = f[2 * r + replicate][~called]
         values = values[np.isfinite(values)]
         middle, high = (np.median(values), np.mean(values >= 0.5)) if len(values) else (np.nan, np.nan)
-        checks += [control(f"{REFERENCE}_rep{replicate + 1}_median_fraction_n{len(values)}", middle, "<= 0.10", middle <= 0.10),
-                   control(f"{REFERENCE}_rep{replicate + 1}_share_of_loci_above_0.5", high, "<= 0.20", high <= 0.20)]
+        name = f"{REFERENCE}_rep{replicate + 1}"
+        checks += [control(f"{name}_median_fraction", middle, "<= 0.10", middle <= 0.10, len(values)),
+                   control(f"{name}_share_of_loci_above_0.5", high, "<= 0.20", high <= 0.20, len(values))]
     mixtures = rows[rows.kind == "mixture"]
     for m, group in mixtures.groupby("fraction"):
         usable = group if m == 0 else group[group.resolvable]
-        rate = (usable.verdict == "discordant").mean() if len(usable) >= 10 else np.nan
-        alarm = (usable.verdict != "consistent").mean() if len(usable) >= 10 else np.nan
-        bias = usable.estimate.median() - m if len(usable) else np.nan
-        checks += [control(f"mixture_{m:.2f}_discordant_rate_n{len(usable)}", rate,
-                           {0: "<= 0.05", 0.5: ">= 0.90"}.get(m, "reported"),
-                           {0: rate <= 0.05, 0.5: rate >= 0.90}.get(m)),
-                   control(f"mixture_{m:.2f}_not_passed_as_consistent", alarm, "reported", None),
+        k = len(usable)
+        rate, alarm = (usable.verdict == "discordant").mean(), (usable.verdict != "consistent").mean()
+        bias = usable.estimate.median() - m
+        checks += [control(f"mixture_{m:.2f}_discordant_rate", rate, {0: f"<= {MAX_FALSE}", 0.5: ">= 0.90"}.get(m, "reported"),
+                           {0: rate <= MAX_FALSE, 0.5: rate >= 0.90}.get(m), k),
+                   control(f"mixture_{m:.2f}_not_passed_as_consistent", alarm, "reported", None, k),
                    control(f"mixture_{m:.2f}_median_bias_of_estimate", bias, "within 0.10" if m >= .25 else "reported",
-                           abs(bias) <= 0.10 if m >= .25 else None)]
-    detected = [m for m in (0.10, 0.25, 0.50) if (lambda g: len(g) >= 10 and (g.verdict != "consistent").mean() >= .9)(
+                           abs(bias) <= 0.10 if m >= .25 else None, k)]
+    detected = [m for m in (0.10, 0.25, 0.50) if (lambda g: len(g) >= MIN_GROUPS and (g.verdict != "consistent").mean() >= .9)(
         mixtures[(mixtures.fraction == m) & mixtures.resolvable])]
     checks.append(control("smallest_mixture_not_passed_in_90_percent", min(detected, default=np.nan), "reported", None))
     for kind, group in rows[rows.kind.str.startswith("different")].groupby("kind"):
         rate = (group.verdict == "discordant").mean()
         strict = kind == "different_H-L"
-        checks.append(control(f"{kind}_discordant_rate_n{len(group)}", rate, ">= 0.80" if strict else "reported",
-                              rate >= 0.80 if strict else None))
+        checks.append(control(f"{kind}_discordant_rate", rate, ">= 0.80" if strict else "reported",
+                              rate >= 0.80 if strict else None, len(group)))
     return checks, rows
 
 
@@ -648,10 +775,12 @@ def pick_events(loci, usable, f, sums):
 
 
 def classify_loci(loci, f, v, accessions):
-    """Why each locus is used or not. L128 counts as a carrier only if both of its replicates do."""
+    """Why each locus is used or not. L128 counts as a carrier only if both of its replicates do, and as unmeasured
+    unless both are measured. Non-carriers are counted as accessions, with f <= 0.2 in both replicates."""
     r = 2 * accessions.index(REFERENCE)
-    reference = np.fmin(f[r], f[r + 1])
-    polymorphic = ((f >= CARRIER) & (v >= MIN_SIGNAL)).any(0) & ((f <= NONCARRIER).sum(0) >= MIN_NONCARRIERS)
+    reference = np.minimum(f[r], f[r + 1])          # NaN if either replicate is NaN
+    noncarriers = (np.maximum(f[0::2], f[1::2]) <= NONCARRIER).sum(0)
+    polymorphic = ((f >= CARRIER) & (v >= MIN_SIGNAL)).any(0) & (noncarriers >= MIN_NONCARRIERS)
     return np.select([loci.near_gap.to_numpy(), ~np.isfinite(reference), ~polymorphic, reference >= NONCARRIER],
                      ["reference_gap", "unmeasured_in_L128", "not_polymorphic", "L128_carrier"], "used")
 
@@ -663,7 +792,7 @@ def judge_accessions(data, events, inflation):
     results = []
     for x, accession in enumerate(accessions):
         a, b = 2 * x, 2 * x + 1
-        shift, var, p = difference(f[a][events], left[a][events], f[b][events], left[b][events], inflation)
+        shift, var, p = difference(f[a][events], left[a][events], f[b][events], left[b][events], inflation[x, x])
         panel = [k for k in range(len(accessions)) if k != x]
         result = judge(f[a][events], f[b][events], var, p, chrom, mean[:, panel])
         result["patterns"] = (";".join(patterns(result, f[a][events], f[b][events], var, p))
@@ -671,6 +800,28 @@ def judge_accessions(data, events, inflation):
         result["best_source"] = accessions[panel[result["best_source"]]] if result["best_source"] >= 0 else ""
         results.append({"accession": accession, **result})
     return pd.DataFrame(results)
+
+
+def flagged_table(verdicts, sensitivity, per_locus):
+    """The accessions flagged earlier: is the shift seen again at the known loci, and what do both verdicts say?"""
+    def say(row):
+        return "NOT TESTABLE, not a pass" if row.verdict == "not_testable" else row.verdict
+    rows = []
+    for accession, earlier in EARLIER.items():
+        first, wide = (table[table.accession == accession].iloc[0] for table in (verdicts, sensitivity))
+        for chrom, (rep1, rep2) in earlier.items():
+            here = per_locus[per_locus.known & (per_locus.accession == accession) & (per_locus.chrom == chrom)]
+            seen = here[here["shift"].notna()]
+            again = seen["shift"] * np.sign(rep1 - rep2) >= MIN_SHIFT       # f is about 1 - the earlier share
+            rows.append(dict(
+                accession=accession, chrom=chrom, earlier_shift_of_f=round(rep1 - rep2, 3),
+                shift_now="; ".join(f"{x.locus} {x.f_rep1:.2f} to {x.f_rep2:.2f} ({x.why})"
+                                    for x in seen.itertuples()) or "none measured",
+                reproduced="not measured" if seen.empty else f"{'yes' if again.any() else 'no'}, {again.sum()} of {len(seen)} loci",
+                primary=say(first), primary_reason=first.reason, primary_events=first.n_events,
+                primary_chromosomes=first.n_chromosomes, sensitivity=say(wide), sensitivity_reason=wide.reason,
+                sensitivity_events=wide.n_events, sensitivity_chromosomes=wide.n_chromosomes))
+    return pd.DataFrame(rows)
 
 
 def write(table, path):
@@ -732,7 +883,7 @@ def markdown(table):
                               for row in table.itertuples(index=False)])
 
 
-def report(path, verdicts, status, checks, details, known_table, batch_lines):
+def report(path, verdicts, status, checks, details, known_table, batch_lines, flagged):
     counts = verdicts.verdict.value_counts()
     short = verdicts[["accession", "verdict", "reason", "n_events", "n_chromosomes", "max_abs_shift", "n_intermediate_in_both", "detection_limit",
                       "patterns", "best_source", "mixture_fraction", "verdict_without_known_loci", "verdict_with_L128_carrier_loci"]]
@@ -746,11 +897,24 @@ def report(path, verdicts, status, checks, details, known_table, batch_lines):
 `verdict_with_L128_carrier_loci` is a sensitivity analysis: it adds the loci where {REFERENCE} itself carries the variant.
 A pattern is listed if the data do not exclude it. Several patterns mean that they cannot be separated.
 
+## The six accessions flagged earlier
+{markdown(flagged)}
+
+- **Not testable is not a pass.** It leaves the earlier flag of that accession standing.
+- "Reproduced" means a shift of at least {MIN_SHIFT} in the earlier direction at a known locus on that chromosome. It is
+  descriptive: these loci raised the flag, so they are no independent confirmation.
+  `verdict_without_known_loci` in `accession_verdicts.tsv` is the independent one.
+- L211 has no SV call file. It is tested only at loci called in other accessions, so its private variants are missing.
+- L201 was flagged on HC04_A01 only. {REFERENCE} has calls of its own there, so these loci are expected to leave the primary
+  verdict as `L128_carrier` and to count only in the sensitivity verdict (the status is given after each shift above).
+
 ## Loci
 {markdown(pd.Series(status).value_counts().rename_axis("status").reset_index(name="loci"))}
 
 SV coordinate check: `{json.dumps(details["coordinates"])}`
-Variance inflation (events near 0, other events): {details["inflation"]}
+A locus is polymorphic if a replicate has f >= {CARRIER} and at least {MIN_NONCARRIERS} accessions have f <= {NONCARRIER} in both replicates.
+Variance inflation (events near 0, other events), estimated without the six flagged accessions and the tested one:
+{details["inflation"]}. From all 36 pairs, for comparison only: {details["inflation_all"]}.
 
 ## Loci at the 7 breakpoints that were known before
 {markdown(known_table)}
@@ -764,7 +928,12 @@ Variance inflation (events near 0, other events): {details["inflation"]}
 ## Limits
 - Consistent means that no mixture of {MAX_LIMIT:.0%} or more with {MIN_RESOLVED:.0%} of the other accessions fits. Contamination by a
   close relative, by an unsampled accession, or equal contamination of both replicates can be missed.
-- The in-silico mixtures split one library, so they contain no library-to-library noise beyond the inflation factor.
+- The mixture control splits one library, so it lacks the noise between two libraries and its detection rate is optimistic.
+- The two-way jackknife adds the row and column variances and ignores the covariance between row and column deletions.
+  The empirical controls (null loci, 0 % mixtures) are what calibrate it.
+- The representative locus of an event is chosen from all samples, including the tested one, but never from the shift.
+- The null loci avoid every SV call, but 14 accessions have no call file; an uncalled variant at a null locus would count
+  against the method, not for it. They test local structure at random positions, not at the real breakpoints themselves.
 - The fingerprint is relative evidence. It can withhold a pass and never gives one.
 """
     Path(path).write_text(text)
@@ -788,34 +957,41 @@ def main():
         table = pd.DataFrame(checks)
         write(table, out / "control_results.tsv")
         print(table.to_string(index=False), flush=True)
-        if (table.result == "FAIL").any():
-            print("[ERROR] a control failed; no verdict was made", flush=True)
-            sys.exit(CONTROL_FAILED)
+        status = exit_code(table.result)
+        if status:
+            for kind in ("FAILED", "NOT EVALUABLE"):
+                print(f"[ERROR] {kind}: {', '.join(table.control[table.result == kind]) or 'none'}", flush=True)
+            print(f"[ERROR] no verdict was made. Finished replicates stay in {out / 'partial'}; pass that folder as RESUME "
+                  "with a new OUTDIR to skip reading the matrices", flush=True)
+            sys.exit(status)
         return table
 
     checks = synthetic_control()
     finish_controls(checks)
 
     sizes = read_fai()
-    calls, coordinates = read_calls(SV_DIR, sizes)
+    calls, coordinates, ends = read_calls(SV_DIR, sizes)
     gaps = [(f[0], (int(f[1]) + int(f[2])) / 2) for f in (line.split() for line in open(GAPS)) if f]
     loci = merge_calls(calls, gaps)
     write(loci, out / "loci.tsv")
+    pseudo = null_loci(loci, ends, gaps, sizes)
+    write(pseudo, out / "null_loci.tsv")
+    targets = pd.concat([loci, pseudo], ignore_index=True)[["locus", "chrom", "pos1", "pos2", "junctions"]]
     with open(MANIFEST) as handle:
         paths = {r["sample"]: r["mcool_path"] for r in csv.DictReader(handle, delimiter="\t")}
     accessions = sorted({s.split("_")[0] for s in paths})
     samples = [f"{a}_rep{k}" for a in accessions for k in (1, 2)]
     if sorted(paths) != sorted(samples) or len(accessions) != N_ACCESSIONS:
         sys.exit("[ERROR] the manifest does not hold 36 accessions x 2 replicates")
-    print(f"[INFO] {len(calls)} calls, {len(loci)} loci, {loci.event.nunique()} events", flush=True)
+    print(f"[INFO] {len(calls)} calls, {len(loci)} loci, {loci.event.nunique()} events, {len(pseudo)} null loci", flush=True)
 
     parameters = {k: v for k, v in globals().items() if k.isupper() and isinstance(v, (int, float))}
     tasks = []
     for sample in samples:
         stat = os.stat(paths[sample])
-        key = hashlib.sha256(json.dumps([loci.to_csv(), paths[sample], stat.st_size, stat.st_mtime_ns,
+        key = hashlib.sha256(json.dumps([targets.to_csv(), paths[sample], stat.st_size, stat.st_mtime_ns,
                                          BIN, WIDTH, GAP, BLOCK]).encode()).hexdigest()
-        tasks.append((sample, paths[sample], loci, str(out / "partial" / f"{sample}.npz"), args.resume, key))
+        tasks.append((sample, paths[sample], targets, str(out / "partial" / f"{sample}.npz"), args.resume, key))
     provenance = dict(code=code, parameters=parameters, coordinates=coordinates,
                       script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), python=sys.version,
                       packages={p: version(p) for p in ("numpy", "scipy", "pandas", "h5py", "cooler", "matplotlib")},
@@ -830,6 +1006,8 @@ def main():
             print(f"[INFO] {len(scored)}/{len(tasks)} {sample} {seconds:.0f} s", flush=True)
     data = dict(loci=loci, accessions=accessions, **{k: np.stack([scored[s][k] for s in samples])
                                                     for k in ("sums", "share", "total")})
+    null_data = [data[k][:, len(loci):] for k in ("sums", "share")]
+    data.update({k: data[k][:, :len(loci)] for k in ("sums", "share")})
     data["f"], data["left"], v, s = fractions(data["sums"], data["share"])
     f, left = data["f"], data["left"]
 
@@ -839,11 +1017,19 @@ def main():
     novel = events[~loci.known_event.to_numpy()[events]]
     print(f"[INFO] {len(events)} informative events, {len(novel)} without the known loci", flush=True)
     shift, var, _ = difference(f[0::2, events], left[0::2, events], f[1::2, events], left[1::2, events])
-    inflation = inflation_factors(shift, var, (f[0::2, events] + f[1::2, events]) / 2)
+    mean = (f[0::2, events] + f[1::2, events]) / 2
+    inflation = inflation_table(shift, var, mean, accessions)
+    every = np.round(inflation_factors(shift, var, mean), 2).tolist()
+    applied = np.array([inflation[x, x] for x in range(len(accessions))])
+    ranges = " and ".join(f"{a:.2f} to {b:.2f}" for a, b in zip(applied.min(0), applied.max(0)))
+    print(f"[INFO] inflation without the flagged and the tested accession: {ranges}; from all pairs: {every}", flush=True)
 
+    null_checks, null_rows, null_parts = null_control(*null_data, pseudo, accessions, inflation)
+    write(null_rows, out / "null_accessions.tsv")
+    write(null_parts, out / "null_locus_differences.tsv")
     more, control_rows = real_controls(data, events, inflation)
     write(control_rows, out / "control_pairs.tsv")
-    checks = finish_controls(checks + more)
+    checks = finish_controls(checks + null_checks + more)
 
     # Real comparisons start here.
     batches = library_batches(samples, dict(zip(samples, data["total"].tolist())))
@@ -874,13 +1060,13 @@ def main():
     parts = []
     for x, accession in enumerate(accessions):
         a, b = 2 * x, 2 * x + 1
-        d, var, p = difference(f[a], left[a], f[b], left[b], inflation)
+        d, var, p = difference(f[a], left[a], f[b], left[b], inflation[x, x])
         measured = np.isfinite(d)
         why = np.where(status != "used", status, np.where(~measured, "unmeasured_in_a_replicate",
                        np.where(chosen, "informative", "same_event_as_another_locus")))
         parts.append(loci.drop(columns="callers").assign(
             accession=accession, f_rep1=f[a], f_rep1_low=low[a], f_rep1_high=high[a], f_rep2=f[b], f_rep2_low=low[b],
-            f_rep2_high=high[b], shift=d, shift_se=np.sqrt(var), p=p, gained_rep1=v[a], gained_rep2=v[b],
+            f_rep2_high=high[b], shift=d, shift_se=np.sqrt(var), p_uncorrected=p, gained_rep1=v[a], gained_rep2=v[b],
             kept_rep1=s[a], kept_rep2=s[b], informative=why == "informative", why=why))
     per_locus = pd.concat(parts, ignore_index=True)
     write(per_locus[["accession", *per_locus.columns.drop("accession")]], out / "locus_fractions.tsv")
@@ -899,9 +1085,12 @@ def main():
                  f"(expected without a batch effect: {np.mean([(label == b).sum() - 1 for b in label]) / (len(label) - 1):.0%})")
     lines += [f"- {x}: {batches[x][1]}" for x in samples if batches[x][1] != "count matches"]
     known_rows = per_locus[per_locus.known & (per_locus["shift"].abs() >= MIN_SHIFT)]
-    report(out / "REPORT.md", verdicts, status, checks, dict(coordinates=coordinates, inflation=np.round(inflation, 2).tolist()),
-           known_rows[["accession", "locus", "chrom", "pos1", "pos2", "f_rep1", "f_rep2", "shift", "why"]], "\n".join(lines))
-    provenance.update(inflation=inflation, n_events=len(events), n_loci=len(loci))
+    flagged = flagged_table(verdicts, sensitivity, per_locus)
+    write(flagged, out / "flagged_accessions.tsv")
+    report(out / "REPORT.md", verdicts, status, checks, dict(coordinates=coordinates, inflation=ranges, inflation_all=every),
+           known_rows[["accession", "locus", "chrom", "pos1", "pos2", "f_rep1", "f_rep2", "shift", "why"]], "\n".join(lines), flagged)
+    provenance.update(inflation=dict(zip(accessions, applied.tolist())), inflation_all_pairs=every,
+                      n_events=len(events), n_loci=len(loci))
     (out / "provenance.json").write_text(json.dumps(provenance, indent=1))
     try:
         overview(out / "overview", data, events, verdicts, prints, control_rows)
