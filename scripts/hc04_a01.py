@@ -144,6 +144,9 @@ def union_file(out, pair):
     return Path(out) / "multiscale/r4000" / pair["pair_id"] / "candidate_union.tsv"
 
 
+R2_PAIR_CORES = 12
+
+
 def workflow_config(settings, out, stage):
     """config/config.yaml with this run's chromosome, folders and threads; no statistical setting changes."""
     config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
@@ -155,6 +158,11 @@ def workflow_config(settings, out, stage):
     config["hictk"]["threads"] = config["parallel"]["threads_per_job"] = threads
     for step in ("gaussian_metrics", "tw"):
         config["window_compare"][step]["n_jobs"] = threads
+    if stage == "pair" and threads < R2_PAIR_CORES:
+        # The tested combination, see docs/perf-accel/pair_controls.md: without the limit every joblib worker starts
+        # BLAS threads of its own; cooltools keeps the number of processes it had in run r2.
+        config["parallel"]["single_thread_blas"] = True
+        config["hictk"]["threads"] = R2_PAIR_CORES
     for section in ("tad", "is_boundary_annotation", "locus_heatmap", "knn_significant_heatmap"):
         config[section]["enabled"] = False
     knn = config["knn_empirical_pvalue"]

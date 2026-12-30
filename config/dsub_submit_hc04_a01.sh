@@ -31,7 +31,7 @@ stage_env="env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXP
 stage_env+=" SNAP_CODE_PROVENANCE=$out/code_provenance.json"
 placeholder=10000000
 
-# submit NAME CPU DEPENDENCY COMMAND  sets job_id
+# submit NAME CPU[,mem=...] DEPENDENCY COMMAND  sets job_id
 submit() {
     local name="$1" cpus="$2" dependency="$3" message
     local command=(dsub -n "hc04a01_$name" -q arm -aa -R "cpu=$cpus" -o "$out/logs/dsub/${name}_%J.log")
@@ -81,7 +81,10 @@ gate="$(all_succeeded "$job_id")"
 # Stage B: window metrics per pair; insulation per replicate, which is single-threaded and slow.
 ids=()
 for sample in "${samples[@]}"; do stage "B_IS_$sample" "$(cpu is)" "$gate" is "$sample"; ids+=("$job_id"); done
-for pair in "${pairs[@]}"; do stage "B_$pair" "$(cpu pair)" "$gate" pair "$pair"; ids+=("$job_id"); done
+# A pair job asks for its memory by name, 5 GB per CPU as the queue gives: with 4 CPUs about 15.4 of 20 GB are used.
+pair_cpus="$(cpu pair)"
+pair_resources="$pair_cpus,mem=$((pair_cpus * 5000))MB"
+for pair in "${pairs[@]}"; do stage "B_$pair" "$pair_resources" "$gate" pair "$pair"; ids+=("$job_id"); done
 
 # Stage C: pool, KNN, Meltron, candidate union and summary.
 barriers B

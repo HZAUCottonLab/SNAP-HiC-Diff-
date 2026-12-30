@@ -13,4 +13,6 @@ snaphic: /share/home/xhhuang24/biosoft/miniconda3/envs/snaphic
 cworld: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda/8b798c7be1b64e378e4ce95b7e37fdcf_
 meltron: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda/fbf7b996f33d7151d65d8590bc24d1a0_
 # The arm queue gives 5 GB per CPU. CWorld is single-threaded but peaked at 18.2 GB on HC04_A01 (301 samples).
-cpu: {thin: 4, audit: 1, pair: 12, is: 5, final: 16}
+# A pair job runs with 4 cores, 20 GB and one BLAS thread per process. `pair: 12` alone brings back the settings of
+# run r2: 12 cores, 60 GB, no BLAS limit.
+cpu: {thin: 4, audit: 1, pair: 4, is: 5, final: 16}

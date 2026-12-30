@@ -59,6 +59,43 @@ def test_workflow_config_changes_no_statistical_setting(tmp_path):
     assert {k: v for k, v in knn.items() if k not in changed} == {k: v for k, v in usual.items() if k not in changed}
 
 
+def test_pair_jobs_use_the_tested_settings_and_one_setting_restores_r2(tmp_path):
+    import hc04_a01 as pilot
+    settings, _ = pilot.load_plan()
+    default = yaml.safe_load((REPO / "config/config.yaml").read_text())
+
+    def pair_config(cores):
+        return pilot.workflow_config({**settings, "cpu": {**settings["cpu"], "pair": cores}}, tmp_path, "pair")
+
+    def threads(config):
+        return [config["parallel"]["threads_per_job"], config["knn_empirical_pvalue"]["n_jobs"],
+                *(config["window_compare"][step]["n_jobs"] for step in ("gaussian_metrics", "tw"))]
+    new, old = pilot.workflow_config(settings, tmp_path, "pair"), pair_config(12)
+    assert settings["cpu"]["pair"] == 4 and new == pair_config(4)
+    assert threads(new) == [4] * 4 and threads(old) == [12] * 4
+    assert new["hictk"]["threads"] == old["hictk"]["threads"] == 12
+    assert new["parallel"]["single_thread_blas"] is True and "single_thread_blas" not in old["parallel"]
+    # Nothing but threads differs, and the other stages have no BLAS limit.
+    new["parallel"] = old["parallel"]
+    new["knn_empirical_pvalue"]["n_jobs"] = 12
+    for step in ("gaussian_metrics", "tw"):
+        new["window_compare"][step]["n_jobs"] = 12
+    assert new == old
+    for stage in ("is", "final"):
+        config = pilot.workflow_config(settings, tmp_path, stage)
+        assert config["parallel"].keys() == default["parallel"].keys()
+
+
+def test_twelve_cores_come_back_by_one_setting(tmp_path):
+    copy = tmp_path / "copy"
+    shutil.copytree(REPO / "config", copy / "config")
+    plan = copy / "config/hc04_a01_d300m.yaml"
+    plan.write_text(plan.read_text().replace("pair: 4,", "pair: 12,"))
+    done = subprocess.run(["bash", str(copy / "config/dsub_submit_hc04_a01.sh"), "--dry-run"], check=True,
+                          capture_output=True, text=True, env=without_scheduler(PATH="/usr/bin:/bin"))
+    assert done.stdout.count("'cpu=12,mem=60000MB'") == 32 and "mem=20000MB" not in done.stdout
+
+
 def without_scheduler(**extra):
     return {**os.environ, **extra}
 
@@ -112,7 +149,7 @@ def test_dry_run_lists_every_job_and_writes_nothing():
                 "OMP_MAX_ACTIVE_LEVELS=1",
                 f"SNAP_CODE_PROVENANCE={settings['outdir']}/code_provenance.json"} == set(before[1:])
         assert "call_is_change" not in job[-1] and "locus_fdr" not in job[-1]
-    assert cpus == {"A": {"cpu=4"}, "A_bar": {"cpu=1"}, "A_audit": {"cpu=1"}, "B_IS": {"cpu=5"}, "B": {"cpu=12"},
+    assert cpus == {"A": {"cpu=4"}, "A_bar": {"cpu=1"}, "A_audit": {"cpu=1"}, "B_IS": {"cpu=5"}, "B": {"cpu=4,mem=20000MB"},
                     "B_bar": {"cpu=1"}, "C_final": {"cpu=16"}}
     assert Path(settings["outdir"]).exists() == existed
     for arguments in ([], ["--dry-run", "--submit"], ["--sumbit"], ["--probe", "--submit"], ["--dry-run", "--probe"]):

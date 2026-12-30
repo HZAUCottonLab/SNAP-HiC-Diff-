@@ -18,3 +18,5 @@
 3. 再用原来的命令加 `--rerun-incomplete` 运行。不要手工删除或修改 `.backend.json` 和 `.is_manifest.tsv`。
 
 已知的检查盲区见 [known_limits.md](known_limits.md)。
+
+配对作业默认用 4 核、20 GB、每进程一个 BLAS 线程。要恢复 12 核，把 `config/hc04_a01_d300m.yaml` 中的 `pair: 4` 改成 `pair: 12`，内存和 BLAS 设置随之恢复。
