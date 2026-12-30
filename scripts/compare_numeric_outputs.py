@@ -3,8 +3,8 @@
 The caller names every file it expects. Missing, unexpected and empty files are differences, also when both sides
 agree. Container bytes (compression, time stamps) are not compared. Large arrays are read in pieces.
 
-Known limit: a table with only a header counts as empty, although compute_gap_qc.py may write one when there is no
-gap. That file is not among the 86 of the pair comparison.
+A table with only a header counts as empty. The one exception is the gap table (`*_gaps.tsv`) with exactly the header
+of compute_gap_qc.py, which writes it when a chromosome has no gap.
 """
 import hashlib
 from itertools import zip_longest
@@ -14,6 +14,7 @@ import h5py
 import numpy as np
 
 PIECE = 2 ** 24
+NO_GAPS = b"sample\tchrom\tbin_start\tbin_end\twindow_id\twindow_start\twindow_end\n"
 
 
 def empty_sides(is_empty, a, b):
@@ -39,6 +40,8 @@ def compare_tables(a, b):
 
 
 def table_is_empty(path):
+    if path.name.endswith("_gaps.tsv") and path.read_bytes() == NO_GAPS:
+        return False
     return not any(line.strip() for line in path.read_text().splitlines()[1:])
 
 
