@@ -39,13 +39,17 @@ TARGETS = {"R": 300_000_000, "U1": 110_000_000}
 FOLDS = {"call_rep1": "call_rep2", "call_rep2": "call_rep1"}
 V31, V3, V2 = "v3_1_1d", "v3_1d", "v2"
 PEAK = ["chrom", "summit", "refinement_direction"]
+PRIMARY_TIERS = ("G1_sequence", "G2_mappability", "G3_raw_zero", "G4_ice_nan", "G1_4_union")   # contract gate_R.R5_rule
+ANNOTATION = ("gap.txt.gz", "cytoBand.txt.gz", "hg38-blacklist.v2.bed.gz")
 
 
 class Gate:
-    def __init__(self, name, root, archive):
+    def __init__(self, name, root, archive, external=None):
         self.name, self.root, self.archive = name, Path(root).resolve(), Path(archive).resolve()
         if self.root == self.archive or self.archive in self.root.parents:
             raise ValueError("the output folder lies inside the archive")
+        # The archive is outputs/<name> of the project; the new root may lie anywhere.
+        self.external = Path(external or self.archive.parents[1] / "data/benchmark_external/hg38").resolve()
         self.out = self.root / f"gate_{name}"
         self.old = self.archive / "gate_b_human"
         self.queries = QUERIES[name]
@@ -62,7 +66,17 @@ class Gate:
 
     def raw(self, sample, resolution=4000):
         line, bio = sample.rsplit("_bio", 1)
-        return f"{self.root.parents[1]}/data/benchmark_external/hg38/{FILES[line]}.bio{bio}.mcool::/resolutions/{resolution}"
+        return f"{self.external}/{FILES[line]}.bio{bio}.mcool::/resolutions/{resolution}"
+
+    def check_external(self):
+        """Stop at once when a matrix or annotation of the gate is missing."""
+        samples = {s for pair in (*TUNING.values(), *self.queries.values()) for s in pair}
+        names = sorted(self.raw(s).split("::")[0].rsplit("/", 1)[1] for s in samples) + list(ANNOTATION)
+        absent = [name for name in names if not (self.external / name).is_file()]
+        if self.name == "R":
+            absent += [p for p in (f"HCT116_{n}.*.narrowPeak.gz" for n in ("CTCF", "RAD21")) if not any(self.external.glob(p))]
+        if absent:
+            raise SystemExit(f"{self.external} lacks {', '.join(absent)}; see --external")
 
 
 def cools(results, sample):
@@ -227,9 +241,24 @@ def null_call_rate(calls, units, sizes, limit):
 
 
 def judge_gaps(rows):
-    """R5 per row: fail above 1.5; an interval that cannot be computed is undecidable, never a pass."""
+    """R5 per row. No hit is no enrichment, however few were expected; hits without a ratio are undecidable.
+
+    Only the primary tiers of the 20 kb track are ``judged``; the A_only, B_only and both parts are diagnostics.
+    """
     low = rows["obs_exp_ci_low"].astype(float)
-    return rows.assign(verdict=np.select([low.isna(), low > 1.5], ["undecidable", "fail"], "pass"))
+    return rows.assign(judged=rows["tier"].isin(PRIMARY_TIERS) & rows["track"].eq("unified_20kb"),
+                       verdict=np.select([rows["observed"].eq(0), low.isna(), low > 1.5],
+                                         ["pass_zero_hits", "undecidable", "fail"], "pass"))
+
+
+def gap_verdict(rows):
+    """(verdict, counts) of R5 for one query from its judged rows; a primary tier that is absent is an error."""
+    own = rows[rows["judged"]]
+    absent = sorted(set(PRIMARY_TIERS) - set(own["tier"]))
+    if absent:
+        raise ValueError(f"no E4 row for {', '.join(absent)}")
+    count = own["verdict"].value_counts().to_dict()
+    return next((word for word in ("fail", "undecidable") if word in count), "pass"), count
 
 
 def two_fold(arms, sizes, iterations=1000, seed=20261228):
@@ -278,7 +307,7 @@ def gap_job(job):
     """All E4 rows of one query and track."""
     from benchmark import gap_evaluator as gap, schema
     gate, split, track, sizes, points, domains = job
-    external = gate.root.parents[1] / "data/benchmark_external/hg38"
+    external = gate.external
     own = lambda table: table[table["chrom"].isin(sizes)]
     sequence = pd.concat([pd.read_csv(gate.old / "evaluation_gn/fasta_N_runs.tsv", sep="\t"), own(gap.ucsc_gap(external / "gap.txt.gz")),
                           own(gap.ucsc_centromeres(external / "cytoBand.txt.gz"))])
@@ -309,8 +338,7 @@ def ata_values(path):
 
 def auprc(gate, split, tool, sizes):
     from benchmark import metrics_evaluator as me, schema
-    external = gate.root.parents[1] / "data/benchmark_external/hg38"
-    peaks = {n: schema.read_bed(next(external.glob(f"HCT116_{n}.*.narrowPeak.gz"))) for n in ("CTCF", "RAD21")}
+    peaks = {n: schema.read_bed(next(gate.external.glob(f"HCT116_{n}.*.narrowPeak.gz"))) for n in ("CTCF", "RAD21")}
     peaks = {n: p[p["chrom"].isin(sizes)] for n, p in peaks.items()}
     table = pd.read_csv(gate.old / f"runs/{split}/main/calls/shared/insulation.A.20000.100000.tsv", sep="\t")
     table = table[table["is_boundary_100000"].astype(bool) & table["chrom"].isin(sizes)].reset_index(drop=True)
@@ -379,9 +407,9 @@ def evaluate(gate, workers):
         for job in scored:
             job.result()
     schema.write_table(gaps, folder / "gap_enrichment.tsv")
-    for split, own in gaps[gaps["track"].eq("unified_20kb")].groupby("split"):
-        count = own["verdict"].value_counts().to_dict()
-        note("R5", split, "fail" if "fail" in count else "undecidable" if "undecidable" in count else "pass", **count)
+    for split, own in gaps.groupby("split"):
+        verdict, count = gap_verdict(own)
+        note("R5", split, verdict, **count)
     if folds:
         arms = [[ata_values(folder / f"ata/{V31}.{split}.top_200.loci.tsv") for split in folds],
                 [ata_values(gate.old / f"evaluation_gn/ata/boundary/SNAP-HiC-Diff_v2.{split}.top_200.loci.tsv") for split in folds]]
@@ -397,11 +425,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=["prepare", "caller", "cells", "evaluate"])
     parser.add_argument("gate", choices=list(QUERIES))
-    parser.add_argument("--root", required=True, help="output folder two levels below the project folder")
+    parser.add_argument("--root", required=True, help="output folder")
     parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
+    parser.add_argument("--external", help="hg38 matrices and annotation; default: data/benchmark_external/hg38 of the archive's project")
     parser.add_argument("--workers", type=int, default=16)
     args = parser.parse_args(argv)
-    gate = Gate(args.gate, args.root, args.archive)
+    gate = Gate(args.gate, args.root, args.archive, args.external)
+    gate.check_external()
     if args.step == "evaluate":
         evaluate(gate, args.workers)
     else:

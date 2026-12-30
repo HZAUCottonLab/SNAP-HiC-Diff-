@@ -210,6 +210,9 @@ def test_v1_2_0_locks_the_plan_of_v3_1():
     assert v31["top_k_source"].startswith("called_default")
     assert v31["default_call"]["deduplication"] == ["chrom", "bin_20kb"]
     assert "never reads called_default" in CONTRACT["candidate_gate"]["locus_level_confirmation"]["called_default_isolation"]
+    limits = plan["pair_qc"]["limits"]
+    assert limits.pop("status").startswith("locked")
+    assert limits == {"max_decay_log2": 0.50, "max_cis_fraction_difference": 0.20, "max_one_sided_mask_fraction": 0.05}
     # U2 is one chromosome that was fixed beforehand; its null and U1 share nothing with the query.
     assert plan["gate_U2"]["chromosomes"] == ["chr2"] and plan["null_call_rate"]["max"] == 0.010
     registered = {pair["id"]: pair["exclusion_unit"] for pair in HUMAN["registered_pairs"]}

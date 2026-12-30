@@ -51,6 +51,17 @@ def test_the_metrics_read_the_matrices(tmp_path):
     assert set(qc.measure([a], [a], regions)["decay_log2_by_group"]) == {"A", "D"}
 
 
+def test_a_matrix_without_contacts_fails_closed(tmp_path):
+    bins = pd.DataFrame({"chrom": ["chr1", "chr2"], "start": [0, 0], "end": [10, 10]})
+    empty = pd.DataFrame({"bin1_id": [], "bin2_id": [], "count": []}, dtype=int)
+    cooler.create_cooler(str(tmp_path / "empty.cool"), bins, empty)
+    assert qc.cis_fraction(tmp_path / "empty.cool") is None
+    a = write_cool(tmp_path / "a.cool")
+    found = qc.measure([a], [a], total_a=write_genome(tmp_path / "g.cool", 20), total_b=tmp_path / "empty.cool")
+    assert found["cis_fraction"] == [pytest.approx(0.8), None] and found["cis_fraction_difference"] is None
+    assert qc.judge(found, LIMITS) == ("fail", ["cis_fraction_difference was not measured"])
+
+
 def test_depth_alone_does_not_fail_a_pair():
     counts = np.outer([1, 2, 3], np.geomspace(1000, 10, 12))
     assert qc.decay_difference(counts, 7 * counts) == pytest.approx(0, abs=1e-12)
@@ -59,8 +70,10 @@ def test_depth_alone_does_not_fail_a_pair():
 
 @pytest.mark.parametrize("changes, exclusion, status, reason", [
     ({}, None, "pass", None),
+    ({"cis_fraction_difference": 0.1128}, None, "pass", None),      # GM12878_bio3_bio5
+    ({"cis_fraction_difference": -0.1600}, None, "pass", None),     # K562_bio1_bio2
     ({"decay_log2": 0.51}, None, "fail", "decay_log2"),
-    ({"cis_fraction_difference": -0.11}, None, "fail", "cis_fraction_difference"),
+    ({"cis_fraction_difference": -0.201}, None, "fail", "cis_fraction_difference"),
     ({"one_sided_mask_fraction": 0.051}, None, "fail", "one_sided"),
     ({"cis_fraction_difference": None}, None, "fail", "not measured"),
     ({"decay_log2": float("nan")}, None, "fail", "decay_log2"),

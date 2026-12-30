@@ -135,7 +135,7 @@ def distance_counts(paths, regions, common, resolution):
 
 
 def cis_fraction(uri):
-    """cis / total of a genome-wide matrix; its coarsest resolution is enough."""
+    """cis / total of a genome-wide matrix, None without contacts; its coarsest resolution is enough."""
     import cooler
     matrix = cooler.Cooler(str(uri))
     if len(matrix.chromnames) < 2:
@@ -149,6 +149,8 @@ def cis_fraction(uri):
             count = pixels["count"][part]
             cis += count[chrom[pixels["bin1_id"][part]] == chrom[pixels["bin2_id"][part]]].sum()
             every += count.sum()
+    if every <= 0:
+        return None
     return float(cis / every)
 
 

@@ -2,7 +2,8 @@
 # Gates R and U1 of caller v3.1 on human replicates; see v31_human.py.
 #
 #   freeze      login node: export the committed code, write its provenance and set up the U1 upstream folder
-#   R           one compute job, 48 cores: the whole of gate R
+#   r-submit    login node: submit gate R as one compute job, 48 cores
+#   R           the whole of gate R (submitted by r-submit)
 #   u1-chain    login node: submit the upstream jobs of U1 (110M thinning, insulation, windows, Meltron) and gate U1 behind them
 #   U1          one compute job: the whole of gate U1 (submitted by u1-chain)
 #
@@ -15,6 +16,7 @@ PROJECT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
 if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.." && pwd); fi
 ROOT=${ROOT:-$PROJECT/outputs/v3_1_human}
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
+EXTERNAL=$(dirname "$(dirname "$ARCHIVE")")/data/benchmark_external/hg38      # as in v31_human.py
 SAMPLES="GM12878_bio3 GM12878_bio5 IMR90_bio1 IMR90_bio2 HFFc6_bio1 HFFc6_bio2 K562_bio1 K562_bio2 HAP1_bio2 HAP1_bio3"
 
 freeze() {
@@ -32,7 +34,7 @@ freeze() {
   # The query pairs join the global-null run of the tuning pairs.
   sed -i 's/"tune": tuning,/"tune": query + tuning,/' "$ROOT/driver/human_rundir.py"
   grep -q '"tune": query + tuning,' "$ROOT/driver/human_rundir.py" || { echo "human_rundir.py was not adapted" >&2; exit 3; }
-  cat > "$ROOT/driver/human.py" <<'PY'
+  sed "s#@EXTERNAL@#$EXTERNAL#" > "$ROOT/driver/human.py" <<'PY'
 """Paths, samples and pairs of gate U1. Written by v31_human.sh freeze; replaces human.py of the archived drivers."""
 from pathlib import Path
 import sys
@@ -46,7 +48,7 @@ SAMPLES = [s for pair in (*TUNING, *SPLITS.values()) for s in pair]
 RESULTS = GATE / "run/main/results"
 def raw(sample):
     line, bio = sample.rsplit("_bio", 1)
-    return f"{OUT.parents[1]}/data/benchmark_external/hg38/{v31.FILES[line]}.bio{bio}.mcool::/resolutions/4000"
+    return f"@EXTERNAL@/{v31.FILES[line]}.bio{bio}.mcool::/resolutions/4000"
 PY
   # Everything gate U1 reads: Meltron tables of the five pairs and candidate regions of the two null queries.
   mkdir -p "$ROOT/gate_b_human/run/tune"
@@ -59,6 +61,7 @@ PY
 }
 
 gate() {      # the four steps; each stops the job when it fails
+  case "$(hostname)" in cli-*) echo "compute nodes only; use r-submit or u1-chain" >&2; exit 2 ;; esac
   source "$ROOT/driver/env.sh"
   local step=$ROOT/code/scripts/benchmark/v31_human.py
   local common=("$1" --root "$ROOT" --archive "$ARCHIVE")
@@ -70,13 +73,20 @@ gate() {      # the four steps; each stops the job when it fails
   echo "DONE $(date)"
 }
 
-submit() {    # submit NAME CORES DEPENDENCY SCRIPT ARGS...; prints the job id
+submit() {    # submit NAME CORES DEPENDENCY SCRIPT ARGS...; prints the job id and adds it to $RECORD
   local name=$1 cpu=$2 after=$3 id; shift 3
-  id=$(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
+  id=$(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
   [ -n "$id" ] || { echo "submit failed: $name" >&2; exit 1; }
-  printf '%s\t%s\n' "$name" "$id" | tee -a "$ROOT/chain.tsv" >&2; echo "$id"
+  printf '%s\t%s\n' "$name" "$id" | tee -a "${RECORD:-$ROOT/chain.tsv}" >&2; echo "$id"
 }
 ok() { local text=""; for id in "$@"; do text+="${text:+&&}$id=SUCCEEDED"; done; echo "$text"; }
+
+r_submit() {  # has its own record, because u1-chain refuses an existing chain.tsv
+  local RECORD=$ROOT/gate_R.job.tsv
+  [ -d "$ROOT/driver" ] && [ ! -e "$RECORD" ] && [ ! -e "$ROOT/gate_R" ] || {
+    echo "run freeze first; gate R is not submitted twice" >&2; exit 2; }
+  submit R_gate 48 "" "$ROOT/code/scripts/benchmark/v31_human.sh" R > /dev/null
+}
 
 u1_chain() {
   local D=$ROOT/driver s j thin=() is=()
@@ -95,7 +105,8 @@ u1_chain() {
 case "${1:-}" in
   freeze) freeze ;;
   R|U1) gate "$1" ;;
+  r-submit) r_submit ;;
   u1-chain) u1_chain ;;
   u1-manifest) export MAXJOBS=2 GATE=gate_b_human; exec bash "$ROOT/driver/snap.sh" main t_manifest.txt ;;
-  *) sed -n '2,11p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

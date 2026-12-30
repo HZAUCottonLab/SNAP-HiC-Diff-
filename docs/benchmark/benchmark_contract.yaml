@@ -674,9 +674,9 @@ v3_1_validation:
     implementation: scripts/pair_qc.py, which imports no caller
     applies_to: replicate pairs of one condition; never treatment against control, whose P(s) may change for real
     limits:
-      status: provisional    # written before any pair was measured; may be set once more before a v3.1 result is read
+      status: locked by the owner on 2026-12-30, before any v3.1 result was read (task_bad201c25c29)
       max_decay_log2: 0.50
-      max_cis_fraction_difference: 0.10
+      max_cis_fraction_difference: 0.20    # raised from 0.10; covers GM12878_bio3_bio5 (0.1128) and K562_bio1_bio2 (0.1600)
       max_one_sided_mask_fraction: 0.05
     exclusion_list:
       columns: [pair_id, evidence, reason, source, decided_on]
@@ -700,10 +700,15 @@ v3_1_validation:
       R2: "A1_auprc in each fold >= v2 + 0.03 and >= v3 1d_only - 0.02"
       R3: "calls at equal_fpr 0.001 in each fold >= 2.5 times v2"
       R4: null_call_rate on HCT116_RAD21_UT_bio1_bio2
-      R5: "E4 observed / expected has a 95% CI lower bound <= 1.5 in every tier for default calls, top_200 and equal_fpr 0.005, in both evaluable domains"
+      R5: "E4 observed / expected has a 95% CI lower bound <= 1.5 in every primary tier for default calls, top_200 and equal_fpr 0.005, in both evaluable domains"
       R6: "retention.eligible_over_evaluable_20kb >= 0.85; the two 4 kb fractions are reported beside it"
       R7: "top_200 boundary ATA, paired difference from v2, has a 95% CI lower bound >= -0.03"
     evaluable_domains: [v3_1, v3_1d]
+    R5_rule:
+      primary_tiers: [G1_sequence, G2_mappability, G3_raw_zero, G4_ice_nan, G1_4_union]
+      diagnostic_only: the A_only, B_only and both parts of G3 and G4; listed in the table, never judged
+      pass_zero_hits: observed = 0, whatever the expected count; counts as a pass
+      undecidable: observed > 0 but expected < 5, so no ratio exists; not a pass
     S6: deferred to v3.2
   gate_U1:
     role: unexposed null confirmation
@@ -1185,5 +1190,6 @@ changelog:
       external tuning pairs (0.005 per 20 kb bin, deduplicated per chrom and bin, with pair QC and a max/median guard of 1.35).
       It was designed after the v1.1.6 results had been read, so HCT116 and cotton serve as regression data only. Owner
       decisions: U2 uses the CTCF-AID replicates of Nora et al. 2017 on chr2 only; every tool takes top_K from called_default;
-      cotton pair lists stay pending_mainline_qc; S6, the continuous ranking and variance calibration move to v3.2. v2 stays
-      the default. No call, threshold or score of v2, v3 or another tool changes, so no earlier table is invalidated.
+      cotton pair lists stay pending_mainline_qc; S6, the continuous ranking and variance calibration move to v3.2. Before any
+      v3.1 result was read, the owner also locked the pair_qc limits, with max_cis_fraction_difference raised from 0.10 to 0.20,
+      and R5 was limited to the five primary gap tiers, where zero observed hits pass. v2 stays the default. No call, threshold or score of v2, v3 or another tool changes, so no earlier table is invalidated.

@@ -1,5 +1,8 @@
-"""Checks of the human gate driver of caller v3.1 on tiny tables; no cooler, no subprocess."""
+"""Checks of the human gate driver of caller v3.1 on tiny tables; no cooler, and a fake dsub."""
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 import numpy as np
@@ -75,9 +78,91 @@ def test_null_rate_refuses_a_call_outside_the_units():
         v31.null_call_rate(calls, units.iloc[1:], SIZES, 0.010)
 
 
-def test_a_gap_row_without_interval_is_never_a_pass():
-    rows = pd.DataFrame({"obs_exp_ci_low": [0.4, 1.5, 1.51, np.nan]})
-    assert list(v31.judge_gaps(rows)["verdict"]) == ["pass", "pass", "fail", "undecidable"]
+def gap_rows(**changes):
+    """One passing row per tier; ``changes`` maps a tier to (observed, expected, lower bound)."""
+    parts = [f"{tier}.{side}" for tier in ("G3_raw_zero", "G4_ice_nan") for side in ("A_only", "B_only", "both")]
+    rows = {tier: (10, 10.0, 0.6) for tier in (*v31.PRIMARY_TIERS, *parts)} | changes
+    return pd.DataFrame([(tier, *own, "unified_20kb") for tier, own in rows.items()],
+                        columns=["tier", "observed", "expected", "obs_exp_ci_low", "track"])
+
+
+@pytest.mark.parametrize("observed, expected, low, verdict", [
+    (4, 10, 0.4, "pass"), (20, 10, 1.5, "pass"), (20, 10, 1.51, "fail"),
+    (0, 10, 0.0, "pass_zero_hits"), (0, 1.2, np.nan, "pass_zero_hits"), (0, 0, np.nan, "pass_zero_hits"),
+    (1, 1.2, np.nan, "undecidable")])
+def test_r5_in_a_primary_tier(observed, expected, low, verdict):
+    rows = v31.judge_gaps(gap_rows(G1_sequence=(observed, expected, low)))
+    assert rows.set_index("tier").loc["G1_sequence", "verdict"] == verdict
+    assert v31.gap_verdict(rows)[0] == ("pass" if verdict.startswith("pass") else verdict)
+
+
+@pytest.mark.parametrize("own", [(30, 10.0, 2.0), (2, 1.0, np.nan)])
+def test_r5_lists_the_parts_of_a_tier_but_does_not_judge_them(own):
+    rows = v31.judge_gaps(gap_rows(**{"G4_ice_nan.A_only": own}))
+    assert rows["verdict"].isin(["fail", "undecidable"]).sum() == 1 and len(rows) == 11
+    assert v31.gap_verdict(rows) == ("pass", {"pass": 5})
+
+
+def test_r5_ignores_the_native_track_and_needs_every_primary_tier():
+    native = gap_rows(G4_ice_nan=(30, 10.0, 2.0)).assign(track="native_4kb")
+    assert v31.gap_verdict(v31.judge_gaps(pd.concat([gap_rows(), native])))[0] == "pass"
+    with pytest.raises(ValueError, match="G4_ice_nan"):
+        v31.gap_verdict(v31.judge_gaps(gap_rows().query("tier != 'G4_ice_nan'")))
+
+
+def test_r5_judges_the_tiers_of_the_contract():
+    from benchmark.contract import load_contract
+    assert load_contract()["v3_1_validation"]["gate_R"]["R5_rule"]["primary_tiers"] == list(v31.PRIMARY_TIERS)
+
+
+def test_external_data_come_from_the_project_of_the_archive(tmp_path):
+    archive = tmp_path / "p/outputs/archive"
+    gate = v31.Gate("R", tmp_path / "elsewhere/new", archive)
+    assert gate.external == tmp_path / "p/data/benchmark_external/hg38" and gate.raw("K562_bio1").startswith(f"{gate.external}/K562.")
+    arguments = ["prepare", "R", "--root", str(tmp_path / "elsewhere/new"), "--archive", str(archive)]
+    with pytest.raises(SystemExit, match="gap.txt.gz.*HCT116_CTCF.*--external"):
+        v31.main(arguments)
+    assert not gate.out.exists()
+    other = v31.Gate("R", tmp_path / "elsewhere/new", archive, tmp_path / "hg38")
+    other.external.mkdir()
+    samples = {s for pair in (*v31.TUNING.values(), *v31.QUERIES["R"].values()) for s in pair}
+    for name in (*v31.ANNOTATION, "HCT116_CTCF.x.narrowPeak.gz", "HCT116_RAD21.x.narrowPeak.gz",
+                 *(Path(other.raw(s).split("::")[0]).name for s in samples)):
+        (other.external / name).touch()
+    other.check_external()
+
+
+@pytest.fixture
+def frozen(tmp_path):
+    """A frozen copy of the shell driver with a fake dsub and hostname; it finds ROOT from its own place."""
+    root, tools = tmp_path / "new", tmp_path / "bin"
+    for folder in (root / "code/scripts/benchmark", root / "driver", root / "logs", tools):
+        folder.mkdir(parents=True)
+    (root / "code_provenance.json").write_text("{}")
+    script = shutil.copy(REPO / "scripts/benchmark/v31_human.sh", root / "code/scripts/benchmark")
+    for name, text in (("dsub", f'printf "%s\\n" "$@" > {tmp_path}/dsub.args; echo "Submit job <4242> successfully."'),
+                       ("hostname", "echo cli-test")):
+        (tools / name).write_text(f"#!/bin/bash\n{text}\n")
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+    return root, lambda step: subprocess.run(["bash", str(script), step], env=env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("name", ["R", "U1"])
+def test_a_gate_refuses_the_login_node(frozen, name):
+    result = frozen[1](name)
+    assert result.returncode == 2 and "compute nodes only" in result.stderr
+
+
+def test_r_submit_sends_one_job_and_leaves_the_u1_chain_free(frozen, tmp_path):
+    root, run = frozen
+    result = run("r-submit")
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "dsub.args").read_text().split("\n")[:-1]
+    assert sent[-3:] == ["bash", f"{root}/code/scripts/benchmark/v31_human.sh", "R"] and "cpu=48" in sent and "-D" not in sent
+    assert sent[sent.index("-o") + 1] == f"{root}/logs/R_gate_%J.out" and sent[sent.index("-e") + 1] == f"{root}/logs/R_gate_%J.err"
+    assert (root / "gate_R.job.tsv").read_text() == "R_gate\t4242\n" and not (root / "chain.tsv").exists()
+    assert run("r-submit").returncode == 2
 
 
 def test_two_fold_difference_of_equal_and_shifted_arms():
