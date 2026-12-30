@@ -1,23 +1,30 @@
 """Compare numerical output files by content: tables by text, .npz and .h5 by the arrays they hold.
 
-Container bytes (compression, time stamps) are not compared. Large arrays are read in pieces.
+The caller names every file it expects. Missing, unexpected and empty files are differences, also when both sides
+agree. Container bytes (compression, time stamps) are not compared. Large arrays are read in pieces.
 """
 import hashlib
 from itertools import zip_longest
 import zipfile
 
 import h5py
+import numpy as np
 
 PIECE = 2 ** 24
+
+
+def empty_sides(is_empty, a, b):
+    return [f"empty in the {side}" for side, path in (("reference", a), ("candidate", b)) if is_empty(path)]
 
 
 def compare_tables(a, b):
     """Differing cells per column; the text has to be equal, not only the numbers."""
     old, new = ([line.split("\t") for line in path.read_text().splitlines()] for path in (a, b))
+    empty = empty_sides(table_is_empty, a, b)
     if old == new:
-        return [] if a.read_bytes() == b.read_bytes() else ["line ends differ"]
+        return empty + ([] if a.read_bytes() == b.read_bytes() else ["line ends differ"])
     if len(old) != len(new) or old[:1] != new[:1]:
-        return [f"shape or header: {len(old)} and {len(new)} lines"]
+        return empty + [f"shape or header: {len(old)} and {len(new)} lines"]
     counts, first = {}, {}
     for number, (x, y) in enumerate(zip(old, new), 1):
         for column, (left, right) in enumerate(zip_longest(x, y)):
@@ -28,13 +35,17 @@ def compare_tables(a, b):
     return [f"column {name}: {count} cells, first {first[name]}" for name, count in counts.items()]
 
 
+def table_is_empty(path):
+    return not any(line.strip() for line in path.read_text().splitlines()[1:])
+
+
 def compare_npz(a, b):
     """Every member is an .npy file: header (type, shape) and raw values, NaN included."""
-    found = []
+    found = empty_sides(npz_is_empty, a, b)
     with zipfile.ZipFile(a) as old, zipfile.ZipFile(b) as new:
         names = [sorted(z.namelist()) for z in (old, new)]
         if names[0] != names[1]:
-            return [f"arrays {names[0]} and {names[1]}"]
+            return found + [f"arrays {names[0]} and {names[1]}"]
         for name in names[0]:
             with old.open(name) as x, new.open(name) as y:
                 offset = 0
@@ -49,43 +60,126 @@ def compare_npz(a, b):
     return found
 
 
-def h5_digests(path):
+def npz_is_empty(path):
+    """No array, or one without values."""
+    sizes = []
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            with archive.open(name) as member:
+                version = np.lib.format.read_magic(member)
+                read = np.lib.format.read_array_header_1_0 if version == (1, 0) else \
+                    np.lib.format.read_array_header_2_0
+                sizes.append(np.prod(read(member)[0], dtype=np.int64))
+    return not sizes or min(sizes) == 0
+
+
+# ── HDF5 ─────────────────────────────────────────────────────────────────────
+
+def describe_type(dtype):
+    """str() of a type hides what h5py keeps beside it: strings, variable length, enumerations."""
+    enum = h5py.check_enum_dtype(dtype)
+    vlen = h5py.check_vlen_dtype(dtype)
+    fields = [(name, describe_type(dtype[name])) for name in dtype.names or ()]
+    return repr((dtype.str, str(dtype), h5py.check_string_dtype(dtype), vlen and str(vlen),
+                 enum and sorted(enum.items()), fields))
+
+
+def add(digest, value):
+    """Feed a value into the digest completely; every piece carries its length, so no two values look alike."""
+    def piece(kind, content):
+        digest.update(f"{kind}:{len(content)}:".encode())
+        digest.update(content)
+    if isinstance(value, h5py.Empty):
+        piece("empty", describe_type(value.dtype).encode())
+    elif isinstance(value, (np.ndarray, np.generic)):
+        value = np.asarray(value)
+        piece("array", f"{describe_type(value.dtype)} {value.shape}".encode())
+        if not value.dtype.hasobject:
+            piece("values", np.ascontiguousarray(value).tobytes())
+        elif value.dtype.names:
+            for name in value.dtype.names:
+                add(digest, value[name])
+        else:
+            for element in value.ravel():
+                add(digest, element)
+    elif isinstance(value, str):
+        piece("str", value.encode("utf-8", "surrogateescape"))
+    elif isinstance(value, bytes):
+        piece("bytes", value)
+    else:
+        raise TypeError(f"cannot compare an HDF5 value of type {type(value).__name__}")
+
+
+def describe(item):
+    """(kind, number of values or None, digest of attributes, type, shape and values)"""
+    digest = hashlib.sha256()
+    for key in sorted(item.attrs):
+        add(digest, f"{key} {describe_type(item.attrs.get_id(key).dtype)}")
+        add(digest, item.attrs[key])
+    if isinstance(item, h5py.Dataset):
+        add(digest, f"dataset {describe_type(item.dtype)} {item.shape}")
+        add(digest, item[()])
+    size = (item.size or 0) if isinstance(item, h5py.Dataset) else None
+    return type(item).__name__, size, digest.hexdigest()
+
+
+def h5_objects(path):
+    """{name: description} of every group, dataset and link"""
     result = {}
 
-    def visit(name, item):
-        attributes = [(key, repr(value)) for key, value in sorted(item.attrs.items())]
-        if isinstance(item, h5py.Dataset):
-            data = item[()]
-            content = data.tobytes() if hasattr(data, "tobytes") and item.dtype.kind != "O" else repr(data).encode()
-            result[name] = (item.shape, str(item.dtype), attributes, hashlib.sha256(content).hexdigest())
-        else:
-            result[name] = attributes
+    def walk(name, group):
+        result[name or "/"] = describe(group)
+        for key in group:
+            link, child = group.get(key, getlink=True), f"{name}/{key}"
+            if not isinstance(link, h5py.HardLink):
+                result[child] = (type(link).__name__, None, getattr(link, "filename", None), link.path)
+            elif isinstance(item := group[key], h5py.Group):
+                walk(child, item)
+            else:
+                result[child] = describe(item)
     with h5py.File(path, "r") as handle:
-        result["/"] = [(key, repr(value)) for key, value in sorted(handle.attrs.items())]
-        handle.visititems(visit)
+        walk("", handle)
     return result
 
 
+def no_values(objects):
+    """No dataset, or one without values."""
+    sizes = [size for _, size, *_ in objects.values() if size is not None]
+    return not sizes or min(sizes) == 0
+
+
 def compare_h5(a, b):
-    old, new = h5_digests(a), h5_digests(b)
+    old, new = h5_objects(a), h5_objects(b)
     wrong = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
-    return [f"{len(wrong)} of {len(old)} objects differ, first {wrong[:3]}"] if wrong else []
+    found = empty_sides(lambda path: no_values(old if path == a else new), a, b)
+    return found + ([f"{len(wrong)} of {len(old)} objects differ, first {wrong[:3]}"] if wrong else [])
 
 
 COMPARISONS = {".tsv": compare_tables, ".npz": compare_npz, ".h5": compare_h5}
 
 
-def compare_folders(reference, candidate, folders):
-    """(number of files compared, {relative path: differences})"""
-    names = {str(path.relative_to(root)) for root in (reference, candidate) for folder in folders
-             for path in (root / folder).rglob("*") if path.is_file()}
-    differences = {}
-    for name in sorted(names):
-        a, b = reference / name, candidate / name
-        if not (a.is_file() and b.is_file()):
-            differences[name] = ["only in the " + ("candidate" if b.is_file() else "reference")]
-            continue
-        found = COMPARISONS[a.suffix](a, b)
-        if found:
-            differences[name] = found
-    return len(names), differences
+def compare_files(reference, candidate, expected, folders):
+    """(number of files compared, {relative path: differences})
+
+    `expected` lists every relative path; `folders` may hold nothing else.
+    """
+    expected = [str(name) for name in expected]
+    if not expected or len(set(expected)) != len(expected):
+        raise ValueError("the list of expected files is empty or repeats a file")
+    compared, differences = 0, {}
+    for name in sorted(expected):
+        paths = reference / name, candidate / name
+        problems = [f"missing in the {side}" for side, path in zip(("reference", "candidate"), paths)
+                    if not path.is_file()]
+        if not problems:
+            compared += 1
+            problems = COMPARISONS[paths[0].suffix](*paths)
+        if problems:
+            differences[name] = problems
+    for side, root in (("reference", reference), ("candidate", candidate)):
+        for folder in folders:
+            for path in sorted((root / folder).rglob("*")):
+                name = str(path.relative_to(root))
+                if not path.is_dir() and name not in expected:
+                    differences.setdefault(name, []).append(f"unexpected in the {side}")
+    return compared, differences

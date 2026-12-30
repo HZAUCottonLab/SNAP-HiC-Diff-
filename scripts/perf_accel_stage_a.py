@@ -5,8 +5,13 @@ prepare  (login node) clones HEAD and copies the few inputs each run needs out o
 submit   (login node) sends the jobs, each with a hard time limit, and prints their ledger rows.
 collect  (login node) reads the summaries and scheduler logs of finished jobs; it does not wait.
 plan, crop, full and pair run on a compute node; each writes summary/NAME.json.
+
+The jobs of FIX_JOBS belong to the folder stage_a_fix, made by prepare_fix: they judge the outputs of stage_a again
+with corrected comparison programs, compare the names of failing tests between the base commit and HEAD, and run
+the banded rules once more in a new output folder, since the merge rule and the records changed.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -17,20 +22,29 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from xml.etree import ElementTree
 
 import yaml
 
 import hc04_a01 as r2_run
-from compare_numeric_outputs import compare_folders
+from compare_numeric_outputs import compare_files
+from cworld_is_backend import check_output_root
+from cworld_is_config import parse_cworld_is_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "f71808c06986453c1d6795c8d220934c009ba66c"
 FULL, CROP, PAIR = "H1394_rep1", "L158_rep1", "L158_rep1_vs_rep2"
 CROP_BINS = 3000
 # name: (cores, memory in GB, time limit in s)
-JOBS = {"tests": (4, 16, 1500), "plan": (1, 5, 900), "crop_start": (4, 20, 1500), "crop_masked": (4, 20, 1500),
+JOBS = {"plan": (1, 5, 900), "crop_start": (4, 20, 1500), "crop_masked": (4, 20, 1500),
         "crop_end": (4, 20, 1500), "full": (2, 10, 1800), "pair": (4, 20, 7200)}
+FIX_JOBS = {"recheck_is": (1, 5, 600), "recheck_pair": (1, 5, 2400), "recheck_plan": (1, 5, 600),
+            "full_again": (2, 10, 450),
+            "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800)}
+SUITE = ("locus_heatmap", "benchmark_p0", "cworld_is", "multiscale", "is_boundary", "is_change")   # slowest first
 
 
 def core_hours(cores, memory, seconds):
@@ -95,6 +109,11 @@ def pair_change(config):
     config["hictk"]["threads"] = 12
 
 
+def prepare_full(top):
+    prepare_run(top / "full", "is", JOBS["full"][0], f"is_{FULL}", FULL.replace("_rep1", "_rep1_vs_rep2"), [FULL],
+                full_change)
+
+
 def prepare(top):
     if r2_run.git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("commit every change first; the jobs run a clone of HEAD")
@@ -103,8 +122,7 @@ def prepare(top):
     for folder in ("logs", "summary", "plan"):
         (top / "stage_a" / folder).mkdir(parents=True)
     top = top / "stage_a"
-    prepare_run(top / "full", "is", JOBS["full"][0], f"is_{FULL}", FULL.replace("_rep1", "_rep1_vs_rep2"), [FULL],
-                full_change)
+    prepare_full(top)
     prepare_run(top / "pair", "pair", JOBS["pair"][0], f"pair_{PAIR}", PAIR, ["L158_rep1", "L158_rep2"], pair_change)
     for name, commit in (("before", BASE), ("after", "HEAD")):
         (top / "plan" / name).mkdir()
@@ -115,13 +133,14 @@ def prepare(top):
     print(f"[INFO] prepared {top}")
 
 
-def submit(top, names):
-    top = top / "stage_a"
-    settings, *_ = plan_settings(top, "is", 1)
+def submit(rounds, names):
+    settings, *_ = plan_settings(rounds, "is", 1)
     for name in names:
-        cores, memory, limit = JOBS[name]
+        top = rounds / ("stage_a_fix" if name in FIX_JOBS else "stage_a")
+        cores, memory, limit = {**JOBS, **FIX_JOBS}[name]
         script = f"{top}/code/scripts/perf_accel_stage_a.py"
-        command = f"{settings['snaphic']}/bin/python -B {script} {name} --top {top.parent}"
+        command = (f"env SNAP_CODE_PROVENANCE={top}/{r2_run.PROVENANCE} "
+                   f"{settings['snaphic']}/bin/python -B {script} {name} --top {rounds}")
         done = subprocess.run(["dsub", "-n", f"perf_{name}", "-q", "arm", "-aa", "-R", f"cpu={cores},mem={memory}000MB",
                                "-T", str(limit), "-nl", "!agent-ARM-03", "-oo", f"{top}/logs/{name}_%J.log", command],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -129,12 +148,12 @@ def submit(top, names):
         if not job:
             raise RuntimeError(f"submission of {name} failed: {done.stdout}{done.stderr}")
         print(job[1], f"stage A {name}", cores, memory, limit, f"{core_hours(cores, memory, limit):.2f}", "",
-              "SUBMITTED", f"outputs/{top.parent.name}/stage_a/logs/{name}_{job[1]}.log", sep="\t")
+              "SUBMITTED", f"outputs/{rounds.name}/{top.name}/logs/{name}_{job[1]}.log", sep="\t")
 
 
-def collect(top):
-    top = top / "stage_a"
-    for name, (cores, memory, _) in JOBS.items():
+def collect(rounds):
+    for name, (cores, memory, _) in {**JOBS, **FIX_JOBS}.items():
+        top = rounds / ("stage_a_fix" if name in FIX_JOBS else "stage_a")
         for log in sorted((top / "logs").glob(f"{name}_[0-9]*.log")):
             usage = dict(re.findall(r"^\s+(EXIT_CODE|MRUN_TIME|USER_CPU_TIME|MEM_MAX):\s+(\d+)", log.read_text(), re.M))
             charge = core_hours(cores, memory, int(usage["MRUN_TIME"])) if "MRUN_TIME" in usage else None
@@ -160,7 +179,13 @@ def benchmark_row(path):
     return dict(zip(names, values))
 
 
+def is_settings():
+    return parse_cworld_is_settings(yaml.safe_load((ROOT / "config/config.yaml").read_text()))
+
+
 def compare_is(reference, candidate, samples, extra=()):
+    """Chromosome HC04_A01 with all configured distances, nothing else."""
+    extra = ["--chroms", r2_run.CHROM, "--distances", *map(str, is_settings().is_distances_bp), *extra]
     done = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/compare_is_backends.py"), "--reference",
                            str(reference), "--candidate", str(candidate), "--samples", *samples, *extra],
                           capture_output=True, text=True)
@@ -171,25 +196,9 @@ def compare_is(reference, candidate, samples, extra=()):
     return report
 
 
-def run_tests(top):
-    settings, *_ = plan_settings(top, "is", 1)
-    env = dict(os.environ, CWORLD_PREFIX=settings["cworld"], IS_PARITY_REQUIRED="1", PYTHONDONTWRITEBYTECODE="1",
-               PATH=f"{settings['snaphic']}/bin:{os.environ['PATH']}")
-    parity = "test/cworld_is/test_is_banded.py"
-    groups = {"parity": [parity], "cworld_is": ["test/cworld_is", "test/multiscale", f"--ignore={parity}"],
-              "benchmark": ["test/benchmark_p0"],
-              "workflow": ["test/is_boundary", "test/is_change", "test/locus_heatmap"]}
-    running = {name: subprocess.Popen([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
-                                       *arguments], cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, text=True) for name, arguments in groups.items()}
-    result = {}
-    for name, process in running.items():
-        text = process.communicate()[0]
-        print(text)
-        lines = text.splitlines()
-        result[name] = {"exit_code": process.returncode, "last_line": lines[-1] if lines else "",
-                        "failed": [line for line in lines if line.startswith(("FAILED", "ERROR"))][:40]}
-    return {"ok": all(entry["exit_code"] == 0 for entry in result.values()), **result}
+def compare_crop(out, sample):
+    # Perl wrote each bedGraph in work/dDISTANCE; is_parity.py moved it.
+    return compare_is(out / "perl", out / "banded", [sample], ["--reference-moved-from", f"{out}/work/d{{distance}}"])
 
 
 def dry_run_text(code, work):
@@ -253,9 +262,7 @@ def crop(top, region):
     python, chrom = f"{settings['cworld']}/bin/python", r2_run.CHROM
     out = top / "crops" / region
     cool, sample, name = out / "crop.cool", f"{CROP}_{region}", f"{CROP}_{region}__{chrom}"
-    cworld_is = yaml.safe_load((ROOT / "config/config.yaml").read_text())
-    from cworld_is_config import parse_cworld_is_settings
-    parsed = parse_cworld_is_settings(cworld_is)
+    parsed = is_settings()
     distances = [str(d) for d in parsed.is_distances_bp]
     env = dict(r2_run.environment(dict(settings, outdir=str(top)), "is"), CWORLD_PREFIX=settings["cworld"])
     parity = [python, "-B", str(ROOT / "test/cworld_is/is_parity.py")]
@@ -280,7 +287,7 @@ def crop(top, region):
         run([python, "-B", ROOT / "scripts/convert_cworld_IS_to_meltron_IS.py", "--sample", sample, "--chroms", chrom,
              "--manifests", manifest, "--outdir", out / side, "--is-distances", ",".join(distances),
              "--expected-bin-size", parsed.source_resolution_bp, "--log", out / f"{side}_merge.log"])
-    result["comparison"] = compare_is(out / "perl", out / "banded", [sample])
+    result["comparison"] = compare_crop(out, sample)
     result["ok"] = result["comparison"]["identical"]
     return result
 
@@ -289,6 +296,7 @@ def full(top):
     out = top / "full"
     settings, _, _, source = plan_settings(out, "is", JOBS["full"][0])
     _, usage = timed(lambda: r2_run.snakemake(settings, "is", f"is_{FULL}", [out / f"IS/{FULL}/{FULL}_IS.tsv"]))
+    check_output_root(out, "banded")
     log = f"benchmark/compute_IS/{FULL}__{r2_run.CHROM}_compute_IS.tsv"
     old, new = benchmark_row(source / log), benchmark_row(out / log)
     speedup = float(old["s"]) / float(new["s"])
@@ -298,48 +306,188 @@ def full(top):
             "rule_max_rss_mb": {"r2": old["max_rss"], "banded": new["max_rss"]}, "comparison": comparison}
 
 
+def pair_files(entry):
+    """Every file the pair job makes, from the rules' output names: (relative paths, their folders)."""
+    files, chrom, scales = [], r2_run.CHROM, [f"window_scales/r4000/{scale}" for scale in r2_run.SCALES]
+    for sample in (entry["sample_a"], entry["sample_b"]):
+        name = f"{sample}/{sample}__{chrom}"
+        files += [f"expected/{name}_cooltools.tsv", f"expected/{name}_expected.npz", f"oe/{name}_oe.npz"]
+        files += [f"{scale}/windows/{name}_{kind}" for scale in scales for kind in (
+            "gap_filled.h5", "gaps.tsv", "gaussian.h5", "ln_oe.h5", "window_qc.tsv", "zscore.h5")]
+    pair_id = entry["pair_id"]
+    files += [f"{scale}/window_compare/{pair_id}/{pair_id}_{kind}.tsv" for scale in scales
+              for kind in ("covariates", "gaussian_metrics", "tw", "window_pair_metrics")]
+    return files, sorted({str(Path(file).parent) for file in files})
+
+
+def compare_pair(source, out, entry):
+    expected, folders = pair_files(entry)
+    files, differences = compare_files(source, out, expected, folders)
+    return {"files_expected": len(expected), "files_compared": files, "files_different": len(differences),
+            "differences": dict(list(differences.items())[:60])}
+
+
 def pair(top):
     out = top / "pair"
     settings, pairs, _, source = plan_settings(out, "pair", JOBS["pair"][0])
     entry = next(p for p in pairs if p["pair_id"] == PAIR)
     targets = [r2_run.pair_file(out, scale, entry) for scale in r2_run.SCALES]
     _, usage = timed(lambda: r2_run.snakemake(settings, "pair", f"pair_{PAIR}", targets))
-    folders = [f"{kind}/{entry[key]}" for kind in ("expected", "oe") for key in ("sample_a", "sample_b")]
-    for scale in r2_run.SCALES:
-        folders += [f"window_scales/r4000/{scale}/windows/{entry[key]}" for key in ("sample_a", "sample_b")]
-        folders.append(f"window_scales/r4000/{scale}/window_compare/{PAIR}")
-    files, differences = compare_folders(source, out, folders)
-    return {"ok": files > 0 and not differences, "workflow": usage, "files_compared": files,
-            "files_different": len(differences), "differences": dict(list(differences.items())[:60]),
+    comparison = compare_pair(source, out, entry)
+    return {"ok": not comparison["files_different"], "workflow": usage, **comparison,
             "r2_median_of_12_cores": {"wall_s": 1170, "peak_mib": 15399}}
+
+
+# ── second look, after the review: nothing is computed again ─────────────────
+
+def write_summary(top, name, result):
+    (top / "summary" / f"{name}.json").write_text(json.dumps(result, indent=1) + "\n")
+
+
+def recheck_is(top):
+    """The outputs of `full` and of the crops, judged by the comparison program of this commit."""
+    old = top.parent / "stage_a"
+    *_, source = plan_settings(old, "is", 1)
+    result = {"full.recheck": compare_is(source, old / "full", [FULL])}
+    for region in ("start", "masked", "end"):
+        out = old / "crops" / region
+        result[f"crop_{region}.recheck"] = compare_crop(out, f"{CROP}_{region}")
+    for name, report in result.items():
+        write_summary(top, name, report)
+    return {"ok": all(report["identical"] for report in result.values()), **result}
+
+
+def recheck_pair(top):
+    old = top.parent / "stage_a"
+    finished = json.loads((old / "summary/pair.json").read_text())
+    if "workflow" not in finished:
+        raise RuntimeError(f"the pair job did not finish its workflow: {finished.get('error')}")
+    _, pairs, _, source = plan_settings(old, "pair", 1)
+    comparison = compare_pair(source, old / "pair", next(p for p in pairs if p["pair_id"] == PAIR))
+    return {"ok": not comparison["files_different"], **comparison}
+
+
+def outcomes(report, file):
+    """{test: [passed, skipped, failed or error, message]} from a JUnit report"""
+    found = {}
+    for test in ElementTree.parse(report).iter("testcase"):
+        bad = [child for child in test if child.tag in ("failure", "error")]
+        status = {"failure": "failed", "error": "error"}[bad[-1].tag] if bad else \
+            "skipped" if test.find("skipped") is not None else "passed"
+        key = f"{file}::{test.get('classname', '')}::{test.get('name')}"
+        if key not in found or status in ("failed", "error"):
+            found[key] = [status, bad[-1].get("message", "")[:300] if bad else ""]
+    return found
+
+
+def suite(top, side):
+    """The older tests, one pytest process per file, in a tree of `side`. They wait for the disk about half of the time,
+    so there are two processes per core.
+
+    Both trees lie under the project folder: some tests look for its .snakemake/conda in the folders above them.
+    """
+    tree, (cores, _, _) = top / "plan" / side, FIX_JOBS[f"suite_{side}"]
+    settings, *_ = plan_settings(top, "is", 1)
+    env = dict(os.environ, CWORLD_PREFIX=settings["cworld"], IS_PARITY_REQUIRED="1", PYTHONDONTWRITEBYTECODE="1",
+               OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", PATH=f"{settings['snaphic']}/bin:{os.environ['PATH']}",
+               SNAP_CODE_PROVENANCE=str(top / "plan" / f"{side}.provenance.json"))
+    files = [path for folder in SUITE for path in sorted((tree / "test" / folder).glob("test_*.py"))]
+    tests, seconds, lock = {}, {}, threading.Lock()
+
+    def save(complete):
+        write_summary(top, f"suite_{side}", {"complete": complete, "files": len(files), "files_done": len(seconds),
+                                             "seconds": seconds, "tests": dict(sorted(tests.items()))})
+
+    def run(path, scratch):
+        file, start = str(path.relative_to(tree)), time.monotonic()
+        report = scratch / f"{path.parent.name}_{path.stem}.xml"
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
+                               f"--basetemp={report.with_suffix('')}", f"--junitxml={report}", file], cwd=tree, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        found = outcomes(report, file) if report.exists() else {}
+        if done.returncode not in (0, 1) or not found:
+            found[f"{file}::whole file"] = ["error", f"pytest exit code {done.returncode}: {done.stdout[-300:]}"]
+        with lock:
+            print(f"== {file}\n{done.stdout[-6000:]}", flush=True)
+            tests.update(found)
+            seconds[file] = round(time.monotonic() - start, 1)
+            save(False)
+    with tempfile.TemporaryDirectory(prefix="perf_suite_") as scratch, ThreadPoolExecutor(2 * cores) as pool:
+        list(pool.map(lambda path: run(path, Path(scratch)), files))
+    save(True)
+    sides = [top / "summary" / f"suite_{name}.json" for name in ("before", "after")]
+    if all(path.exists() and json.loads(path.read_text())["complete"] for path in sides):
+        before, after = (json.loads(path.read_text())["tests"] for path in sides)
+        write_summary(top, "suite_comparison", compare_suites(before, after))
+    return {"ok": True, "tests": len(tests), "not_passed": sum(s in ("failed", "error") for s, _ in tests.values())}
+
+
+def compare_suites(before, after):
+    """Names, not counts. `ok`: nothing fails that passed before, no test is gone, no new test fails."""
+    bad = [{name for name, (status, _) in tests.items() if status in ("failed", "error")} for tests in (before, after)]
+    shared = before.keys() & after.keys()
+    changed = {name: [before[name][0], *after[name]] for name in sorted(shared) if before[name][0] != after[name][0]}
+    worse = sorted((bad[1] - bad[0]) & shared)
+    new_bad, gone = sorted(bad[1] - shared), sorted(before.keys() - shared)
+    return {"ok": not (worse or new_bad or gone), "tests": [len(before), len(after)], "bad": [len(b) for b in bad],
+            "bad_in_both": {name: before[name][0] for name in sorted(bad[0] & bad[1])},
+            "only_after_is_bad": worse, "only_before_is_bad": sorted((bad[0] - bad[1]) & shared),
+            "changed_status": changed, "new_tests": len(after.keys() - shared), "new_tests_bad": new_bad, "gone": gone}
+
+
+def prepare_fix(top):
+    """Trees of the base and of HEAD, and a third one the jobs run from, all without git."""
+    if r2_run.git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("commit every change first; the jobs run a copy of HEAD")
+    top = top / "stage_a_fix"
+    if top.exists():
+        raise FileExistsError(top)
+    for folder in ("logs", "summary", "tmp"):
+        (top / folder).mkdir(parents=True)
+    head = r2_run.git("rev-parse", "HEAD")
+    for folder, commit in (("plan/before", BASE), ("plan/after", head), ("code", head)):
+        (top / folder).mkdir(parents=True)
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit], check=True, capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(top / folder)], input=archive, check=True)
+        for record in [top / f"{folder}.provenance.json"] + ([top / r2_run.PROVENANCE] if folder == "code" else []):
+            record.write_text(json.dumps({"commit": commit, "uncommitted_changes": False}) + "\n")
+    prepare_full(top)
+    print(f"[INFO] prepared {top}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "submit", "collect", *JOBS])
-    parser.add_argument("names", nargs="*", help="for submit: jobs, all by default")
+    parser.add_argument("command", choices=["prepare", "prepare_fix", "submit", "collect", *JOBS, *FIX_JOBS])
+    parser.add_argument("names", nargs="*", help="for submit: jobs")
     parser.add_argument("--top", type=Path, required=True, help="output folder of round 1")
     args = parser.parse_args()
     top = args.top.absolute()
     if args.command == "prepare":
         return prepare(top)
+    if args.command == "prepare_fix":
+        return prepare_fix(top)
     if args.command == "submit":
-        return submit(top, args.names or list(JOBS))
+        return submit(top, args.names)
     if args.command == "collect":
         return collect(top)
     if socket.gethostname().startswith("cli"):
         raise RuntimeError("this is a login node; use submit")
-    top, start = top / "stage_a", time.monotonic()
+    top, start = top / ("stage_a_fix" if args.command in FIX_JOBS else "stage_a"), time.monotonic()
     try:
         if args.command.startswith("crop_"):
             result = crop(top, args.command.removeprefix("crop_"))
+        elif args.command.startswith("suite_"):
+            result = suite(top, args.command.removeprefix("suite_"))
         else:
-            result = {"tests": run_tests, "plan": plan, "full": full, "pair": pair}[args.command](top)
+            result = {"plan": plan, "full": full, "pair": pair, "recheck_is": recheck_is, "recheck_pair": recheck_pair,
+                      "recheck_plan": plan,
+                      "full_again": full}[args.command](top)
     except Exception as error:
         result = {"ok": False, "error": f"{type(error).__name__}: {error}"[-3000:]}
     result = {"job": args.command, "host": socket.gethostname(), **result,
               "job_wall_s": round(time.monotonic() - start, 1)}
-    (top / "summary" / f"{args.command}.json").write_text(json.dumps(result, indent=1) + "\n")
+    # The suites keep their own file, with the outcome of every test.
+    write_summary(top, f"{args.command}.job" if args.command.startswith("suite_") else args.command, result)
     print(json.dumps(result, indent=1))
     return 0 if result["ok"] else 1
 
