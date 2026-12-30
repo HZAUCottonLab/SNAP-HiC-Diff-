@@ -70,6 +70,7 @@ smoothing:
 # ============================================================================
 parallel:
   threads_per_job: 80          # Threads per compute job (passed to joblib)
+  # single_thread_blas: true   # one BLAS/OpenMP thread per process; off when absent
 
 
 # ============================================================================

@@ -16,6 +16,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(workflow.snakefile))
 import sys
 
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
+from blas_threads import command_prefix
 from cworld_is_config import parse_cworld_is_settings
 from is_boundary_config import parse_is_boundary_settings
 from knn_screen import parse_candidate_screen
@@ -25,6 +26,8 @@ from tad_config import TadConfigError, parse_tad_settings
 from window_scale_config import build_window_scales
 
 config = normalize_heatmap_cli(config, workflow.config_settings.config)
+if command_prefix(config):
+    shell.prefix(command_prefix(config))
 CWORLD_IS = parse_cworld_is_settings(config)
 CANDIDATE_SCREEN = parse_candidate_screen(config)
 TAD = parse_tad_settings(config)
