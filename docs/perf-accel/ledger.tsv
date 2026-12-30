@@ -79,3 +79,31 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43879919	round 2: is git installed on agent-ARM-35? (no, so the exit code is not 0)	1	1	60	0.02	0.000	FAILED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-35.log
 43879920	round 2: is git installed on agent-ARM-40? (yes, 2.33.0)	1	1	60	0.02	0.000	SUCCEEDED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-40.log
 43880106	round 2 rest_2_tail (the other 30 files of rest_2)	2	10	1500	0.83	0.053	SUCCEEDED	outputs/perf_accel_round2/validation_rest_tail/logs/rest_2_tail_43880106.log
+43880215	round 2, independent review (Codex): comparison of all A01 files	4	20	7650	8.50	1.760	SUCCEEDED	outputs/perf_accel_round2/review_codex/audit_43880215.log
+43880216	round 2, independent review (Codex): cases, faults, readers	2	10	2700	1.50	0.029	SUCCEEDED	outputs/perf_accel_round2/review_codex/checks_43880216.log
+43880812	round 2 review fixes: file locks between two nodes, side a	1	2	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round2/dev/lock_probe/lock_a_43880812.log
+43880813	round 2 review fixes: file locks between two nodes, side b	1	2	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round2/dev/lock_probe/lock_b_43880813.log
+43880838	round 2 review fixes: new tests before the fix (failures expected); n_gaps of the 320 gap tables of r2	3	15	600	0.50	0.079	FAILED	outputs/perf_accel_round2/dev/gw_red3_43880838.log
+43880856	round 2 review fixes: new tests (1 failure and 4 errors, wrong tests, fixed)	3	15	900	0.75	0.067	FAILED	outputs/perf_accel_round2/dev/gw_green1_43880856.log
+43880863	round 2 review fixes: new and related tests, all 184 pass	3	15	900	0.75	0.068	SUCCEEDED	outputs/perf_accel_round2/dev/gw_green2_43880863.log
+43880864	round 2 review fixes: new tests against the old code (failures expected)	2	10	900	0.50	0.045	FAILED	outputs/perf_accel_round2/dev/gw_red4_43880864.log
+43880892	round 2 review fixes: new tests against the old code, test of two writers corrected (failures expected)	1	5	600	0.17	0.010	FAILED	outputs/perf_accel_round2/dev/gw_red5_43880892.log
+43880891	round 2 review fixes: the reviewer's cases on c4cc003	1	5	900	0.25	0.007	SUCCEEDED	outputs/perf_accel_round2/dev/codex_cases/cases_43880891.log
+43880889	round 2 review fixes: the programs on two nodes and one target, side a	1	5	900	0.25	0.048	SUCCEEDED	outputs/perf_accel_round2/validation_final/logs/two_nodes_a_43880889.log
+43880890	round 2 review fixes: the programs on two nodes and one target, side b	1	5	900	0.25	0.048	SUCCEEDED	outputs/perf_accel_round2/validation_final/logs/two_nodes_b_43880890.log
+43880923	round 2 review fixes: the reviewer's cases on 33b673c	1	5	600	0.17	0.007	SUCCEEDED	outputs/perf_accel_round2/dev/codex_cases_v2/cases_43880923.log
+43880908	round 2 on 33b673c: steps_L319	3	15	1200	1.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/steps_L319_43880908.log
+43880909	round 2 on 33b673c: steps_H1409	3	15	1200	1.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/steps_H1409_43880909.log
+43880910	round 2 on 33b673c: steps_L227	3	15	1200	1.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/steps_L227_43880910.log
+43880911	round 2 on 33b673c: steps_L158	3	15	1200	1.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/steps_L158_43880911.log
+43880912	round 2 on 33b673c: rest_1	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_1_43880912.log
+43880913	round 2 on 33b673c: rest_2	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_2_43880913.log
+43880914	round 2 on 33b673c: rest_3	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_3_43880914.log
+43880915	round 2 on 33b673c: rest_4	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_4_43880915.log
+43880916	round 2 on 33b673c: rest_5	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_5_43880916.log
+43880917	round 2 on 33b673c: rest_6	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_6_43880917.log
+43880918	round 2 on 33b673c: rest_7	3	15	2400	2.00		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/rest_7_43880918.log
+43880919	round 2 on 33b673c: pair	4	20	2400	2.67		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/pair_43880919.log
+43880920	round 2 on 33b673c: plan	1	5	600	0.17	0.009	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/plan_43880920.log
+43880921	round 2 on 33b673c: suite_before	3	15	3000	2.50		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/suite_before_43880921.log
+43880922	round 2 on 33b673c: suite_after	3	15	3000	2.50		SUBMITTED	outputs/perf_accel_round2/validation_v2/logs/suite_after_43880922.log
