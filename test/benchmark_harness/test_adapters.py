@@ -256,6 +256,80 @@ def test_the_run_record_must_belong_to_the_table(tmp_path, changes, message):
     assert message in error.value.reason
 
 
+def v31_loci(**changes):
+    """The same two boundary calls from caller v3.1; only the second one is above the threshold."""
+    table = v3_loci().drop(columns=["psi_m", "w_gap"])
+    return table.assign(locus_score=table["z_1d"], near_valid_share=1.0, nearest_masked_bins=9, call_threshold=5.0,
+                        called_default=[False, True, False, False, False, False]).assign(**changes)
+
+
+def test_v31_keeps_every_candidate_and_marks_the_default_calls():
+    calls, counts = snap_adapter.select(v31_loci(), 0.1, 0.05)
+    assert snap_adapter.caller_of(v31_loci()) == "v3_1_1d" and counts["calls"] == 2
+    assert calls["score"].tolist() == [4.0, 6.0] and calls["called_default"].tolist() == [False, True]
+    assert calls["called_default"].dtype == bool
+    for other in (loci(), v3_loci()):
+        assert snap_adapter.select(other, 0.1, 0.05)[0]["called_default"].all()
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"locus_score": 1.0}, "equal"), ({"called_default": True}, "call_threshold"), ({"called_default": "maybe"}, "boolean"),
+    ({"call_threshold": 4.0}, None), ({"call_threshold": [5.0, 5.5, 5, 5, 5, 5]}, "one threshold"), ({"psi_m": 1.0}, "psi_m"),
+])
+def test_v31_tables_that_cannot_come_from_the_caller_are_refused(changes, message):
+    if message is None:                     # strictly above: a score on the threshold is not a default call
+        assert snap_adapter.select(v31_loci(**changes), 0.1, 0.05)[0]["called_default"].tolist() == [False, True]
+        return
+    with pytest.raises(ValueError, match=message):
+        snap_adapter.select(v31_loci(**changes), 0.1, 0.05)
+    with pytest.raises(ValueError, match="no psi"):
+        snap_adapter.select(v31_loci(), 0.1, 0.05, "z_1d")
+
+
+def test_v31_units_are_the_bins_that_pass_the_gap_mask():
+    tracks = [{"chr1": np.random.default_rng(k).normal(size=(300, 10))} for k in range(2)]
+    gap = {"chr1": [[150 * 4000, 151 * 4000]]}
+    units, counts = snap_adapter.guarded_units([snap_adapter.apply_mask(track, gap) for track in tracks], gap)
+    assert units["start"].tolist() == [x * 4000 for x in range(28, 272) if abs(x - 150) > 3]
+    wide = is_tracks.evaluable_units(*[snap_adapter.apply_mask(track, gap) for track in tracks])
+    assert counts["evaluable_4kb"] == len(wide) and counts["eligible_4kb"] == len(units) < len(wide)
+
+
+def v31_context(tmp_path, **changes):
+    """One v3.1 table with its record and insulation tables, as the runner hands them over."""
+    n, rng = 300, np.random.default_rng(4)
+    is_a = rng.normal(0, 0.02, size=(n, 10))
+    is_b = is_a.copy()
+    is_b[100] -= 0.8
+    rows = []
+    for name, values in (("a", is_a), ("b", is_b)):
+        pd.DataFrame({"chrom": "chr1", "viewpoint": np.repeat(np.arange(n) * 4000, 10), "IS_distance": np.tile(is_tracks.distances(), n),
+                      "IS": values.ravel()}).to_csv(tmp_path / f"{name}.tsv", sep="\t", index=False)
+    state = strength.summit_state(is_a, is_b, 100, *snap_adapter.direction_settings())
+    rows.append({"comparison": "c", "region_id": 0, "chrom": "chr1", "summit": 400000, "is_change_type": "ebmg_peak",
+                 "confidence_tier": "primary", **state, "locus_score": 6.0, "z_1d": 6.0, "summit_subbin_bp": 402000,
+                 "near_valid_share": 1.0, "nearest_masked_bins": 50, "call_threshold": 7.0, "called_default": False})
+    path = tmp_path / "c_is_change_loci.tsv"
+    pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
+    record = {**RECORD, "caller_mode": "v3_1_1d", "gate_mode": "1d_only", "outputs": {"x": hashlib.sha256(path.read_bytes()).hexdigest()}}
+    path.with_suffix(".ebmg.json").write_text(json.dumps({**record, **changes}))
+    return SimpleNamespace(chroms=["chr1"], chrom_sizes={"chr1": n * 4000}, parameters={
+        "snap_loci": path, "snap_is_a": tmp_path / "a.tsv", "snap_is_b": tmp_path / "b.tsv", "snap_commit": "abc"})
+
+
+def test_v31_result_reports_both_domains_and_has_no_ablation(tmp_path):
+    result = snap_adapter.run(v31_context(tmp_path))
+    own = result.parameters["v3_1_1d"]
+    assert (own["candidates"], own["default_calls"]) == (1, 0)
+    assert (own["units"]["evaluable_4kb"], own["units"]["eligible_4kb"]) == (250, 244)
+    with pytest.raises(ToolFailure, match="no psi"):
+        snap_adapter.run(v31_context(tmp_path), snap_adapter.ABLATION_TOOL)
+    with pytest.raises(ToolFailure, match="v3.1"):
+        snap_adapter.run(v31_context(tmp_path, caller_mode="v3_ebmg_gls"))
+    with pytest.raises(ValueError, match="gap mask"):
+        snap_adapter.run(v31_context(tmp_path, masked_bp={"chr1": [[412000, 416000]]}))
+
+
 def test_the_mask_of_the_caller_is_repeated_on_the_tracks():
     track = {"chr1": np.zeros((10, 2)), "chr2": np.zeros((3, 2))}
     masked = snap_adapter.apply_mask(track, {"chr1": [[0, 4000], [16000, 24000]], "chrX": [[0, 4000]]})
