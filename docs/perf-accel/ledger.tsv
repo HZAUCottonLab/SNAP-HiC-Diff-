@@ -53,3 +53,19 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43878500	pair control L227_rep1_vs_rep2	4	20	3000	3.33	1.906	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/L227_rep1_vs_rep2_43878500.log
 43878511	4 cores: selected tests (1 error, no git on the node)	1	4	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final_43878511.log
 43878512	4 cores: tests after the fix	1	4	300	0.08	0.007	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final2_43878512.log
+43879289	round 2 probe: sliding windows w25	4	20	600	0.67	0.236	SUCCEEDED	outputs/perf_accel_round2/dev/probe_w25_43879289.log
+43879290	round 2 probe: sliding windows w125	4	20	600	0.67	0.090	SUCCEEDED	outputs/perf_accel_round2/dev/probe_w125_43879290.log
+43879346	round 2: new tests before the code exists (failures expected)	1	4	300	0.08	0.003	FAILED	outputs/perf_accel_round2/dev/gw_red_43879346.log
+43879401	round 2: new and related tests (3 failures, wrong expectations in the tests, fixed)	4	16	600	0.67	0.117	FAILED	outputs/perf_accel_round2/dev/gw_g1_43879401.log
+43879418	round 2 steps_L319 (no code: prepare was killed on the login node)	4	20	900	1.00	0.000	FAILED	outputs/perf_accel_round2/validation/logs/steps_L319_43879418.log
+43879419	round 2 plan (no code, as above)	1	5	600	0.17	0.000	FAILED	outputs/perf_accel_round2/validation/logs/plan_43879419.log
+43879420	round 2: new tests (no code, as above)	2	8	600	0.33	0.000	FAILED	outputs/perf_accel_round2/dev/gw_g2_43879420.log
+43879430	round 2: new tests, all 109 pass	2	8	600	0.33	0.047	SUCCEEDED	outputs/perf_accel_round2/dev/gw_g2_43879430.log
+43879428	round 2 steps_L319	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L319_43879428.log
+43879429	round 2 plan	1	5	600	0.17	0.011	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/plan_43879429.log
+43879480	round 2 steps_H1409	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_H1409_43879480.log
+43879481	round 2 steps_L227	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L227_43879481.log
+43879482	round 2 steps_L158	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L158_43879482.log
+43879483	round 2 pair	4	20	2400	2.67		SUBMITTED	outputs/perf_accel_round2/validation1/logs/pair_43879483.log
+43879484	round 2 suite_before	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/suite_before_43879484.log
+43879485	round 2 suite_after	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/suite_after_43879485.log
