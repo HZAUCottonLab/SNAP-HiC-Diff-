@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.1.7
+  version: 1.2.0
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -25,6 +25,8 @@ contract:
     Caller v3_ebmg_gls was designed after the frozen HCT116 chr19 pilot had been read, including its null pair and
     the CTCF/RAD21, held-out ATA and direction results of all tools. Its chr19 numbers are diagnostic only; see
     tools.SNAP-HiC-Diff.v3_ebmg_gls.chr19_exposure and v3_confirmation.
+    Caller v3_1_1d was designed after all v1.1.6 results of Gate A and Gate B had been read. Every check on those data is a
+    regression check, never a confirmation; see v3_1_validation.
 
 claims:
   primary:
@@ -62,6 +64,7 @@ tools:
     caller_modes:
       v2_region_percentile: {status: default, ranking_score: "abs(delta_bs)"}
       v3_ebmg_gls: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
+      v3_1_1d: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
       rule: >-
         ranking_score and ranking_note above describe v2. One evaluation uses one caller for every comparison, split
         and null pair, and the unified tables state it in tool_version. v3 never replaces v2 before v3_confirmation.
@@ -94,6 +97,36 @@ tools:
         gate_effect: "psi 0.20 against psi = 1: calls at FPR 0.001 88/88 against 48/30, held-out ATA 0.370/0.267 against 0.385/0.349"
         reading: >-
           v3 stays below cooltools_delta_BS in AUPRC. The gate gives more calls at FPR 0.001 but a lower held-out ATA.
+    v3_1_1d:
+      specification: docs/benchmark/v3_1_1d_spec.md
+      implementation: scripts/ebmg_v31_caller.py, run by scripts/call_is_change_loci.py --caller-mode v3_1_1d
+      scope: calibrated default calls and a proximal gap mask on top of the peaks of v3 with gate_mode 1d_only
+      score: "locus_score = z_1d; no psi, no Meltron weight"
+      invariant: every kept peak has the position, direction and z_1d of v3 1d_only; v3.1 only removes peaks, after the peak search
+      location_source: meltron_silent
+      near_gap_guard:
+        core_radius_bins: 3
+        near_width_bins: 5
+        min_near_valid: 0.80
+        rule: >-
+          Bins x-3..x+3 must be unmasked in A and in B with a finite delta_bs, and at least 4 of the 5 nearest bins on each
+          side must be unmasked, beside the existing 6-25 bin rule. Only ICE weights and IS of the query are read, never a
+          blacklist, mappability, assembly gap or E4 track.
+        first_bin_from_a_chromosome_end: {mask_only_core: 3, full_rule: 28}
+      default_call:
+        alpha: 0.005
+        unit: evaluable 20 kb bin
+        deduplication: [chrom, bin_20kb]   # as resolution_tracks.unified_20kb, never per direction
+        threshold: "t_j = score number floor(alpha * U_j) + 1 of tuning pair j, 1.5 when it has fewer; t* = max(1.5, max_j t_j)"
+        called_default: "z_1d > t*, strictly"
+        min_tuning_pairs: 3
+        tuning_outlier_guard: {statistic: "max_j t_j / median_j t_j", abort_above: 1.35}
+        admission: every tuning pair needs a pass of scripts/pair_qc.py on the same matrices
+        no_match: species, protocol, D_star or location_source differ from the null file, then the run stops; never a fallback to 1.5
+      top_k_source: called_default, as for every tool; metrics_evaluator.operating_sets has no v3.1 path
+      not_changed_in_v3_1: [peak search floor and truncation of z_1d, variance scale of z_1d]
+      deferred_to_v3_2: [continuous ranking, variance calibration per pair with S6, silent centre without Meltron, Snakemake workflow]
+      ablation: SNAP-HiC-Diff_1D does not apply; the caller has no psi
   SNAP-HiC-Diff_1D:
     role: ablation_baseline
     native_unit: boundary_point
@@ -540,6 +573,9 @@ candidate_gate:
     method_choice: fixed by calibrate before a query is read
     min_null_pairs: 21  # fewer pairs, a failed leave-one-out gate or a missing pair make a result provisional
     null_pairs: config/confirmatory_null_pairs.tsv
+    called_default_isolation: >-
+      locus_fdr.py never reads called_default. Its input is the 20 kb table with every eligible candidate, whatever the
+      default call threshold is.
     score_column:
       v2_region_percentile: abs(delta_bs), without --score-column
       v3_ebmg_gls: --score-column locus_score for the main track, or the 1d_only run for the ablation
@@ -625,6 +661,73 @@ v3_confirmation:
       thresholds: {min_call_gain: 0.20, min_auprc_change: -0.01, e3_margin: -0.05}
       per_fold_thresholds: {min_call_gain: 0.0, min_auprc_change: -0.02}
       otherwise: gate_mode 1d_only (psi = 1)
+
+v3_1_validation:
+  status: locked in v1.2.0, approved by the owner before any v3.1 run on real data
+  rule: rules, constants and pass conditions may not change after a v3.1 result has been read
+  null_call_rate: {max: 0.010, statistic: point estimate, also_report: exact calls and units with the 95% interval of ata.bootstrap}
+  retention:
+    el_u1_over_m0_4kb: "4 kb bins that pass the full rule / 4 kb bins that ICE kept in A and in B; report only"
+    el_u1_over_evaluable_4kb: "4 kb bins that pass the full rule / 4 kb bins evaluable in v3 1d_only; report only"
+    eligible_over_evaluable_20kb: "20 kb bins with at least one such 4 kb bin, numerator and denominator alike; must be >= 0.85"
+  pair_qc:
+    implementation: scripts/pair_qc.py, which imports no caller
+    applies_to: replicate pairs of one condition; never treatment against control, whose P(s) may change for real
+    limits:
+      status: provisional    # written before any pair was measured; may be set once more before a v3.1 result is read
+      max_decay_log2: 0.50
+      max_cis_fraction_difference: 0.10
+      max_one_sided_mask_fraction: 0.05
+    exclusion_list:
+      columns: [pair_id, evidence, reason, source, decided_on]
+      evidence: [structure_qc, contact_qc, metadata]
+      rule: a pair may never be excluded for its scores, peak count, t_j or leave-one-out result
+  cotton:
+    status: pending_mainline_qc
+    pending: {calibration_pairs: 24, tuning_pairs: 6, confirmation_comparison: H1398_vs_L134}
+    reason: >-
+      The two-model QC of the mainline found inversions that differ between replicates on A08 and A01 in L319, L230, L158,
+      L201, L211 and L134. No cotton pair list is locked, and nothing runs, before the whole-genome replicate QC is finished.
+    forbidden: >-
+      Tuning a threshold, capping a score or changing the kernel or guard to suppress the spike of L319 (HC04_A08,
+      z_1d = 90.10, on a confirmed inversion breakpoint). The exclusion list is the only route.
+    locus_fdr: no locus-level FDR claim in cotton; S6 is deferred to v3.2
+  gate_R:
+    role: regression on exposed data, never a confirmation
+    data: HCT116 RAD21, the chromosomes and folds of v3_confirmation.gate_B
+    checks:
+      R1: every kept peak equals its v3 1d_only peak (position, direction, abs(z difference) <= 1e-9) and every lost peak has a reason
+      R2: "A1_auprc in each fold >= v2 + 0.03 and >= v3 1d_only - 0.02"
+      R3: "calls at equal_fpr 0.001 in each fold >= 2.5 times v2"
+      R4: null_call_rate on HCT116_RAD21_UT_bio1_bio2
+      R5: "E4 observed / expected has a 95% CI lower bound <= 1.5 in every tier for default calls, top_200 and equal_fpr 0.005, in both evaluable domains"
+      R6: "retention.eligible_over_evaluable_20kb >= 0.85; the two 4 kb fractions are reported beside it"
+      R7: "top_200 boundary ATA, paired difference from v2, has a 95% CI lower bound >= -0.03"
+    evaluable_domains: [v3_1, v3_1d]
+    S6: deferred to v3.2
+  gate_U1:
+    role: unexposed null confirmation
+    pairs: [K562_bio1_bio2, HAP1_bio2_bio3]
+    cis_contacts: 110000000
+    null_parameters_from: the pairs of v3_confirmation.gate_B, thinned to the same depth and fitted separately
+    checks: [null_call_rate for each pair, R5 on the default calls, R6]
+    limit: confirms the calibration at 110M only, not t* at 300M
+  gate_U2:
+    role: unexposed differential confirmation
+    status: waiting for the download, accessions are registered here before any result is opened
+    data: 4DN mESC CTCF-AID replicates of Nora et al. 2017, at least two biological replicates per condition
+    null_parameters_from: at least 3 external mm10 replicate pairs of the same protocol, no CTCF-AID library
+    chromosomes: [chr2]
+    chromosome_choice: >-
+      One autosome, not the whole genome. chr2 has 2748 ES-Bruce4 CTCF IDR peaks (ENCFF533APC) against 2175 on the longer chr1, and
+      chr1 already serves the competitor stress test on mESC CTCF Micro-C. No contact matrix or call was read for this choice, and
+      it may not change after a result has been read.
+    min_cobound_boundaries: 100   # fewer CTCF+RAD21 boundaries: A1_auprc is not judged; the chromosome does not change
+    depth: cis contacts of chr2, scope per_chrom, thinned to the shallowest matrix used
+    disclosure: the direction rule was derived after merged mESC CTCF Hi-C had been seen; no v3 or v3.1 result on these replicates exists
+    checks: ["A1_auprc in each fold >= v2 + 0.03", null_call_rate on the untreated replicates, R5, "top_200 ATA as in R7"]
+    must_report: paired differences from cooltools_delta_BS in A1_auprc, equal_fpr 0.001 and 0.005 calls and top_200 ATA, with 95% CI
+  replaces_v2_when: gate_R, gate_U1 and gate_U2 all pass; until then v2 stays the default
 
 background:
   status: locked
@@ -1073,3 +1176,14 @@ changelog:
       pairs. replace_v2.i and B2 hold in each fold; B2 now asks for A1_auprc >= v2 + 0.03, not only above v2. keep_psi.ii
       uses the two-fold mean and allows no regression in a single fold. E3 uses the two-fold mean with one joint block
       bootstrap. Written before any v3 run on Gate A or Gate B data. No code, call or score changes.
+  - version: 1.2.0
+    date: 2026-12-30
+    approved_by: owner, by dispatch of task_edb81255cf3b
+    note: >-
+      Registers caller v3_1_1d (v3.1) beside v2 and v3 and locks v3_1_validation before any v3.1 run on real data. v3.1 keeps the
+      peaks and scores of v3 1d_only, removes those beside ICE gaps, and calls by default only above a threshold calibrated on
+      external tuning pairs (0.005 per 20 kb bin, deduplicated per chrom and bin, with pair QC and a max/median guard of 1.35).
+      It was designed after the v1.1.6 results had been read, so HCT116 and cotton serve as regression data only. Owner
+      decisions: U2 uses the CTCF-AID replicates of Nora et al. 2017 on chr2 only; every tool takes top_K from called_default;
+      cotton pair lists stay pending_mainline_qc; S6, the continuous ranking and variance calibration move to v3.2. v2 stays
+      the default. No call, threshold or score of v2, v3 or another tool changes, so no earlier table is invalidated.

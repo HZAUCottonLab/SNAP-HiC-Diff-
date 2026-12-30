@@ -79,11 +79,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_1_7():
+def test_the_contract_and_the_specification_are_both_v1_2_0():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.1.7"
-    assert "- 版本：1.1.7" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.0"
+    assert "- 版本：1.2.0" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -147,7 +147,7 @@ def test_v1_1_5_locks_match_the_code():
     from benchmark.run_pilot import ADAPTERS
     tools = CONTRACT["tools"]
     snap, ablation = tools["SNAP-HiC-Diff"], tools["SNAP-HiC-Diff_1D"]
-    assert set(snap["caller_modes"]) - {"rule"} == set(ebmg.CALLER_MODES)
+    assert set(snap["caller_modes"]) - {"rule", "v3_1_1d"} == set(ebmg.CALLER_MODES)
     assert snap["caller_modes"][ebmg.CALLER_V2]["status"] == "default" and ebmg.CallerSettings().mode == ebmg.CALLER_V2
     v3 = snap["v3_ebmg_gls"]
     constants = v3["constants"]
@@ -195,6 +195,29 @@ def test_v1_1_6_confirmation_gates_are_locked(rows):
     assert folds["replace_v2_and_B2"].startswith("Per fold") and folds["keep_psi_ii"].startswith("Two-fold mean")
     assert "0.03 in each fold" in human["checks"]["B2"] and "two-fold mean" in folds["E3"]
     assert keep["otherwise"].startswith("gate_mode 1d_only") and "does not block" in plan["external_replication"]["role"]
+
+
+def test_v1_2_0_locks_the_plan_of_v3_1():
+    snap, plan = CONTRACT["tools"]["SNAP-HiC-Diff"], CONTRACT["v3_1_validation"]
+    v31, human = snap["v3_1_1d"], CONTRACT["v3_confirmation"]["gate_B"]
+    assert snap["caller_modes"]["v3_1_1d"]["status"] == "candidate, unconfirmed" and (REPO / v31["specification"]).is_file()
+    # No cotton list is locked, and the spike of a sample may not shape the caller.
+    cotton = plan["cotton"]
+    assert cotton["status"] == "pending_mainline_qc"
+    assert cotton["pending"] == {"calibration_pairs": 24, "tuning_pairs": 6, "confirmation_comparison": "H1398_vs_L134"}
+    assert "capping a score" in cotton["forbidden"] and "L319" in cotton["forbidden"] and "90.10" in cotton["forbidden"]
+    # Every tool takes top_K from its default calls, and one unit counts once.
+    assert v31["top_k_source"].startswith("called_default")
+    assert v31["default_call"]["deduplication"] == ["chrom", "bin_20kb"]
+    assert "never reads called_default" in CONTRACT["candidate_gate"]["locus_level_confirmation"]["called_default_isolation"]
+    # U2 is one chromosome that was fixed beforehand; its null and U1 share nothing with the query.
+    assert plan["gate_U2"]["chromosomes"] == ["chr2"] and plan["null_call_rate"]["max"] == 0.010
+    registered = {pair["id"]: pair["exclusion_unit"] for pair in HUMAN["registered_pairs"]}
+    tuning = {registered[name] for name in human["null_parameters_from"]}
+    assert not tuning & {registered[name] for name in plan["gate_U1"]["pairs"]}
+    depths = {pair["id"]: min(pair["cis_contacts_m"]) for pair in HUMAN["registered_pairs"]}
+    assert all(depths[name] * 1e6 >= plan["gate_U1"]["cis_contacts"] for name in plan["gate_U1"]["pairs"])
+    assert "S6" in plan["gate_R"] and "v3.2" in plan["gate_R"]["S6"]
 
 
 def test_the_human_tuning_table_is_the_null_of_gate_b(rows):
