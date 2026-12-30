@@ -196,15 +196,20 @@ def call(accession, p1, p2, kind="++/--", probability=0.99, chrom="HC04_A08", re
 
 
 def test_merging_calls_into_loci_and_events():
-    loci = qc.merge_calls([
+    calls = [
         call("L319", 49_556_000, 64_186_000), call("H1396", 49_560_000, 64_180_000, "--", resolution=10_000),
         call("L319", 78_226_000, 96_444_000, "++"), call("H1396", 78_220_000, 96_440_000, "--"),
-        call("L021", 64_250_000, 70_000_000, "+-"), call("L021", 5_000_000, 9_000_000, probability=0.6)],
-        gaps=[("HC04_A08", 70_050_000)])
+        call("L021", 64_250_000, 70_000_000, "+-"), call("L021", 5_000_000, 9_000_000, probability=0.6)]
+    gaps = [("HC04_A08", 70_050_000)]
+    loci = qc.merge_calls(calls, gaps)
+    # The third locus is a tie in resolution and probability, so the smaller pos1 represents it, in any row order.
     assert loci[["pos1", "junctions", "n_callers"]].values.tolist() == [
-        [49_556_000, "++/--", 2], [64_250_000, "+-", 1], [78_226_000, "++/--", 2]]
+        [49_556_000, "++/--", 2], [64_250_000, "+-", 1], [78_220_000, "++/--", 2]]
+    assert loci.equals(qc.merge_calls(calls[::-1], gaps))
     assert loci.event[0] == loci.event[1] != loci.event[2]
     assert loci.known.tolist() == [True, True, True] and loci.near_gap.tolist() == [False, True, False]
+    surer = qc.merge_calls([call("L319", 78_226_000, 96_444_000, probability=0.999), call("H1396", 78_220_000, 96_440_000)])
+    assert surer.pos1.tolist() == [78_226_000]          # probability comes before position
 
 
 def test_reading_calls_checks_the_coordinates(tmp_path):
@@ -282,6 +287,55 @@ def test_an_existing_result_is_not_overwritten(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["qc", "--outdir", str(tmp_path)])
     with pytest.raises(SystemExit, match="not empty"):
         qc.main()
+
+
+def test_partial_files_are_reused_and_passed_on(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir(), new.mkdir()
+    saved = dict(sums=np.ones((2, 6, 5, 5)), share=np.ones((2, 2)), weight=np.ones(9), total=7)
+    np.savez_compressed(old / "X_rep1.npz", key="k", **saved)
+    task = ("X_rep1", tmp_path / "no_matrix.mcool", None, str(new / "X_rep1.npz"), old)
+    sample, result, _ = qc.score_sample((*task, "k"))       # the matrix does not exist, so it cannot have been read
+    assert sample == "X_rep1" and result["total"] == 7 and result["sums"].shape == (2, 6, 5, 5)
+    assert [p.name for p in new.iterdir()] == ["X_rep1.npz"]
+    qc.score_sample((*task[:4], None, "k"))                 # the copy is enough for the next run
+    with pytest.raises(OSError):
+        qc.score_sample((*task, "another key"))
+
+
+def test_main_writes_every_file_after_scoring(tmp_path, monkeypatch):
+    """The path after scoring, with the real text and Excel inputs and simulated counts. It looks for crashes only."""
+    rng, genotypes, provenance = np.random.default_rng(6), {}, tmp_path / "code.json"
+
+    def score(task):
+        sample, targets = task[0], task[2]
+        null = targets.locus.str.startswith("NULL").to_numpy()
+        source = {"L319_rep2": "L230_rep1"}.get(sample, sample).split("_")[0]       # one swapped replicate
+        f = genotypes.setdefault(source, rng.integers(0, 2, len(targets)) * (source != "L128")) * ~null
+        share = np.ones((len(targets), 2))
+        share[0] = 0                                        # one locus is unmeasured everywhere
+        weight = np.where(np.random.default_rng(len(source)).random(3000) < 0.1, np.nan, rng.lognormal(0, 0.5, 3000))
+        return sample, dict(sums=np.rint(block_sums(f)), share=share, weight=weight, total=10**8), 0.0
+
+    class Serial:
+        def __init__(self, processes): pass
+        def __enter__(self): return self
+        def __exit__(self, *error): pass
+        def imap_unordered(self, function, tasks): return map(function, tasks)
+    provenance.write_text('{"commit": "%s", "uncommitted_changes": false}' % ("0" * 40))
+    monkeypatch.setenv(qc.VARIABLE, str(provenance))
+    monkeypatch.setattr(sys, "argv", ["qc", "--outdir", str(tmp_path / "out")])
+    monkeypatch.setattr(qc, "score_sample", score)
+    monkeypatch.setattr(qc, "Pool", Serial)
+    monkeypatch.setattr(qc, "synthetic_control", lambda: [qc.control("x", 0.0, "<= 1", True)])
+    monkeypatch.setattr(qc, "exit_code", lambda results: 0)
+    qc.main()
+    names = {p.name for p in (tmp_path / "out").iterdir()}
+    assert names >= {"REPORT.md", "provenance.json", "control_results.tsv", "control_pairs.tsv", "loci.tsv", "null_loci.tsv",
+                     "null_accessions.tsv", "null_locus_differences.tsv", "accession_verdicts.tsv", "locus_fractions.tsv",
+                     "flagged_accessions.tsv"}
+    verdicts = pd.read_csv(tmp_path / "out" / "accession_verdicts.tsv", sep="\t").set_index("accession")
+    assert len(verdicts) == 36 and verdicts.verdict_before_null_guard["L319"] == "discordant"
 
 
 def test_failed_and_not_evaluable_controls_are_separate_and_both_block():

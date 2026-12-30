@@ -31,9 +31,12 @@ fi
 [[ $# -eq 0 ]] || { echo "Usage: $0 [--prepare]" >&2; exit 2; }
 : "${SNAP_CODE_PROVENANCE:?run --prepare on the login node and submit the command it prints}"
 
+# dsub -aa passes the submitter's environment on, and its temporary directory may not exist on this node.
+unset TMPDIR TMP TEMP PYTHONPATH PYTHONHOME
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_MAX_THREADS=1
 export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HDF5_USE_FILE_LOCKING=FALSE
-export MPLCONFIGDIR="$(mktemp -d)"
+MPLCONFIGDIR="$(mktemp -d)"         # separate from export, which would hide a failure from set -e
+export MPLCONFIGDIR
 trap 'rm -rf -- "$MPLCONFIGDIR"' EXIT
 cd "$ROOT"
 echo "[INFO] $(date '+%F %T') on $(hostname)"

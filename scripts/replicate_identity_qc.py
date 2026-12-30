@@ -21,6 +21,7 @@ from multiprocessing import Pool
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -161,7 +162,10 @@ def read_calls(folder, sizes):
 
 
 def merge_calls(calls, gaps=()):
-    """Non-redundant loci; `event` joins the loci that share a breakpoint."""
+    """Non-redundant loci; `event` joins the loci that share a breakpoint.
+
+    The representative call of a locus has the finest resolution, then the highest probability. Ties go to the smallest
+    pos1, pos2 and accession name: an arbitrary choice, but one that does not depend on the order of the input rows."""
     groups = []
     for call in sorted(calls, key=lambda c: (c["resolution"], -c["probability"], c["chrom"], c["pos1"], c["pos2"],
                                              c["accession"])):
@@ -768,19 +772,23 @@ def real_controls(data, events, inflation):
 def score_sample(task):
     """One replicate; the result is saved at once so that a timeout loses only unfinished replicates."""
     sample, path, loci, target, resume, key = task
-    began = time.time()
+    began, temporary = time.time(), Path(target).with_suffix(".tmp.npz")
     for old in filter(None, (target, resume and Path(resume) / Path(target).name)):
         if Path(old).exists():
             with np.load(old) as saved:
-                if str(saved["key"]) == key:
-                    return sample, {k: saved[k] for k in ("sums", "share", "weight", "total")}, 0.0
+                if str(saved["key"]) != key:
+                    continue
+                result = {k: saved[k] for k in ("sums", "share", "weight", "total")}
+            if Path(old) != Path(target):           # so that this run can be resumed in turn
+                shutil.copyfile(old, temporary)
+                os.replace(temporary, target)
+            return sample, result, 0.0
     matrix = Matrix(path)
     sizes = read_fai()
     if any(sizes.get(c) != length for c, length in matrix.lengths.items()):
         raise ValueError(f"{path}: chromosome lengths differ from {FAI}")
     sums, share = matrix.score(loci)
     result = dict(sums=sums, share=share, weight=matrix.weight, total=matrix.total)
-    temporary = Path(target).with_suffix(".tmp.npz")
     np.savez_compressed(temporary, key=key, **result)
     os.replace(temporary, target)
     return sample, result, time.time() - began
