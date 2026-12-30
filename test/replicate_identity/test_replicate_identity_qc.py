@@ -1,0 +1,201 @@
+"""Unit tests of the replicate identity QC. They run inside its job, before any real data is read."""
+from pathlib import Path
+import sys
+import zipfile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import replicate_identity_qc as qc
+
+CHROM = np.repeat(["c1", "c2", "c3", "c4"], 5)
+
+
+def block_sums(f, depth=4000.0, far=0.05):
+    """Noise-free sums of loci with carrier fractions f"""
+    f = np.atleast_1d(f).astype(float)
+    total = np.zeros((len(f), 6))
+    total[:, qc.AV] = total[:, qc.CR] = far * depth
+    total[:, qc.BV] = total[:, qc.AR] = depth
+    total[:, qc.OV] = f * depth + (1 - f) * far * depth
+    total[:, qc.OR] = (1 - f) * depth + f * far * depth
+    return np.repeat(np.repeat(total[:, :, None, None] / 25, 5, axis=2), 5, axis=3)
+
+
+def decide(f1, f2, others=None, chrom=CHROM):
+    f1, f2 = np.asarray(f1, float), np.asarray(f2, float)
+    if others is None:
+        others = np.repeat((f1 < 0.5).astype(float)[:, None], 10, axis=1)
+    shift, var, p = qc.difference(f1, np.repeat(f1[:, None], 10, 1), f2, np.repeat(f2[:, None], 10, 1))
+    return qc.judge(f1, f2, var, p, chrom, others)
+
+
+def test_fraction_is_exact_without_noise_and_nan_when_unmeasured():
+    truth = np.array([0, 0.25, 0.5, 1])
+    sums, share = block_sums(truth), np.ones((4, 2))
+    f, left, v, s = qc.fractions(sums, share)
+    assert f == pytest.approx(truth) and v + s == pytest.approx(np.ones(4))
+    assert left.shape == (4, 10) and qc.jackknife(left) == pytest.approx(np.zeros(4), abs=1e-20)
+    share[0, 0] = 0.4
+    sums[1] /= 1000                         # too few expected contacts
+    sums[2, [qc.OV, qc.OR]] = 0             # neither junction has contacts, as in a deleted region
+    assert np.isnan(qc.fractions(sums, share)[0]).tolist() == [True, True, True, False]
+
+
+def test_verdicts():
+    base = np.tile([0, 0, 1, 1, 0.0], 4)
+    assert decide(base, base)["verdict"] == "consistent"
+    shifted = base.copy()
+    shifted[[0, 5]] = 0.5                   # c1 and c2
+    result = decide(base, shifted)
+    assert (result["verdict"], result["n_shifted_events"], result["n_shifted_chromosomes"]) == ("discordant", 2, 2)
+    one = base.copy()
+    one[[0, 1]] = 0.5                       # one chromosome is neither a pass nor a discordance
+    assert decide(base, one)["reason"] == "shift_on_one_chromosome_only"
+    assert decide(base, one)["verdict"] == "not_testable"
+
+
+def test_missing_evidence_is_never_a_pass():
+    base = np.tile([0, 0, 1, 1, 0.0], 4)
+    few = np.where(np.arange(20) < 4, base, np.nan)
+    assert decide(few, few)["reason"] == "too_few_informative_events"
+    assert decide(base, base, chrom=np.repeat("c1", 20))["verdict"] == "not_testable"
+    twins = np.repeat(base[:, None], 10, axis=1)        # nobody else differs, so no mixture could be seen
+    assert decide(base, base, others=twins)["reason"] == "detection_limit_too_high"
+    nothing = np.full(20, np.nan)
+    assert decide(nothing, nothing)["verdict"] == "not_testable"
+
+
+def test_weak_mixture_is_withheld_and_its_source_is_found():
+    rng = np.random.default_rng(1)
+    base, others = np.tile([0, 0, 1, 1, 0.0], 4), rng.integers(0, 2, (20, 10)).astype(float)
+    mixed = 0.85 * base + 0.15 * others[:, 3]
+    result = decide(base, mixed, others)
+    assert (result["verdict"], result["reason"]) == ("not_testable", "possible_low_level_mixture")
+    assert (result["best_source"], result["contaminated"]) == (3, "rep2")
+    assert result["mixture_fraction"] == pytest.approx(0.15)
+    assert decide(mixed, base, others)["contaminated"] == "rep1"
+
+
+def test_patterns():
+    rng = np.random.default_rng(2)
+    base, others = np.tile([0, 0, 1, 1, 0.0], 4), rng.integers(0, 2, (20, 10)).astype(float)
+
+    def found(f2):
+        shift, var, p = qc.difference(base, np.repeat(base[:, None], 10, 1), f2, np.repeat(f2[:, None], 10, 1))
+        result = qc.judge(base, f2, var, p, CHROM, others)
+        assert result["verdict"] == "discordant"
+        return qc.patterns(result, base, f2, var, p)
+    assert found(others[:, 3]) == ["sample_swap"]
+    half = found((base + others[:, 3]) / 2)
+    assert "bulk_mixture_with_panel_accession" in half and "single_heterozygous_plant" in half
+    uneven = base.copy()
+    uneven[[0, 1, 5, 6, 10, 11]] = [0.3, 0.9, 0.3, 0.9, 0.6, 0.3]
+    assert "residual_segregation" in found(uneven)
+
+
+def test_inflation_is_never_below_one():
+    z, mean = np.random.default_rng(3).normal(size=2000), np.r_[np.zeros(1000), np.ones(1000)]
+    low, high = qc.inflation_factors(z * np.r_[np.full(1000, 0.1), np.full(1000, 2.0)], np.ones(2000), mean)
+    assert low == 1 and high == pytest.approx(4, rel=0.25)
+
+
+def test_blend_hits_the_requested_contact_share():
+    rng = np.random.default_rng(4)
+    a, b = np.ceil(block_sums([0.0, 1.0], depth=50_000)), np.ceil(block_sums([1.0, 1.0], depth=100_000))
+    for fraction in (0.0, 0.25, 0.5):       # library b is twice as deep
+        f = qc.fractions(qc.blend(a, b, fraction, 1e6, 2e6, rng), np.ones((2, 2)))[0]
+        assert f == pytest.approx([fraction, 1], abs=0.02)
+
+
+def call(accession, p1, p2, kind="++/--", probability=0.99, chrom="HC04_A08", resolution=2000):
+    return dict(accession=accession, chrom=chrom, pos1=p1, pos2=p2, kind=kind, probability=probability, resolution=resolution)
+
+
+def test_merging_calls_into_loci_and_events():
+    loci = qc.merge_calls([
+        call("L319", 49_556_000, 64_186_000), call("H1396", 49_560_000, 64_180_000, "--", resolution=10_000),
+        call("L319", 78_226_000, 96_444_000, "++"), call("H1396", 78_220_000, 96_440_000, "--"),
+        call("L021", 64_250_000, 70_000_000, "+-"), call("L021", 5_000_000, 9_000_000, probability=0.6)],
+        gaps=[("HC04_A08", 70_050_000)])
+    assert loci[["pos1", "junctions", "n_callers"]].values.tolist() == [
+        [49_556_000, "++/--", 2], [64_250_000, "+-", 1], [78_226_000, "++/--", 2]]
+    assert loci.event[0] == loci.event[1] != loci.event[2]
+    assert loci.known.tolist() == [True, True, True] and loci.near_gap.tolist() == [False, True, False]
+
+
+def test_reading_calls_checks_the_coordinates(tmp_path):
+    header = "chrom1 pos1 chrom2 pos2 ++ +- -+ -- ++/-- +-/-+".split() + ["original resolution", "fine-mapped resolution"]
+    rows = [[c, int(p), c, int(p) + 1_000_000, 0, 1, 0, 0, 0, 0, 5000, 2000] for c, p in qc.KNOWN]
+    rows.append(["HC04_A01", 5_000_000, "HC04_A01", 7_000_000, 0, 0, 1, 0, 0, 0, 5000, 2000])
+    pd.DataFrame(rows, columns=header).to_csv(tmp_path / "X.SV_calls.txt", sep="\t", index=False)
+    calls, check = qc.read_calls(tmp_path, {"HC04_A01": 119_507_322, "HC04_A08": 126_387_757})
+    assert len(calls) == 7 and check["n_calls"] == 8 and min(check["calls_near_known_breakpoints"]) == 1
+    with pytest.raises(ValueError, match="not in L128 coordinates"):
+        qc.read_calls(tmp_path, {"HC04_A01": 119_507_322, "HC04_A08": 50_000_000})
+
+
+def test_locus_status_and_event_choice():
+    f = np.zeros((72, 5))
+    f[10:14] = 1
+    f[0:2, 1] = 1                           # both replicates of the reference carry locus 1
+    f[0, 2] = 1                             # one replicate only: contamination of the reference must stay visible
+    f[10:14, 3] = 0
+    v = np.where(f > 0.5, 1.0, 0.0)
+    loci = pd.DataFrame({"near_gap": [False] * 4 + [True], "event": [0, 0, 1, 2, 3]})
+    status = qc.classify_loci(loci, f, v, ["L128"] + [f"X{i}" for i in range(35)])
+    assert status.tolist() == ["used", "L128_carrier", "used", "not_polymorphic", "reference_gap"]
+    sums = np.ones((72, 5, 6, 5, 5))
+    assert qc.pick_events(loci, status == "used", f, sums).tolist() == [0, 2]
+
+
+def test_fingerprint_finds_mates_across_batches():
+    rng = np.random.default_rng(5)
+    absent = np.repeat(rng.random((3000, 12)) < 0.3, 2, axis=1)
+    batches = ["old", "new"] * 12
+    batch_effect = np.where(np.array(batches) == "old", 1, -1) * rng.normal(0, 0.5, (3000, 1))
+    weights = 2.0 ** (4 * absent + batch_effect + rng.normal(0, 0.3, (3000, 24)))
+    weights[rng.random(weights.shape) < 0.01] = np.nan
+    table = qc.fingerprint(weights, batches)
+    assert (table["rank"] == 1).all() and (table.rank_same_batch == 1).all()
+    swapped = weights[:, [0, 3, 2, 1, *range(4, 24)]]
+    assert (qc.fingerprint(swapped, batches).rank_same_batch[:4] > 1).all()
+
+
+def test_batches_come_from_the_library_table_and_mismatches_are_noted():
+    tables = {"old": {"L1A": 1000, "L2A": 500}, "new": {"L1B": 800, "L2B": 700}}
+    found = qc.library_batches(["L1_rep1", "L1_rep2", "L2_rep1", "L3_rep1"],
+                               {"L1_rep1": 1000, "L1_rep2": 800, "L2_rep1": 450, "L3_rep1": 1}, tables)
+    assert found["L1_rep1"] == ("old", "count matches") and found["L1_rep2"][0] == "new"
+    assert found["L2_rep1"][0] == "old" and found["L2_rep1"][1].startswith("by name only")
+    assert found["L3_rep1"][0] == "unknown"
+
+
+def test_xlsx_reader(tmp_path):
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    with zipfile.ZipFile(tmp_path / "a.xlsx", "w") as archive:
+        archive.writestr("xl/sharedStrings.xml", f"<sst {ns}><si><t>name</t></si></sst>")
+        archive.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>'
+                         '<c r="B1"><v>12</v></c><c r="C1" t="inlineStr"><is><t>L1A</t></is></c></row></sheetData></worksheet>')
+    assert list(qc.read_xlsx(tmp_path / "a.xlsx")) == [{"A": "name", "B": "12", "C": "L1A"}]
+
+
+def test_decay_curve_recovers_a_power_law():
+    d = np.maximum(np.arange(2000), 1.0)
+    curve = qc.smooth_decay(200 / d * 50, np.full(2000, 50.0))
+    assert curve[1:1500] == pytest.approx(200 / d[1:1500], rel=0.03)
+
+
+def test_an_existing_result_is_not_overwritten(tmp_path, monkeypatch):
+    (tmp_path / "REPORT.md").write_text("old")
+    monkeypatch.setattr(sys, "argv", ["qc", "--outdir", str(tmp_path)])
+    with pytest.raises(SystemExit, match="not empty"):
+        qc.main()
+
+
+def test_control_failure_is_reported():
+    assert qc.control("x", 0.5, "<= 0.1", False)["result"] == "FAIL"
+    assert qc.control("x", float("nan"), "<= 0.1", float("nan") <= 0.1)["result"] == "FAIL"
+    assert qc.control("x", 0.5, "reported", None)["result"] == "report"
