@@ -175,6 +175,7 @@ meltron:
     ids_divisor: 2
     chrom_job_threads: 2
     merge_job_threads: 2
+    # backend: banded          # reference (CWorld's Perl) when absent; docs/perf-accel/contract_is_v1.md
   # Meltron run parameters
   comparison_directions: [decondensation, condensation]  # run both per comparison
   cutoff_na: 0.5          # acceptable fraction of missing IS values per interval

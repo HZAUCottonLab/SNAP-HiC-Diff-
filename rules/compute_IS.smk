@@ -11,6 +11,11 @@
 CWORLD_IS_DISTANCES = tuple(str(distance) for distance in CWORLD_IS.is_distances_bp)
 CWORLD_IS_DISTANCES_CSV = ",".join(CWORLD_IS_DISTANCES)
 
+from cworld_is_backend import check_output_root, parse_backend
+
+CWORLD_IS_BACKEND = parse_backend(config)
+check_output_root(OUTDIR, CWORLD_IS_BACKEND)
+
 
 rule compute_IS_chrom:
     input:
@@ -88,6 +93,43 @@ rule compute_IS_chrom:
         test "$(wc -l < "$MANIFEST_TMP")" -eq 10
         mv "$MANIFEST_TMP" "$MANIFEST"
         """
+
+
+# Optional backend, chosen with meltron.cworld_is.backend: banded. Same files for the merge step, no Perl.
+# Contract: docs/perf-accel/contract_is_v1.md
+if CWORLD_IS_BACKEND == "banded":
+
+    ruleorder: compute_IS_chrom_banded > compute_IS_chrom
+
+    rule compute_IS_chrom_banded:
+        input:
+            upstream=lambda w: checkpoints.extract_and_balance_sample.get(
+                sample=w.sample
+            ).output.manifest,
+            cool=OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool"
+        output:
+            manifest=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv",
+            record=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.backend.json"
+        log:
+            "{}/logs/compute_IS/{{sample}}__{{chrom}}_compute_IS.log".format(OUTDIR)
+        benchmark:
+            "{}/benchmark/compute_IS/{{sample}}__{{chrom}}_compute_IS.tsv".format(OUTDIR)
+        threads: 1
+        params:
+            source_resolution_bp=CWORLD_IS.source_resolution_bp,
+            distances=" ".join(CWORLD_IS_DISTANCES),
+            ids_divisor=CWORLD_IS.ids_divisor,
+            script=SCRIPT_DIR + "/scripts/compute_is_banded.py",
+            prefix=lambda w: "{0}/cworld_insulation/{1}/{1}__{2}".format(OUTDIR, w.sample, w.chrom),
+        conda:
+            "../env/cworld.yaml"
+        shell:
+            r"""
+            set -euo pipefail
+            python "{params.script}" --cool "{input.cool}" --chrom "{wildcards.chrom}" \
+                --distances {params.distances} --ids-divisor {params.ids_divisor} \
+                --expected-bin-size {params.source_resolution_bp} --prefix "{params.prefix}" --log "{log}"
+            """
 
 
 rule merge_IS:
