@@ -3,6 +3,7 @@
 The parity tests need CWORLD_PREFIX (the Conda environment of env/cworld.yaml). With IS_PARITY_REQUIRED=1
 a missing environment is an error instead of a skip.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -220,6 +221,12 @@ def test_command_refuses_a_folder_with_reference_files(tmp_path):
     done = subprocess.run(command(cool, tmp_path), capture_output=True, text=True)
     assert done.returncode == 1 and "reference backend" in done.stderr
     assert [p.name for p in folder.iterdir()] == [left.name]
+
+
+def test_checksums_do_not_need_python_3_11(tmp_path, monkeypatch):
+    monkeypatch.delattr(hashlib, "file_digest", raising=False)
+    (tmp_path / "x").write_bytes(b"ab" * 2 ** 20 + b"c")
+    assert banded.sha256(tmp_path / "x") == hashlib.sha256(b"ab" * 2 ** 20 + b"c").hexdigest()
 
 
 @perl

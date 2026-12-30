@@ -231,8 +231,11 @@ def compute(cool, chrom, distances, divisor, resolution):
 # ── output ───────────────────────────────────────────────────────────────────
 
 def sha256(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+        while piece := handle.read(2 ** 20):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
 def replace_text(path, text):
