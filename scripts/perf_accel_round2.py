@@ -31,7 +31,7 @@ import yaml
 import hc04_a01 as r2_run
 import perf_accel_stage_a as round1
 from compare_numeric_outputs import compare_files
-from window_backend import STEPS, check_output_root, covered_files
+from window_backend import STEPS, check_output_root, covered_files, done_path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "18b11f1"
@@ -40,8 +40,10 @@ REST = range(1, 8)                          # 28 lines, four in each job
 PAIR = "L319_rep1_vs_rep2"                  # ran with 4 cores and the reference programs in round 1
 PAIR_SAMPLES = ["L319_rep1", "L319_rep2"]
 # name: (cores, memory in GB, time limit in s)
-JOBS = {**{f"steps_{line}": (4, 20, 900) for line in LINES}, "pair": (4, 20, 2400), "plan": (1, 5, 600),
-        "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800), **{f"rest_{k}": (4, 20, 1000) for k in REST},
+# Four programs at a time use two and a half cores, because they also wait for the disk; the tests use two. The slowest
+# node needed 1,100 s for a rest_* job.
+JOBS = {**{f"steps_{line}": (3, 15, 1200) for line in LINES}, "pair": (4, 20, 2400), "plan": (1, 5, 600),
+        "suite_before": (3, 15, 3000), "suite_after": (3, 15, 3000), **{f"rest_{k}": (3, 15, 2400) for k in REST},
         "rest_2_tail": (2, 10, 1500)}
 GAP, WINDOWS = STEPS["gap_qc"][1], STEPS["sliding_window"][1]
 
@@ -148,7 +150,10 @@ def compare_scale(source, out, sample, scale):
     """Against r2, and against the records of the fast programs with SHA-256."""
     files = sample_files(sample, scale)
     for step in STEPS:
-        covered_files(out / Path(files[0]).parents[2], step, sample, contents=True)
+        folder = out / Path(files[0]).parents[2]
+        covered_files(folder, step, sample, contents=True)
+        if not done_path(folder, step, sample).exists():
+            raise FileNotFoundError(done_path(folder, step, sample))
     return compare_files(source, out, files, [str(Path(files[0]).parent)])
 
 
@@ -286,7 +291,7 @@ def main():
     parser.add_argument("command", choices=["prepare", "prepare_rest", "submit", "collect", *JOBS])
     parser.add_argument("names", nargs="*", help="for submit: jobs")
     parser.add_argument("--top", type=Path, required=True, help="a new folder below outputs/perf_accel_round2")
-    parser.add_argument("--nodes", default="!agent-ARM-03", help="for submit: value of dsub -nl")
+    parser.add_argument("--nodes", default="!agent-ARM-03 !agent-ARM-35", help="for submit: value of dsub -nl")
     args = parser.parse_args()
     top, command = args.top.absolute(), args.command
     if command == "collect":
