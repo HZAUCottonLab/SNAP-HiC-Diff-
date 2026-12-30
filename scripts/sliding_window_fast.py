@@ -17,7 +17,7 @@ from code_provenance import git_state
 from cworld_is_backend import sha256
 from sliding_window import (DIAGONAL_SKIP, check_symmetric_oe, classify_gap_bins, densify_ln_oe, fill_gaps_classified,
                             global_robust_zscore, normalized_gaussian)
-from window_backend import STEPS, check_output_root, dense_diagonal, publish
+from window_backend import STEPS, dense_diagonal, publish, writing
 
 GROWTH = 2 ** 24        # bytes by which an HDF5 file in memory grows
 
@@ -25,13 +25,24 @@ GROWTH = 2 ** 24        # bytes by which an HDF5 file in memory grows
 def read_ln_oe(path):
     """CSR matrix without repeated entries; both triangles have to agree."""
     stored = sp.load_npz(path)
+    if stored.format == "csc" and not stored.has_canonical_format:
+        # check_symmetric_oe would add the entries up inside this matrix and leave it broken; so does the reference.
+        raise ValueError(f"{path}: a CSC matrix with repeated or unsorted entries; store it as CSR")
     check_symmetric_oe(stored)
-    matrix = stored.tocsr()
-    if not matrix.has_canonical_format:
-        coo = stored.tocoo()
-        coo.sum_duplicates()            # as densify_ln_oe does
-        matrix = coo.tocsr()
-    return matrix
+    if stored.format == "csr" and stored.has_canonical_format:
+        return stored
+    coo = stored.tocoo(copy=True)       # summed as in densify_ln_oe; tocsr() would add in another order
+    coo.sum_duplicates()
+    return coo.tocsr()
+
+
+def refuse_empty(paths):
+    """The reference fails on a matrix without bins as well, but only when it has begun to write."""
+    for path in paths:
+        with np.load(path) as stored:
+            shape = tuple(map(int, stored["shape"]))
+        if 0 in shape:
+            raise ValueError(f"{path}: the ln(O/E) matrix is empty ({shape[0]} x {shape[1]} bins)")
 
 
 def gap_runs(path, resolution, n):
@@ -104,20 +115,22 @@ def main(chroms, sample, gap_tsv_files, ln_oe_files, outdir, resolution, window_
     if not len(chroms) == len(gap_tsv_files) == len(ln_oe_files):
         raise ValueError("there is not one gap table and one ln(O/E) file for each chromosome")
     scale_dir, here = outdir.parent.parent, Path(__file__).resolve().parent
-    check_output_root(scale_dir.parent, "sliding_window", "fast", sample)
+    refuse_empty(ln_oe_files)
     details = {"code": {**git_state(), "sha256": {name: sha256(here / name) for name in (
                    "sliding_window_fast.py", "sliding_window.py", "window_backend.py")}},
                "parameters": {"resolution": resolution, "window_size": window_size, "step_size": step_size,
                               "sigma": sigma}}
-    for chrom, gaps, ln_oe in zip(chroms, gap_tsv_files, ln_oe_files):
-        matrix = read_ln_oe(ln_oe)
-        n = matrix.shape[0]
-        found = windows(n, resolution, window_size, step_size)
-        contents = make_files(matrix, *gap_runs(gaps, resolution, n), found, sigma)
-        inputs = {name: {"path": str(path), "sha256": sha256(path)} for name, path in (("gaps", gaps), ("ln_oe", ln_oe))}
-        publish(scale_dir, "sliding_window", sample, chrom, contents, {**details, "inputs": inputs})
-        print(f"[INFO] {sample}/{chrom} {scale_dir.name}: {len(found)} windows, "
-              f"{sum(map(len, contents.values())) / 1e6:.1f} MB", flush=True)
+    with writing(scale_dir.parent, "sliding_window", sample, [scale_dir.name]):
+        for chrom, gaps, ln_oe in zip(chroms, gap_tsv_files, ln_oe_files):
+            matrix = read_ln_oe(ln_oe)
+            n = matrix.shape[0]
+            found = windows(n, resolution, window_size, step_size)
+            contents = make_files(matrix, *gap_runs(gaps, resolution, n), found, sigma)
+            inputs = {name: {"path": str(path), "sha256": sha256(path)}
+                      for name, path in (("gaps", gaps), ("ln_oe", ln_oe))}
+            publish(scale_dir, "sliding_window", sample, chrom, contents, {**details, "inputs": inputs})
+            print(f"[INFO] {sample}/{chrom} {scale_dir.name}: {len(found)} windows, "
+                  f"{sum(map(len, contents.values())) / 1e6:.1f} MB", flush=True)
     return True
 
 

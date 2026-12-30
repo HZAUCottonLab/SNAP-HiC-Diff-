@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import window_backend
 from cworld_is_backend import InvalidRecord, MixedBackendError
 from cworld_is_config import ConfigError
-from window_backend import STEPS, check_output_root, covered_files, parse_backend, publish, record_path
+from window_backend import STEPS, check_output_root, covered_files, done_path, parse_backend, publish, record_path
 
 DETAILS = {"parameters": {"resolution": 4000}, "inputs": {}, "code": {"commit": None}}
 BOTH = pytest.mark.parametrize("step", ["gap_qc", "sliding_window"])
@@ -242,6 +242,42 @@ def test_an_error_leaves_no_temporary_files(tmp_path, monkeypatch):
     covered_files(tmp_path / "w25", "gap_qc", "s", contents=True)
 
 
+@BOTH
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_reference_is_refused_as_soon_as_a_fast_program_has_started(tmp_path, step, fails):
+    """Before there is any record: otherwise both could start in one empty folder."""
+    try:
+        with window_backend.writing(tmp_path, step, "s", ["w25"]):
+            refused(tmp_path, step, "reference", ".lock")
+            if fails:
+                raise KeyError
+            publish(tmp_path / "w25", step, "s", "c", contents(step), DETAILS)
+    except KeyError:
+        assert not done_path(tmp_path / "w25", step, "s").exists()
+    refused(tmp_path, step, "reference", ".lock" if fails else ".backend.json")
+    check_output_root(tmp_path, {"gap_qc": "sliding_window", "sliding_window": "gap_qc"}[step], "reference")
+    check_output_root(tmp_path, step, "fast")
+
+
+def test_fast_gap_qc_sees_a_reference_job_by_its_log(tmp_path):
+    """The rule of the reference opens this log when a job starts; the fast rule writes its log somewhere else."""
+    log = tmp_path / "w25/logs/gap_qc/s.log"
+    log.parent.mkdir(parents=True)
+    log.touch()
+    refused(tmp_path, "gap_qc", "fast", "s.log")
+    with pytest.raises(MixedBackendError), window_backend.writing(tmp_path, "gap_qc", "s", ["w25"]):
+        pass
+
+
+@BOTH
+def test_done_is_not_made_when_a_published_file_is_gone(tmp_path, step):
+    with pytest.raises(InvalidRecord, match="missing"):
+        with window_backend.writing(tmp_path, step, "s", ["w25", "w50"]):
+            fast_results(tmp_path, step, done=False)
+            next((tmp_path / "w50/windows/s").glob("*")).unlink()
+    assert not list(tmp_path.rglob("*.done"))
+
+
 # ── the workflow ─────────────────────────────────────────────────────────────
 
 SCALES = ("w25", "w50", "w75", "w100", "w125")
@@ -291,6 +327,9 @@ def test_each_step_plans_the_program_of_its_backend(tmp_path, sections, gap_rule
     threads = re.findall(r"^checkpoint sliding_window:.*?(?=^\s*$)", plan, re.M | re.S)
     assert len(threads) == 10
     assert all(("threads:" in block) == ("sliding_window" not in sections) for block in threads)
+    # The fast programs make .done while they hold their lock; the shell must not make it again afterwards.
+    touched = [len(re.findall(rf"^\s*touch \S*/logs/{folder}/", plan, re.M)) for folder in ("gap_qc", "windows")]
+    assert touched == [0 if step in sections else 10 for step in STEPS], plan[-3000:]
 
 
 def test_the_workflow_stops_on_an_invalid_backend_and_on_a_mixed_folder(tmp_path):

@@ -2,7 +2,10 @@
 
 Contract: docs/perf-accel/contract_gap_window_v1.md. Tables have to be equal byte for byte, HDF5 objects bit for bit.
 """
+import os
 from pathlib import Path
+import signal
+import socket
 import sys
 import warnings
 
@@ -20,7 +23,7 @@ import sliding_window
 import sliding_window_fast
 from compare_numeric_outputs import h5_objects
 from detect_breakpoint_by_nan_density import detect_breakpoint_by_nan_density
-from window_backend import dense_diagonal
+from window_backend import STEPS, covered_files, dense_diagonal, done_path, load_record
 
 RES, CHROM, SAMPLE = 4000, "chr1", "s"
 SCALES = {"w12": (12, 3), "w25": (25, 5), "w50": (50, 10)}     # bins per window, bins per step
@@ -267,6 +270,32 @@ def test_duplicate_entries_are_added_as_in_the_reference(tmp_path):
     assert_same_h5(*both_sliding(tmp_path, twice, gaps, 25, 5))
 
 
+@pytest.mark.parametrize("dtype, rest", [(np.float32, 1e-7), (np.float64, 1e-16)])
+@pytest.mark.parametrize("layout", ["coo", "csr"])
+def test_duplicates_that_cancel_are_added_in_the_order_of_the_reference(tmp_path, layout, dtype, rest):
+    """16 - 16 + rest: a conversion before the sum may add in another order, and rest is lost or not."""
+    values, one, other = np.array([16, -16, rest] * 2, dtype), [1] * 3 + [8] * 3, [8] * 3 + [1] * 3
+    starts = np.searchsorted(one, np.arange(26))
+    matrix = {"coo": sp.coo_matrix((values, (one, other)), shape=(25, 25)),
+              "csr": sp.csr_matrix((values, other, starts), shape=(25, 25))}[layout]
+    assert matrix.nnz == 6
+    assert_same_h5(*both_sliding(tmp_path, matrix, np.zeros(25, bool), 25, 5))
+    # The reference reads invalid memory for this one, so there is nothing to be equal to.
+    sp.save_npz(tmp_path / "csc.npz", sp.csc_matrix((values, other, starts), shape=(25, 25)))
+    with pytest.raises(ValueError, match="CSC"):
+        sliding_window_fast.read_ln_oe(tmp_path / "csc.npz")
+
+
+def test_a_matrix_without_bins_stops_the_program_before_it_publishes_anything(tmp_path):
+    good = write_inputs(tmp_path / "good", *ln_oe("random", 60))
+    empty = write_inputs(tmp_path / "empty", sp.csr_matrix((0, 0), dtype=np.float32), np.zeros(0, bool))
+    out = tmp_path / "out/w25/windows" / SAMPLE
+    with pytest.raises(ValueError, match="empty.*oe.npz.*0 x 0"):
+        sliding_window_fast.main(["c", "d"], SAMPLE, [str(good[0]), str(empty[0])], [str(good[1]), str(empty[1])],
+                                 str(out), RES, 25 * RES, 5 * RES, 1.0, str(tmp_path / "log"), 1)
+    assert not [path for path in (tmp_path / "out").rglob("*") if path.is_file() and path.suffix != ".lock"]
+
+
 def test_an_asymmetric_matrix_is_refused_by_both(tmp_path):
     matrix, gaps = ln_oe("random", 60)
     matrix.data[5] += 1
@@ -307,3 +336,97 @@ def test_stretches_of_the_diagonal_give_every_square():
         found = {k: square.copy() for k, square in dense_diagonal(matrix, spans, lambda m: m.toarray(), stretch)}
         assert sorted(found) == list(range(len(spans)))
         assert all(np.array_equal(found[k], dense[a:b, a:b]) for k, (a, b) in enumerate(spans))
+
+
+# ── two runs on the same target ──────────────────────────────────────────────
+
+BOTH = pytest.mark.parametrize("step", list(STEPS))
+PLACES = {"gap_qc": ("w12", "w25", "w50"), "sliding_window": ("w25",)}
+
+
+@pytest.fixture
+def program(tmp_path):
+    """run(step, sample, other): the program itself, with another parameter for `other`; True if it succeeded"""
+    counts, weights, _ = chromosome("masked")
+    write_cool(tmp_path / "c.cool", counts, weights)
+    table, oe = write_inputs(tmp_path, *ln_oe("gaps", 60))
+    root = tmp_path / "root"
+
+    def run(step, sample=SAMPLE, other=False, scale="w25"):
+        if step == "gap_qc":
+            limits = {**LIMITS, "resolution": RES, "dynamic_raw_sum_cpm_pct": 0 if other else 10}
+            return compute_gap_qc_fast.main([
+                "--sample", sample, "--chroms", CHROM, "--balanced-cool-files", str(tmp_path / "c.cool"), "--scale-root",
+                str(root), "--scales", *(f"{name}:{bins * RES}:{by * RES}" for name, (bins, by) in SCALES.items()),
+                *(text for name, value in limits.items() for text in ("--" + name.replace("_", "-"), str(value)))]) == 0
+        try:
+            return sliding_window_fast.main([CHROM], sample, [str(table)], [str(oe)], str(root / scale / "windows" / sample),
+                                            RES, 25 * RES, 5 * RES, 2.0 if other else 1.0, str(tmp_path / "log"), 1)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return False
+    return root, run
+
+
+class Paused:
+    """The program in a child that stops right after the first rename, which publishes the first record."""
+
+    def __init__(self, action):
+        stopped, self.go = os.pipe(), os.pipe()
+        self.child = os.fork()
+        if self.child == 0:
+            code, rename, count = 1, os.replace, [0]
+
+            def replace(*args):
+                rename(*args)
+                count[0] += 1
+                if count[0] == 1:
+                    os.write(stopped[1], b"x")
+                    os.read(self.go[0], 1)
+            os.replace = replace
+            try:
+                code = 0 if action() else 1
+            finally:
+                os._exit(code)
+        os.close(stopped[1])
+        assert os.read(stopped[0], 1) == b"x", "the program ended before it published anything"
+
+    def end(self, kill=False):
+        os.kill(self.child, signal.SIGKILL) if kill else os.write(self.go[1], b"x")
+        return os.waitstatus_to_exitcode(os.waitpid(self.child, 0)[1])
+
+
+def parameter(root, step, scale="w25"):
+    found = load_record(root / scale, step, SAMPLE)["chroms"][CHROM]["parameters"]
+    return found["dynamic_raw_sum_cpm_pct"] == 0 if step == "gap_qc" else found["sigma"] == 2.0
+
+
+@BOTH
+def test_a_second_run_on_the_same_target_is_refused_until_the_first_has_ended(tmp_path, step, program, capfd):
+    root, run = program
+    assert run(step)
+    first = Paused(lambda: run(step))
+    assert not any(done_path(root / scale, step, SAMPLE).exists() for scale in PLACES[step])
+    capfd.readouterr()
+    assert not run(step, other=True)
+    message = capfd.readouterr().err
+    assert all(word in message for word in (SAMPLE, socket.gethostname(), str(first.child), "djob", "do not delete"))
+    assert run(step, sample="t", other=True), "another sample is another target"
+    if step == "sliding_window":
+        assert run(step, scale="w50", other=True), "another scale is another target"
+    assert first.end() == 0
+    for other in (False, True):
+        for scale in PLACES[step]:
+            covered_files(root / scale, step, SAMPLE, contents=True)
+            assert parameter(root, step, scale) == other and done_path(root / scale, step, SAMPLE).exists()
+        assert run(step, other=True)
+
+
+@BOTH
+def test_a_killed_run_does_not_block_the_next_one(tmp_path, step, program):
+    root, run = program
+    assert Paused(lambda: run(step)).end(kill=True) == -signal.SIGKILL
+    assert not done_path(root / "w25", step, SAMPLE).exists()
+    assert run(step, other=True) and parameter(root, step)
+    for scale in PLACES[step]:
+        covered_files(root / scale, step, SAMPLE, contents=True)

@@ -93,6 +93,19 @@ def test_a_gap_table_with_only_its_header_is_legal(tmp_path):
     assert compare_gap_tables(tmp_path, GAP_HEADER, GAP_HEADER) == (1, {})
 
 
+@pytest.mark.parametrize("rows, counts, ok", [(0, (0, 0), True), (3, (1, 2), True), (0, (1, 2), False), (2, (1, 2), False)])
+def test_the_window_table_has_to_count_the_rows_of_the_gap_table(tmp_path, rows, counts, ok):
+    """Both sides may have lost the same rows."""
+    qc = "x/s__c_window_qc.tsv"
+    for root in "ab":
+        (tmp_path / root / "x").mkdir(parents=True)
+        (tmp_path / root / GAPS).write_text(GAP_HEADER + "s\tc\t0\t4000\t0\t0\t100000\n" * rows)
+        (tmp_path / root / qc).write_text("sample\tn_gaps\tstatus\n" + "".join(f"s\t{n}\tPASS\n" for n in counts))
+    found = compare(tmp_path, [GAPS, qc])
+    assert found == (2, {} if ok else {GAPS: [f"{rows} rows, but n_gaps in the window table adds up to 3 in the {side}"
+                                              for side in ("reference", "candidate")]})
+
+
 @pytest.mark.parametrize("a, b, name", [
     (GAP_HEADER, GAP_HEADER + "s\tc\t0\t4000\t0\t0\t100000\n", GAPS),     # rows on one side only
     (GAP_HEADER + "s\tc\t0\t4000\t0\t0\t100000\n", GAP_HEADER, GAPS),

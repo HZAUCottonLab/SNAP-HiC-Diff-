@@ -16,7 +16,7 @@ import pandas as pd
 from code_provenance import git_state
 from compute_gap_qc import detect_gaps_in_window
 from cworld_is_backend import sha256
-from window_backend import check_output_root, dense_diagonal, publish
+from window_backend import dense_diagonal, publish, writing
 
 GAP_COLUMNS = ["sample", "chrom", "bin_start", "bin_end", "window_id", "window_start", "window_end"]
 SCAN = 5                # bins of the square that slides along the diagonal, as in detect_breakpoint_by_nan_density
@@ -188,20 +188,20 @@ def main(argv=None):
     if len(scales) != len(args.scales) or len(args.chroms) != len(args.balanced_cool_files):
         parser.error("a scale is repeated, or there is not one cooler for each chromosome")
     try:
-        check_output_root(args.scale_root, "gap_qc", "fast", args.sample)
         here = Path(__file__).resolve().parent
         code = {**git_state(), "sha256": {name: sha256(here / name) for name in (
             "compute_gap_qc_fast.py", "compute_gap_qc.py", "window_backend.py")}}
         limits = {name: getattr(args, name) for name in (
             "resolution", "gradient_threshold", "min_low_ratio", "dynamic_raw_sum_cpm_pct", "max_bad_bin_frac",
             "nan_abnormal_threshold")}
-        for chrom, path in zip(args.chroms, args.balanced_cool_files):
-            contents = measure(path, args.sample, chrom, scales, args)
-            inputs = {"balanced_cool": {"path": str(path), "sha256": sha256(path)}}
-            for name, (size, step) in scales.items():
-                publish(args.scale_root / name, "gap_qc", args.sample, chrom, contents[name],
-                        {"code": code, "parameters": {**limits, "window_size": size, "step_size": step},
-                         "inputs": inputs})
+        with writing(args.scale_root, "gap_qc", args.sample, list(scales)):
+            for chrom, path in zip(args.chroms, args.balanced_cool_files):
+                contents = measure(path, args.sample, chrom, scales, args)
+                inputs = {"balanced_cool": {"path": str(path), "sha256": sha256(path)}}
+                for name, (size, step) in scales.items():
+                    publish(args.scale_root / name, "gap_qc", args.sample, chrom, contents[name],
+                            {"code": code, "parameters": {**limits, "window_size": size, "step_size": step},
+                             "inputs": inputs})
     except ValueError as error:
         print(f"[ERROR] compute_gap_qc_fast {args.sample}: {error}", file=sys.stderr)
         return 1

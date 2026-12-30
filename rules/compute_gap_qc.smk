@@ -86,6 +86,7 @@ checkpoint compute_gap_qc:
 if GAP_QC_BACKEND == "fast":
     ruleorder: compute_gap_qc_fast > compute_gap_qc
 
+    # The program makes the .done files itself, while it holds its lock.
     rule compute_gap_qc_fast:
         input:
             ice_done=lambda w: checkpoints.extract_and_balance_sample.get(
@@ -142,6 +143,4 @@ if GAP_QC_BACKEND == "fast":
                 --max-bad-bin-frac {params.max_bad_bin_frac} \
                 --nan-abnormal-threshold {params.nan_abnormal_threshold} \
                 > "{log}" 2>&1
-
-            touch {output.touch:q}
             """

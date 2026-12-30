@@ -4,7 +4,8 @@ The caller names every file it expects. Missing, unexpected and empty files are 
 agree. Container bytes (compression, time stamps) are not compared. Large arrays are read in pieces.
 
 A table with only a header counts as empty. The one exception is the gap table (`*_gaps.tsv`) with exactly the header
-of compute_gap_qc.py, which writes it when a chromosome has no gap.
+of compute_gap_qc.py, which writes it when a chromosome has no gap. If the window table (`*_window_qc.tsv`) is beside a
+gap table, its n_gaps have to add up to the rows of the gap table on each side.
 """
 import hashlib
 from itertools import zip_longest
@@ -24,7 +25,8 @@ def empty_sides(is_empty, a, b):
 def compare_tables(a, b):
     """Differing cells per column; the text has to be equal, not only the numbers."""
     old, new = ([line.split("\t") for line in path.read_text().splitlines()] for path in (a, b))
-    empty = empty_sides(table_is_empty, a, b)
+    empty = empty_sides(table_is_empty, a, b) + [
+        f"{problem} in the {side}" for side, path in (("reference", a), ("candidate", b)) for problem in lost_gaps(path)]
     if old == new:
         return empty + ([] if a.read_bytes() == b.read_bytes() else ["line ends differ"])
     if len(old) != len(new) or old[:1] != new[:1]:
@@ -43,6 +45,19 @@ def table_is_empty(path):
     if path.name.endswith("_gaps.tsv") and path.read_bytes() == NO_GAPS:
         return False
     return not any(line.strip() for line in path.read_text().splitlines()[1:])
+
+
+def lost_gaps(path):
+    """One text if the window table beside a gap table counts another number of gaps, otherwise none."""
+    windows = path.with_name(path.name.removesuffix("_gaps.tsv") + "_window_qc.tsv")
+    if not path.name.endswith("_gaps.tsv") or not windows.is_file():
+        return []
+    lines = [line.split("\t") for line in windows.read_text().splitlines()]
+    if not lines or "n_gaps" not in lines[0]:
+        return ["no n_gaps in the window table"]
+    column, rows = lines[0].index("n_gaps"), max(0, len(path.read_text().splitlines()) - 1)
+    counted = sum(int(line[column]) for line in lines[1:])
+    return [] if counted == rows else [f"{rows} rows, but n_gaps in the window table adds up to {counted}"]
 
 
 def compare_npz(a, b):
