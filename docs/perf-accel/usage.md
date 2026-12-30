@@ -43,3 +43,7 @@ sliding_window: {backend: fast}
 - 每个尺度的 `logs/gap_qc/` 和 `logs/windows/` 下多一个 `SAMPLE.backend.json`，记录程序、参数、输入和输出的 SHA-256。不要手工删除或修改。
 
 中断后继续的方法与上面相同。
+
+## 预期的资源
+
+以 HC04_A01（4 kb）的一对样本为例，4 核、`parallel.single_thread_blas: true`：流程从 1,018 秒降到 426 秒，作业内存峰值从 15.3 GB 降到 2.9 GB。HDF5 文件的大小不变。其他染色体和分辨率没有测过，第一次运行时不要按这个数字压低内存申请。详见 `round2_gap_window_report.md`。

@@ -61,11 +61,20 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43879419	round 2 plan (no code, as above)	1	5	600	0.17	0.000	FAILED	outputs/perf_accel_round2/validation/logs/plan_43879419.log
 43879420	round 2: new tests (no code, as above)	2	8	600	0.33	0.000	FAILED	outputs/perf_accel_round2/dev/gw_g2_43879420.log
 43879430	round 2: new tests, all 109 pass	2	8	600	0.33	0.047	SUCCEEDED	outputs/perf_accel_round2/dev/gw_g2_43879430.log
-43879428	round 2 steps_L319	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L319_43879428.log
+43879428	round 2 steps_L319	4	20	900	1.00	0.226	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L319_43879428.log
 43879429	round 2 plan	1	5	600	0.17	0.011	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/plan_43879429.log
-43879480	round 2 steps_H1409	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_H1409_43879480.log
-43879481	round 2 steps_L227	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L227_43879481.log
-43879482	round 2 steps_L158	4	20	900	1.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/steps_L158_43879482.log
-43879483	round 2 pair	4	20	2400	2.67		SUBMITTED	outputs/perf_accel_round2/validation1/logs/pair_43879483.log
-43879484	round 2 suite_before	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/suite_before_43879484.log
-43879485	round 2 suite_after	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round2/validation1/logs/suite_after_43879485.log
+43879480	round 2 steps_H1409	4	20	900	1.00	0.224	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_H1409_43879480.log
+43879481	round 2 steps_L227	4	20	900	1.00	0.216	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L227_43879481.log
+43879482	round 2 steps_L158	4	20	900	1.00	0.248	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L158_43879482.log
+43879483	round 2 pair	4	20	2400	2.67	0.922	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/pair_43879483.log
+43879484	round 2 suite_before	4	20	1800	2.00	1.531	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/suite_before_43879484.log
+43879485	round 2 suite_after	4	20	1800	2.00	1.531	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/suite_after_43879485.log
+43879887	round 2 rest_1	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_1_43879887.log
+43879958	round 2 rest_2	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_2_43879958.log
+43879959	round 2 rest_3	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_3_43879959.log
+43879960	round 2 rest_4	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_4_43879960.log
+43879961	round 2 rest_5	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_5_43879961.log
+43879962	round 2 rest_6	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_6_43879962.log
+43879963	round 2 rest_7	4	20	1000	1.11		SUBMITTED	outputs/perf_accel_round2/validation_rest/logs/rest_7_43879963.log
+43879919	round 2: is git installed on agent-ARM-35? (no, so the exit code is not 0)	1	1	60	0.02	0.000	FAILED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-35.log
+43879920	round 2: is git installed on agent-ARM-40? (yes, 2.33.0)	1	1	60	0.02	0.000	SUCCEEDED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-40.log
