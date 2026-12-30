@@ -75,4 +75,4 @@ another process is writing sliding_window of L319_rep1 (w25) in ...: host agent-
 
 ## 预期的资源
 
-只有一组实测：HC04_A01（4 kb）的一对样本 L319，4 核、`parallel.single_thread_blas: true`，两个开关同时打开，与原程序在不同节点上各跑一次。流程从 1,018 秒降到 426 秒，调度器记录的作业内存峰值从 15,344 MB 降到 2,901 MB。这一对的 HDF5 文件大小不变。其他染色体和分辨率没有测过，第一次运行时不要按这个数字压低内存申请。详见 [round2_gap_window_report.md](round2_gap_window_report.md)。
+只有一组实测：HC04_A01（4 kb）的一对样本 L319，4 核、`parallel.single_thread_blas: true`，两个开关同时打开。原程序跑了一次，1,018 秒；快速程序跑了两次，426 秒和 566 秒，较慢的一次与 11 个别的作业同在一台节点。三次的节点各不相同。调度器记录的作业内存峰值从 15,344 MB 降到 2,901 MB 和 2,828 MB。这一对的 HDF5 文件大小不变。其他染色体和分辨率没有测过，第一次运行时不要按这个数字压低内存申请。详见 [round2_gap_window_report.md](round2_gap_window_report.md)。
