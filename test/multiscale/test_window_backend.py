@@ -120,7 +120,7 @@ def test_a_record_vouches_only_for_its_own_files(tmp_path, step):
     refused(tmp_path, step, "fast", "s__d")
     fast_results(tmp_path / "2", step, scales=("w25",))
     reference_results(tmp_path / "2", step, sample="t")
-    refused(tmp_path / "2", step, "fast", "t__c")
+    refused(tmp_path / "2", step, "fast", "t.done")
     fast_results(tmp_path / "3", step, scales=("w25",))
     reference_results(tmp_path / "3", step, scale="w50")
     refused(tmp_path / "3", step, "fast", "w50")

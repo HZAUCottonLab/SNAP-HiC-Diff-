@@ -285,7 +285,7 @@ def test_readers_and_container(tmp_path):
     from plot_knn_significant_heatmap import load_gaussian_matrix, load_ln_oe_matrix
     reference, fast = both_sliding(tmp_path, *ln_oe("gaps"), 50, 10)
     name = f"{SAMPLE}__{CHROM}_gaussian.h5"
-    for window in (0, 3, 15):
+    for window in (0, 3, 14):
         a, b = (load_window_matrix(str(files[name]), window) for files in (reference, fast))
         assert a.tobytes() == b.tobytes() and a.dtype == b.dtype
         for load in (load_gaussian_matrix, load_ln_oe_matrix):

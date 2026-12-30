@@ -59,6 +59,11 @@ gap:
   gradient_threshold: 10.0       # Min ratio for breakpoint detection (reference detect_gaps.py)
   min_low_ratio: 0.001          # Min fraction of low bins in a valid gap window
 
+# The program behind the gap QC and behind the sliding windows: reference when absent. The fast ones give the same
+# results and need a new outdir; docs/perf-accel/usage.md, contract_gap_window_v1.md
+# gap_qc: {backend: fast}
+# sliding_window: {backend: fast}
+
 # ============================================================================
 # Smoothing Parameters
 # ============================================================================
