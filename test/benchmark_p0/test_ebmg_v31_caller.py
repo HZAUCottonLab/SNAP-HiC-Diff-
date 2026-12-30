@@ -244,6 +244,19 @@ def fit_null(root, out, qc="qc.json"):
               "--target-cis", 300, "--out", root / out))])
 
 
+@pytest.mark.parametrize("side, value", [("is_a", ""), ("is_b", "NA")])
+def test_fit_names_the_pair_without_an_insulation_table(tmp_path, side, value):
+    row = {"is_a": "a.tsv", "is_b": "b.tsv", "cool_a": "a.cool", "cool_b": "b.cool", "meltron_tables": "m.tsv", side: value}
+    pd.DataFrame([{"pair_id": f"T{k}", **row} for k in range(3)]).to_csv(tmp_path / "manifest.tsv", sep="\t", index=False)
+    pd.DataFrame([(f"T{u}_rep{k}", f"T{u}", "human", "Hi-C", str(k), "NA") for u in range(3) for k in (1, 2)],
+                 columns=kb.SAMPLE_UNIT_COLUMNS).to_csv(tmp_path / "units.tsv", sep="\t", index=False)
+    pd.DataFrame([(f"T{k}", f"T{k}_rep1", f"T{k}_rep2", "tuning") for k in range(3)],
+                 columns=["pair_id", "sample_a", "sample_b", "role"]).to_csv(tmp_path / "pairs.tsv", sep="\t", index=False)
+    (tmp_path / "sizes").write_text(f"chr1\t{M * RES}\n")
+    with pytest.raises(ValueError, match=f"T0: {side} needs exactly one insulation table, found 0"):
+        fit_null(tmp_path, "null.json")
+
+
 def call(monkeypatch, root, out, **changes):
     out.mkdir()
     options = {"candidate-regions": root / "regions.tsv", "is-a": root / "Q_a.tsv", "is-b": root / "Q_b.tsv",

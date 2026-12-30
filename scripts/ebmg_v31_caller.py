@@ -347,6 +347,10 @@ def run_fit_null(args):
     for row in manifest.itertuples(index=False):
         inputs[row.pair_id] = {name: [str(folder / part) for part in getattr(row, name).split(",") if part and part != "NA"]
                                for name in columns[1:]}
+        for side in ("is_a", "is_b"):
+            if len(inputs[row.pair_id][side]) != 1:
+                raise ValueError(f"{row.pair_id}: {side} needs exactly one insulation table, "
+                                 f"found {len(inputs[row.pair_id][side])}")
         if not inputs[row.pair_id]["meltron_tables"]:
             raise ValueError(f"{row.pair_id}: v3.1 takes its silent bins from Meltron, so its tables are needed")
         files += [{"pair_id": row.pair_id, "kind": kind_, "path": path, "sha256": sha256(path)}
