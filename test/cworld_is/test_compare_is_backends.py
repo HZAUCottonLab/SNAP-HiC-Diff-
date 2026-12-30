@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,13 +12,15 @@ MANIFEST, MERGED = "cworld_insulation/s/s__c.is_manifest.tsv", "IS/s/s_IS.tsv"
 BED = f"cworld_insulation/s/{NAMES[3]}"
 
 
-def tree(root):
+def tree(root, written=lambda path: path):
     folder = root / "cworld_insulation/s"
     folder.mkdir(parents=True)
     (root / "IS/s").mkdir(parents=True)
     for name in NAMES:
-        path = str(folder / name).removesuffix(".bedGraph")
-        (folder / name).write_text(f"track type=bedGraph name='{path}' description='{path} - insutation score' x=1\n"
+        path = written(str(folder / name).removesuffix(".bedGraph"))
+        (folder / name).write_text(f"track type=bedGraph name='{path}' description='{path} - insutation score' "
+                                   "maxHeightPixels=128:64:32 visibility=full autoScale=on color=0,0,0 "
+                                   "altColor=100,100,100\n"
                                    "c\t0\t4000\tNA\nc\t4000\t8000\t0.5\nc\t8000\t9000\t-1.25\n")
     (root / MANIFEST).write_text("".join(f"{d}\t{name}\n" for d, name in enumerate(NAMES)))
     (root / MERGED).write_text("chrom\tviewpoint\tIS_distance\tIS\nc\t0\t0\t0.5\n")
@@ -44,7 +47,7 @@ def test_accepts_files_that_differ_only_in_the_track_path(trees):
 
 @pytest.mark.parametrize("file, old, new, rows", [
     (BED, "0.5", "0.50", 1), (BED, "c\t0\t", "d\t0\t", 1), (BED, "\t9000", "\t9001", 1), (BED, "c\t4000", "c\t4001", 1),
-    (BED, "-1.25\n", "-1.25", 1), (BED, "-1.25\n", "-1.25\nc\t1\t2\t3\n", 1), (BED, "x=1", "x=2", 1),
+    (BED, "-1.25\n", "-1.25", 1), (BED, "-1.25\n", "-1.25\nc\t1\t2\t3\n", 1), (BED, "autoScale=on", "autoScale=off", 1),
     (BED, "NA", "", 1), (MANIFEST, "0\ts", "00\ts", 1), (MERGED, "0.5", "0.5000000000000001", 1),
 ])
 def test_reports_every_kind_of_difference(trees, file, old, new, rows):
@@ -125,20 +128,26 @@ def test_what_each_backend_writes_beside_its_results_is_expected(trees):
     assert compare(trees)[0] == 1
 
 
-@pytest.mark.parametrize("change", [
+WRONG_TRACKS = [
     lambda text, path: text.replace(f"description='{path} - ", "description='PATH - "),
     lambda text, path: text.replace(f"name='{path}'", "name='PATH'"),
     lambda text, path: text.replace(path, "PATH"),
     lambda text, path: text.replace(path, "/elsewhere/" + path.rsplit("/", 1)[1]),
     lambda text, path: text.replace(f"description='{path} - ", f"description='/elsewhere/{path.rsplit('/', 1)[1]} - "),
-    lambda text, path: text.replace(" x=1", f" x='{path}'"),
+    lambda text, path: text.replace("color=0,0,0", f"color='{path}'"),
     lambda text, path: text.replace("insutation", "insulation"),
-])
-def test_only_the_path_of_the_file_itself_may_differ(trees, change):
-    path = trees / "b" / BED
-    text = path.read_text()
-    path.write_text(change(text, str(path).removesuffix(".bedGraph")))
-    assert path.read_text() != text
+]
+
+
+@pytest.mark.parametrize("sides", ["a", "b", "ab"])
+@pytest.mark.parametrize("change", WRONG_TRACKS)
+def test_only_the_path_of_the_file_itself_may_differ(trees, change, sides):
+    """`ab`: a wrong track line fails even when it is the same on both sides."""
+    for root in sides:
+        path = trees / root / BED
+        text = path.read_text()
+        path.write_text(change(text, str(path).removesuffix(".bedGraph")))
+        assert path.read_text() != text
     code, report = compare(trees)
     (found,) = report["differences"]
     assert code == 1 and found["file"] == BED and found["rows"] == 1
@@ -165,3 +174,49 @@ def test_malformed_manifest_rows_fail_even_when_both_sides_agree(trees):
         with open(trees / root / MANIFEST, "a") as handle:
             handle.write("11\n")
     assert compare(trees)[0] == 1
+
+
+@pytest.mark.parametrize("written", [
+    lambda path: os.path.relpath(path, Path(path).parents[3]), lambda path: os.path.relpath(path, Path(path).parents[2]),
+    lambda path: os.path.basename(path), lambda path: "./" + os.path.relpath(path, Path(path).parents[3]),
+    lambda path: "../" + os.path.relpath(path, Path(path).parents[4]),
+    lambda path: str(Path(path).parent / ".." / "s" / os.path.basename(path))])
+def test_a_relative_path_of_the_file_itself_is_legal(tmp_path, written):
+    tree(tmp_path / "a")
+    tree(tmp_path / "b", written)
+    code, report = compare(tmp_path)
+    assert code == 0, report
+
+
+@pytest.mark.parametrize("written", [
+    lambda path: "t/" + os.path.basename(path), lambda path: "elsewhere" + path, lambda path: "../" * 3,
+    lambda path: os.path.relpath(path, Path(path).parents[2]).replace("--is", "--iss")])
+def test_a_relative_path_of_another_file_is_a_difference(tmp_path, written):
+    for root in "ab":
+        tree(tmp_path / root, written)
+    code, report = compare(tmp_path)
+    assert code == 1 and report["files_different"] == 10
+
+
+def test_folders_may_be_given_as_relative_paths(trees, monkeypatch):
+    monkeypatch.chdir(trees / "a")
+    done = subprocess.run([sys.executable, "-B", str(SCRIPT), "--reference", "../a", "--candidate", "../b",
+                           "--samples", "s"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
+
+
+@pytest.mark.parametrize("sides", ["a", "b", "ab"])
+@pytest.mark.parametrize("how", ["name", "symlink", "hard link"])
+def test_two_distances_with_the_same_file_fail(trees, how, sides):
+    for root in sides:
+        folder = trees / root / "cworld_insulation/s"
+        (folder / NAMES[4]).unlink()
+        if how == "name":
+            path = trees / root / MANIFEST
+            path.write_text(path.read_text().replace(NAMES[4], NAMES[3]))
+        elif how == "symlink":
+            (folder / NAMES[4]).symlink_to(NAMES[3])
+        else:
+            os.link(folder / NAMES[3], folder / NAMES[4])
+    code, report = compare(trees)
+    assert code == 1 and "distances 3 and 4 are the same file" in json.dumps(report["differences"])

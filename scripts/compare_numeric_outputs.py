@@ -2,6 +2,9 @@
 
 The caller names every file it expects. Missing, unexpected and empty files are differences, also when both sides
 agree. Container bytes (compression, time stamps) are not compared. Large arrays are read in pieces.
+
+Known limit: a table with only a header counts as empty, although compute_gap_qc.py may write one when there is no
+gap. That file is not among the 86 of the pair comparison.
 """
 import hashlib
 from itertools import zip_longest
