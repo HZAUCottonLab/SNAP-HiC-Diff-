@@ -9,17 +9,29 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43877773	dev tests: parity after fix (18 selected)	1	4	900	0.25	0.027	SUCCEEDED	outputs/perf_accel_round1/dev/test_is_banded2_43877773.log
 43877775	dev older tests, group 1	1	4	900	0.25	0.070	SUCCEEDED	outputs/perf_accel_round1/dev/old1_43877775.log
 43877776	same tests at f71808c, group 1	1	4	900	0.25	0.061	SUCCEEDED	outputs/perf_accel_round1/dev/old1_base_43877776.log
-43877777	dev older tests, group 2	1	4	900	0.25		SUBMITTED	outputs/perf_accel_round1/dev/old2_43877777.log
-43877778	same tests at f71808c, group 2	1	4	900	0.25		SUBMITTED	outputs/perf_accel_round1/dev/old2_base_43877778.log
-43877779	dev older tests, group 3	1	4	900	0.25		SUBMITTED	outputs/perf_accel_round1/dev/old3_43877779.log
-43877780	same tests at f71808c, group 3	1	4	900	0.25		SUBMITTED	outputs/perf_accel_round1/dev/old3_base_43877780.log
+43877777	dev older tests, group 2	1	4	900	0.25	0.160	SUCCEEDED	outputs/perf_accel_round1/dev/old2_43877777.log
+43877778	same tests at f71808c, group 2	1	4	900	0.25	0.160	SUCCEEDED	outputs/perf_accel_round1/dev/old2_base_43877778.log
+43877779	dev older tests, group 3	1	4	900	0.25	0.130	SUCCEEDED	outputs/perf_accel_round1/dev/old3_43877779.log
+43877780	same tests at f71808c, group 3	1	4	900	0.25	0.251	FAILED	outputs/perf_accel_round1/dev/old3_base_43877780.log
 43877786	dev plan comparison	1	4	600	0.17	0.017	SUCCEEDED	outputs/perf_accel_round1/dev/plan2_43877786.log
-43877791	stage A tests	4	16	1500	1.67		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/tests_43877791.log
+43877791	stage A tests	4	16	1500	1.67	1.670	FAILED	outputs/perf_accel_round1/stage_a/logs/tests_43877791.log
 43877792	stage A plan	1	5	900	0.25	0.017	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/plan_43877792.log
-43877793	stage A crop_start	4	20	1500	1.67		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/crop_start_43877793.log
-43877794	stage A crop_masked	4	20	1500	1.67		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/crop_masked_43877794.log
-43877795	stage A crop_end	4	20	1500	1.67		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/crop_end_43877795.log
+43877793	stage A crop_start	4	20	1500	1.67	0.380	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_start_43877793.log
+43877794	stage A crop_masked	4	20	1500	1.67	0.281	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_masked_43877794.log
+43877795	stage A crop_end	4	20	1500	1.67	0.278	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_end_43877795.log
 43877796	stage A full	2	10	1800	1.00	0.013	FAILED	outputs/perf_accel_round1/stage_a/logs/full_43877796.log
 43877797	stage A pair	4	20	7200	8.00	0.017	FAILED	outputs/perf_accel_round1/stage_a/logs/pair_43877797.log
-43877804	stage A full	2	10	1800	1.00		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/full_43877804.log
-43877805	stage A pair	4	20	7200	8.00		SUBMITTED	outputs/perf_accel_round1/stage_a/logs/pair_43877805.log
+43877804	stage A full	2	10	1800	1.00	0.032	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/full_43877804.log
+43877805	stage A pair	4	20	7200	8.00	1.943	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/pair_43877805.log
+43878036	review fixes: new tests against the old code (failures expected)	1	4	300	0.08	0.025	SUCCEEDED	outputs/perf_accel_round1/dev/red_43878036.log
+43878037	review fixes: parity tests	1	4	480	0.13	0.086	SUCCEEDED	outputs/perf_accel_round1/dev/green_is_43878037.log
+43878038	review fixes: guard and comparison tests	1	4	420	0.12	0.027	SUCCEEDED	outputs/perf_accel_round1/dev/green_tools_43878038.log
+43878049	review fixes: driver smoke run (hit its limit on a busy node)	1	4	300	0.08	0.084	FAILED	outputs/perf_accel_round1/dev/smoke_43878049.log
+43878122	review fixes: fixed comparison on the Stage A outputs, before the commit	1	4	240	0.07	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/smoke2_43878122.log
+43878123	review fixes: guard, comparison, numeric and driver tests	1	4	300	0.08	0.037	SUCCEEDED	outputs/perf_accel_round1/dev/green2_43878123.log
+43878162	stage A recheck_is	1	5	600	0.17	0.002	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_is_43878162.log
+43878163	stage A recheck_pair	1	5	2400	0.67		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_pair_43878163.log
+43878164	stage A recheck_plan	1	5	600	0.17		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_plan_43878164.log
+43878165	stage A full_again	2	10	450	0.25		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/full_again_43878165.log
+43878166	stage A suite_before	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/suite_before_43878166.log
+43878167	stage A suite_after	4	20	1800	2.00		SUBMITTED	outputs/perf_accel_round1/stage_a_fix/logs/suite_after_43878167.log
