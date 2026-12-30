@@ -199,6 +199,8 @@ def test_command_writes_bedgraphs_record_and_manifest(tmp_path):
     assert record["backend"] == "banded" and record["contract"] == "cworld-is-v1"
     assert [d["w"] for d in record["distances"]] == [2, 3, 5, 8]
     assert {"code", "script_sha256", "cool_sha256", "python", "numpy", "cooler", "machine"} <= record.keys()
+    assert record["sample"] == "s" and [d["file"] for d in record["distances"]] == names
+    assert all(hashlib.sha256((folder / d["file"]).read_bytes()).hexdigest() == d["sha256"] for d in record["distances"])
     # It can be repeated in place.
     assert subprocess.run(command(cool, tmp_path), capture_output=True, env=env).returncode == 0
 
@@ -212,15 +214,26 @@ def test_command_fails_like_the_reference_and_leaves_nothing(name, message, tmp_
     assert not [p for p in (tmp_path / "cworld_insulation").rglob("*") if p.is_file()]
 
 
-def test_command_refuses_a_folder_with_reference_files(tmp_path):
+@pytest.mark.parametrize("left", [
+    f"cworld_insulation/s/s__{CHROM}--is8001--nt0--ids8001--ss1--immean.insulation",
+    f"cworld_insulation/s/s__{CHROM}--is8001--nt0--ids8001--ss1--immean.insulation.bedGraph",
+    f"cworld_insulation/s/s__{CHROM}.is_manifest.tsv", "cworld_insulation/s/s__HC04_A02.is_manifest.tsv", "IS/s/s_IS.tsv"])
+def test_command_refuses_a_sample_with_files_of_unknown_origin(tmp_path, left):
     cool = write("plain", tmp_path)
-    folder = tmp_path / "cworld_insulation/s"
-    folder.mkdir(parents=True)
-    left = folder / f"s__{CHROM}--is8001--nt0--ids8001--ss1--immean.insulation"
+    left = tmp_path / left
+    left.parent.mkdir(parents=True)
     left.write_text("reference\n")
     done = subprocess.run(command(cool, tmp_path), capture_output=True, text=True)
-    assert done.returncode == 1 and "reference backend" in done.stderr
-    assert [p.name for p in folder.iterdir()] == [left.name]
+    assert done.returncode == 1 and "reference backend" in done.stderr and left.name in done.stderr
+    assert [p for step in ("cworld_insulation", "IS") for p in (tmp_path / step).rglob("*") if p.is_file()] == [left]
+
+
+def test_command_refuses_a_prefix_that_the_guard_could_not_check(tmp_path):
+    cool = write("plain", tmp_path)
+    arguments = command(cool, tmp_path)
+    arguments[arguments.index("--prefix") + 1] = str(tmp_path / f"elsewhere/s__{CHROM}")
+    done = subprocess.run(arguments, capture_output=True, text=True)
+    assert done.returncode == 1 and "--prefix" in done.stderr and not (tmp_path / "elsewhere").exists()
 
 
 def test_checksums_do_not_need_python_3_11(tmp_path, monkeypatch):
@@ -246,7 +259,9 @@ def test_whole_chain_in_the_cworld_environment(tmp_path):
                         "--outdir", str(tmp_path / root), "--is-distances", ",".join(map(str, distances)),
                         "--expected-bin-size", str(R)], check=True, capture_output=True)
     done = subprocess.run([sys.executable, "-B", str(REPO / "scripts/compare_is_backends.py"), "--reference",
-                           str(tmp_path / "ref"), "--candidate", str(tmp_path / "new"), "--samples", "s"],
+                           str(tmp_path / "ref"), "--candidate", str(tmp_path / "new"), "--samples", "s",
+                           "--chroms", CHROM, "--distances", *map(str, distances),
+                           "--reference-moved-from", str(tmp_path / "work/d{distance}")],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
     report = json.loads(done.stdout)

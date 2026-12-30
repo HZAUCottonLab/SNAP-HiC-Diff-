@@ -1,15 +1,19 @@
 """Choosing the insulation backend, and refusing output folders that hold results of the other one."""
-import os
+import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import compute_is_banded as banded
+import cworld_is_backend
 from cworld_is_backend import MixedBackendError, check_output_root, parse_backend
 from cworld_is_config import ConfigError
 
@@ -27,32 +31,193 @@ def test_missing_key_is_reference_and_other_values_are_errors():
             parse_backend(config(backend=wrong))
 
 
-def results(root, manifest=False, record=False, merged=False):
-    folder = root / "cworld_insulation/s"
-    folder.mkdir(parents=True)
-    if manifest:
-        (folder / "s__c.is_manifest.tsv").write_text("x")
-    if record:
-        (folder / "s__c.backend.json").write_text('{"backend": "banded"}')
+DISTANCES = (32000, 60000)
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(cworld_is_backend, "SECOND_LOOK_S", 0, raising=False)
+
+
+def reference_results(root, sample="s", chrom="c", merged=True):
+    """The files Perl leaves for one chromosome, and the merged table."""
+    folder = root / "cworld_insulation" / sample
+    folder.mkdir(parents=True, exist_ok=True)
+    names = [banded.bedgraph_name(f"{sample}__{chrom}", d, 2, 4000) for d in DISTANCES]
+    for name in names:
+        for suffix in ("", ".boundaries", ".boundaries.bed", ".bedGraph"):
+            (folder / name.replace(".bedGraph", suffix)).write_text("x\n")
+    (folder / f"{sample}__{chrom}.is_manifest.tsv").write_text(
+        "".join(f"{d}\t{name}\n" for d, name in zip(DISTANCES, names)))
     if merged:
-        (root / "IS/s").mkdir(parents=True)
-        (root / "IS/s/s_IS.tsv").write_text("x")
+        (root / "IS" / sample).mkdir(parents=True, exist_ok=True)
+        (root / "IS" / sample / f"{sample}_IS.tsv").write_text("x\n")
 
 
-@pytest.mark.parametrize("backend, files, allowed", [
-    ("banded", {}, True), ("reference", {}, True),
-    ("banded", dict(manifest=True), False), ("banded", dict(merged=True), False),
-    ("banded", dict(manifest=True, record=True, merged=True), True),
-    ("reference", dict(manifest=True, merged=True), True),
-    ("reference", dict(manifest=True, record=True), False), ("reference", dict(record=True), False),
-])
-def test_output_root_of_the_other_backend_is_refused(tmp_path, backend, files, allowed):
-    results(tmp_path, **files)
-    if allowed:
-        check_output_root(tmp_path, backend)
-    else:
-        with pytest.raises(MixedBackendError, match="new output folder"):
-            check_output_root(tmp_path, backend)
+def banded_results(root, sample="s", chroms=("c",), merged=True):
+    """What compute_is_banded.py and merge_is_banded.py write, from short made-up rows."""
+    root.mkdir(parents=True, exist_ok=True)
+    cool = root / "input.cool"
+    cool.write_text("x")
+    for number, chrom in enumerate(chroms):
+        prefix = root / "cworld_insulation" / sample / f"{sample}__{chrom}"
+        found = [{"distance": d, "w": 1, "k": 2, "rows": f"{chrom}\t0\t4000\t0.{number}\n{chrom}\t4000\t8000\tNA\n"}
+                 for d in DISTANCES]
+        args = SimpleNamespace(cool=cool, chrom=chrom, expected_bin_size=4000, ids_divisor=2)
+        files = banded.render(prefix, found, 2, 4000)
+        banded.write(prefix, files, banded.make_record(args, sample, 2, found, files))
+    if merged:
+        done = merge(root, sample, chroms)
+        assert done.returncode == 0, done.stderr
+
+
+def merge(root, sample="s", chroms=("c",)):
+    return subprocess.run([sys.executable, "-B", str(REPO / "scripts/merge_is_banded.py"), "--sample", sample, "--chroms",
+                           *chroms, "--outdir", str(root), "--is-distances", ",".join(map(str, DISTANCES)),
+                           "--expected-bin-size", "4000"], capture_output=True, text=True)
+
+
+def refused(root, backend, *words):
+    with pytest.raises(MixedBackendError, match="new output folder") as error:
+        check_output_root(root, backend)
+    assert all(word in str(error.value) for word in words), error.value
+
+
+def test_each_backend_accepts_an_empty_root_and_its_own_results(tmp_path):
+    for backend in ("reference", "banded"):
+        check_output_root(tmp_path / "none", backend)
+    reference_results(tmp_path / "perl")
+    check_output_root(tmp_path / "perl", "reference")
+    banded_results(tmp_path / "new", chroms=("c", "d"))
+    check_output_root(tmp_path / "new", "banded")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_each_backend_refuses_the_results_of_the_other(tmp_path, merged):
+    reference_results(tmp_path / "perl", merged=merged)
+    refused(tmp_path / "perl", "banded")
+    banded_results(tmp_path / "new", merged=merged)
+    refused(tmp_path / "new", "reference")
+
+
+def test_reference_refuses_any_record_even_an_unreadable_one(tmp_path):
+    for number, place in enumerate(("cworld_insulation/s/s__c.backend.json", "IS/s/s_IS.backend.json")):
+        root = tmp_path / str(number)
+        reference_results(root)
+        (root / place).write_text("")
+        refused(root, "reference", place)
+
+
+def test_banded_refuses_a_single_output_of_unknown_origin(tmp_path):
+    reference_results(tmp_path / "perl")
+    for number, path in enumerate(sorted(p for p in (tmp_path / "perl").rglob("*") if p.is_file())):
+        root = tmp_path / str(number)
+        copy = root / path.relative_to(tmp_path / "perl")
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(path.read_bytes())
+        refused(root, "banded", copy.name)
+
+
+@pytest.mark.parametrize("text", ["", "{}", "[]", '{"backend": "banded"}', '{"backend": "reference"}', "not json"])
+def test_a_record_without_valid_content_does_not_count(tmp_path, text):
+    reference_results(tmp_path, merged=False)
+    (tmp_path / "cworld_insulation/s/s__c.backend.json").write_text(text)
+    refused(tmp_path, "banded")
+
+
+@pytest.mark.parametrize("key, value", [
+    ("backend", "reference"), ("contract", "cworld-is-v0"), ("sample", "t"), ("chrom", "d"), ("distances", []),
+    ("distances", None), ("resolution", 5000), ("ids_divisor", 1), ("ids_divisor", 0)])
+def test_every_part_of_a_record_is_checked(tmp_path, key, value):
+    banded_results(tmp_path, merged=False)
+    path = tmp_path / "cworld_insulation/s/s__c.backend.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), key: value}))
+    refused(tmp_path, "banded", path.name)
+
+
+def test_a_record_has_to_match_its_files(tmp_path):
+    def shorter(folder):
+        path = folder / banded.bedgraph_name("s__c", DISTANCES[1], 2, 4000)
+        path.write_text(path.read_text()[:-3])
+
+    def missing(folder):
+        (folder / banded.bedgraph_name("s__c", DISTANCES[0], 2, 4000)).unlink()
+
+    def other_manifest(folder):
+        path = folder / "s__c.is_manifest.tsv"
+        path.write_text("".join(reversed(path.read_text().splitlines(keepends=True))))
+
+    for damage in (shorter, missing, other_manifest):
+        root = tmp_path / damage.__name__
+        banded_results(root, merged=False)
+        damage(root / "cworld_insulation/s")
+        refused(root, "banded")
+
+
+def test_one_chromosome_does_not_vouch_for_another_or_for_the_merged_table(tmp_path):
+    banded_results(tmp_path / "a", merged=False)
+    reference_results(tmp_path / "a", chrom="d", merged=False)
+    refused(tmp_path / "a", "banded", "s__d")
+    banded_results(tmp_path / "b", merged=False)
+    (tmp_path / "b/IS/s").mkdir(parents=True)
+    (tmp_path / "b/IS/s/s_IS.tsv").write_text("x\n")
+    refused(tmp_path / "b", "banded", "s_IS.tsv")
+    # Nor does the record of another table, or one sample for another.
+    banded_results(tmp_path / "c")
+    (tmp_path / "c/IS/s/s_IS.tsv").write_text("x\n")
+    refused(tmp_path / "c", "banded", "s_IS.tsv")
+    banded_results(tmp_path / "d")
+    reference_results(tmp_path / "d", sample="t")
+    refused(tmp_path / "d", "banded", "t")
+
+
+def test_files_that_a_running_job_is_renaming_are_not_an_error(tmp_path, monkeypatch):
+    banded_results(tmp_path, merged=False)
+    record = tmp_path / "cworld_insulation/s/s__c.backend.json"
+    text = record.read_text()
+    record.unlink()
+    monkeypatch.setattr(cworld_is_backend.time, "sleep", lambda _: record.write_text(text))
+    check_output_root(tmp_path, "banded")
+    (tmp_path / "cworld_insulation/s/.s__c.is_manifest.tsv.tmp.1").write_text("half")
+    check_output_root(tmp_path, "banded")
+
+
+def test_merge_writes_the_reference_table_and_its_record(tmp_path):
+    banded_results(tmp_path, chroms=("c", "d"))
+    folder = tmp_path / "IS/s"
+    assert sorted(p.name for p in folder.iterdir()) == ["s_IS.backend.json", "s_IS.tsv"]
+    done = subprocess.run([sys.executable, "-B", str(REPO / "scripts/convert_cworld_IS_to_meltron_IS.py"), "--sample", "s",
+                           "--chroms", "c", "d", "--manifests",
+                           *(str(tmp_path / f"cworld_insulation/s/s__{c}.is_manifest.tsv") for c in "cd"), "--outdir",
+                           str(tmp_path / "plain"), "--is-distances", ",".join(map(str, DISTANCES)),
+                           "--expected-bin-size", "4000"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    table = (folder / "s_IS.tsv").read_bytes()
+    assert table == (tmp_path / "plain/IS/s/s_IS.tsv").read_bytes()
+    record = json.loads((folder / "s_IS.backend.json").read_text())
+    assert record["sha256"] == hashlib.sha256(table).hexdigest() and list(record["chroms"]) == ["c", "d"]
+    assert merge(tmp_path, chroms=("c", "d")).returncode == 0            # can be repeated
+
+
+def test_merge_needs_a_valid_record_for_every_chromosome(tmp_path):
+    def no_record(folder):
+        for path in folder.glob("s__d*"):
+            path.unlink()
+
+    def same_size_other_value(folder):
+        path = folder / banded.bedgraph_name("s__d", DISTANCES[0], 2, 4000)
+        path.write_text(path.read_text().replace("0.1", "0.2"))
+
+    def no_manifest(folder):
+        (folder / "s__d.is_manifest.tsv").unlink()
+
+    for damage in (no_record, same_size_other_value, no_manifest):
+        root = tmp_path / damage.__name__
+        banded_results(root, chroms=("c", "d"), merged=False)
+        damage(root / "cworld_insulation/s")
+        done = merge(root, chroms=("c", "d"))
+        assert done.returncode == 1 and "s__d" in done.stderr
+        assert not [p for p in root.glob("IS/s/*") if p.is_file()]
 
 
 def dry_run(tmp_path, backend):
@@ -93,11 +258,13 @@ def test_each_backend_plans_its_own_program(tmp_path, backend, script, other):
     assert plan.count(script) == 2 and other not in plan
     rule = "compute_IS_chrom_banded" if backend == "banded" else "compute_IS_chrom"
     assert re.search(rf"^\s*{rule}\s+2\s*$", plan, re.M), plan
+    merge_rule = "merge_IS_banded" if backend == "banded" else "merge_IS"
+    assert re.search(rf"^\s*{merge_rule}\s+1\s*$", plan, re.M), plan
 
 
 def test_workflow_stops_on_an_invalid_backend_and_on_a_mixed_folder(tmp_path):
     code, plan = dry_run(tmp_path / "a", "fast")
     assert code != 0 and "backend" in plan
-    results(tmp_path / "b/out", manifest=True, merged=True)
+    reference_results(tmp_path / "b/out")
     code, plan = dry_run(tmp_path / "b", "banded")
     assert code != 0 and "new output folder" in plan

@@ -19,9 +19,9 @@ import cooler
 import numpy as np
 
 from code_provenance import git_state
-from cworld_is_backend import MANIFEST_SUFFIX, RECORD_SUFFIX
+from cworld_is_backend import (CONTRACT, MANIFEST_SUFFIX, RECORD_SUFFIX, bedgraph_name, box_bins, check_output_root,
+                               delta_bins, manifest_text, sha256)
 
-CONTRACT = "cworld-is-v1"
 MAX_CELLS = 20000 * 20000              # CWorld refuses to store more
 BLOCK_CELLS = 2 ** 20                  # box cells held at a time
 LOG2 = math.log(2)
@@ -33,23 +33,6 @@ class InputError(ValueError):
 
 class ReferenceWouldFail(ValueError):
     """matrix2insulation.pl exits with an error on this input, so this program does too."""
-
-
-# ── geometry and names ───────────────────────────────────────────────────────
-
-def box_bins(distance, resolution):
-    return max(2, math.ceil((distance - 1) / resolution))
-
-
-def delta_bins(distance, divisor, resolution):
-    bins = math.ceil((distance // divisor) / resolution)
-    return bins + bins % 2
-
-
-def bedgraph_name(name, distance, divisor, resolution):
-    w, k = box_bins(distance, resolution), delta_bins(distance, divisor, resolution)
-    return (f"{name}--is{w * resolution + 1}--nt0--ids{k * resolution + 1}--ss1--immean"
-            ".insulation.bedGraph")
 
 
 def track_line(stem):
@@ -230,42 +213,44 @@ def compute(cool, chrom, distances, divisor, resolution):
 
 # ── output ───────────────────────────────────────────────────────────────────
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while piece := handle.read(2 ** 20):
-            digest.update(piece)
-    return digest.hexdigest()
-
-
-def replace_text(path, text):
-    temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    try:
-        temporary.write_text(text)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def write(prefix, results, divisor, resolution, record):
-    """bedGraphs, then the record, then the manifest: a manifest never stands without its record."""
-    folder, manifest = prefix.parent, []
-    folder.mkdir(parents=True, exist_ok=True)
+def render(prefix, results, divisor, resolution):
+    """[(name, bytes)] of the bedGraphs, track line included."""
+    files = []
     for result in results:
         name = bedgraph_name(prefix.name, result["distance"], divisor, resolution)
         stem = f"{prefix}{name[len(prefix.name):-len('.bedGraph')]}"
-        replace_text(folder / name, track_line(stem) + result["rows"])
-        manifest.append(f"{result['distance']}\t{name}\n")
-    replace_text(Path(f"{prefix}{RECORD_SUFFIX}"), json.dumps(record, indent=1) + "\n")
-    replace_text(Path(f"{prefix}{MANIFEST_SUFFIX}"), "".join(manifest))
+        files.append((name, (track_line(stem) + result["rows"]).encode()))
+    return files
 
 
-def make_record(args, n, results):
+def write(prefix, bedgraphs, record):
+    """bedGraphs, then the record, then the manifest: a manifest never stands without its record.
+
+    Everything is on disk under hidden names before the first file gets its final name.
+    """
+    folder = prefix.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    files = [*bedgraphs, (prefix.name + RECORD_SUFFIX, (json.dumps(record, indent=1) + "\n").encode()),
+             (prefix.name + MANIFEST_SUFFIX, manifest_text(record["distances"]).encode())]
+    temporary = [folder / f".{name}.tmp.{os.getpid()}" for name, _ in files]
+    try:
+        for path, (_, content) in zip(temporary, files):
+            path.write_bytes(content)
+        for path, (name, _) in zip(temporary, files):
+            os.replace(path, folder / name)
+    finally:
+        for path in temporary:
+            path.unlink(missing_ok=True)
+
+
+def make_record(args, sample, n, results, bedgraphs):
     return {"backend": "banded", "contract": CONTRACT, "code": git_state(), "script_sha256": sha256(__file__),
-            "cool": str(args.cool), "cool_sha256": sha256(args.cool), "chrom": args.chrom, "bins": n,
+            "cool": str(args.cool), "cool_sha256": sha256(args.cool), "sample": sample, "chrom": args.chrom, "bins": n,
             "resolution": args.expected_bin_size, "ids_divisor": args.ids_divisor,
-            "distances": [{"distance": r["distance"], "w": r["w"], "k": r["k"],
-                           "rows_sha256": hashlib.sha256(r["rows"].encode()).hexdigest()} for r in results],
+            "distances": [{"distance": r["distance"], "w": r["w"], "k": r["k"], "file": name, "bytes": len(content),
+                           "sha256": hashlib.sha256(content).hexdigest(),
+                           "rows_sha256": hashlib.sha256(r["rows"].encode()).hexdigest()}
+                          for r, (name, content) in zip(results, bedgraphs, strict=True)],
             "python": platform.python_version(), "numpy": np.__version__, "cooler": cooler.__version__,
             "machine": platform.machine()}
 
@@ -289,14 +274,13 @@ def main():
                 handle.write(message + "\n")
     prefix = Path(args.prefix)
     try:
-        # CWorld writes `.insulation` and `.insulation.boundaries`; this program never does.
-        foreign = sorted(p.name for p in prefix.parent.glob(f"{prefix.name}--is*.insulation*")
-                         if not p.name.endswith(".insulation.bedGraph"))
-        if foreign:
-            raise InputError(f"{prefix.parent} holds files of the reference backend ({foreign[0]}); "
-                             "use a new output folder")
+        sample, step = prefix.parent.name, prefix.parent.parent
+        if step.name != "cworld_insulation" or prefix.name != f"{sample}__{args.chrom}":
+            raise InputError(f"--prefix has to be ROOT/cworld_insulation/SAMPLE/SAMPLE__{args.chrom}, got {prefix}")
+        check_output_root(step.parent, "banded", sample)
         n, results = compute(args.cool, args.chrom, args.distances, args.ids_divisor, args.expected_bin_size)
-        write(prefix, results, args.ids_divisor, args.expected_bin_size, make_record(args, n, results))
+        bedgraphs = render(prefix, results, args.ids_divisor, args.expected_bin_size)
+        write(prefix, bedgraphs, make_record(args, sample, n, results, bedgraphs))
     except ValueError as error:
         say(f"[ERROR] compute_is_banded {args.cool} {args.chrom}: {error}", sys.stderr)
         return 1
