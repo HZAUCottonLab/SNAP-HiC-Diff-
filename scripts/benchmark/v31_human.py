@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Gates R and U1 of caller v3_1_1d on human replicates (contract v3_1_validation).
+
+  prepare GATE   manifests, chromosome sizes and commands
+  caller GATE    pair QC, fit-null, then the calls of every query (R also remakes v3 1d_only for check R1)
+  cells GATE     one harness cell per query
+  evaluate GATE  the checks of the gate, written to verdict.tsv
+
+v31_human.sh runs these steps in their environments. The v1.1.6 archive is only read. Gate R uses its
+matrices, insulation, candidate regions and v2/v3 cells. Gate U1 needs the upstream results made by
+``v31_human.sh u1-chain``. Every output goes to a new folder, and existing outputs are refused.
+"""
+import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+REPO = Path(__file__).resolve().parents[2]
+CHROMS = [f"chr{n}" for n in range(1, 23) if n != 19]          # contract v3_confirmation.gate_B
+SCALES, TOOL_SEED, TOOL_CPUS = (25, 50, 75, 100, 125), 11, 16
+FILES = {"GM12878": "GM12878.4DNES3JX38V5", "IMR90": "IMR90.4DNES1ZEJNRU", "HFFc6": "HFFc6.4DNES2R6PUEK",
+         "HCT116_RAD21_UT": "HCT116_RAD21_UT.4DNES3QAGOZZ", "HCT116_RAD21_IAA6h": "HCT116_RAD21_IAA6h.4DNESJV9TH8Q",
+         "K562": "K562.4DNESI7DEJTM", "HAP1": "HAP1.4DNESUTEOMGQ"}
+TUNING = {"GM12878_bio3_bio5": ("GM12878_bio3", "GM12878_bio5"), "IMR90_bio1_bio2": ("IMR90_bio1", "IMR90_bio2"),
+          "HFFc6_bio1_bio2": ("HFFc6_bio1", "HFFc6_bio2")}
+UT, IAA = "HCT116_RAD21_UT_bio", "HCT116_RAD21_IAA6h_bio"
+QUERIES = {"R": {"call_rep1": (UT + "1", IAA + "1"), "call_rep2": (UT + "2", IAA + "2"), "null": (UT + "1", UT + "2")},
+           "U1": {"K562": ("K562_bio1", "K562_bio2"), "HAP1": ("HAP1_bio2", "HAP1_bio3")}}
+NAMES = {"R": "HCT116_RAD21_UT_vs_IAA6h", "U1": "U1_null"}
+TARGETS = {"R": 300_000_000, "U1": 110_000_000}
+FOLDS = {"call_rep1": "call_rep2", "call_rep2": "call_rep1"}
+V31, V3, V2 = "v3_1_1d", "v3_1d", "v2"
+PEAK = ["chrom", "summit", "refinement_direction"]
+
+
+class Gate:
+    def __init__(self, name, root, archive):
+        self.name, self.root, self.archive = name, Path(root).resolve(), Path(archive).resolve()
+        if self.root == self.archive or self.archive in self.root.parents:
+            raise ValueError("the output folder lies inside the archive")
+        self.out = self.root / f"gate_{name}"
+        self.old = self.archive / "gate_b_human"
+        self.queries = QUERIES[name]
+        if name == "R":
+            self.tuning_results, self.results = self.old / "run/tune/results", self.old / "run/gn_v3/results"
+        else:
+            self.tuning_results = self.results = self.root / "gate_b_human/run/tune/results"
+
+    def query_name(self, split):
+        return f"{NAMES[self.name]}.{split}"
+
+    def loci(self, split, caller=V31):
+        return self.out / "calls" / caller / split / "is_change_loci.tsv"
+
+    def raw(self, sample, resolution=4000):
+        line, bio = sample.rsplit("_bio", 1)
+        return f"{self.root.parents[1]}/data/benchmark_external/hg38/{FILES[line]}.bio{bio}.mcool::/resolutions/{resolution}"
+
+
+def cools(results, sample):
+    return [str(results / f"balanced/{sample}/{sample}__{chrom}_iced.cool") for chrom in CHROMS]
+
+
+def meltron(results, name):
+    return [str(results / f"window_scales/r4000/w{w}/meltron/{name}/{name}_meltron_merged.tsv") for w in SCALES]
+
+
+def insulation(results, sample):
+    return str(results / f"IS/{sample}/{sample}_IS.tsv")
+
+
+# ── commands ─────────────────────────────────────────────────────────────────
+
+def manifest_rows(gate):
+    """The tuning pairs with everything fit-null reads, and the null queries for a QC report of their own."""
+    tuning = [{"pair_id": pair, "is_a": insulation(gate.tuning_results, a), "is_b": insulation(gate.tuning_results, b),
+               "cool_a": ",".join(cools(gate.tuning_results, a)), "cool_b": ",".join(cools(gate.tuning_results, b)),
+               "meltron_tables": ",".join(meltron(gate.tuning_results, f"{a}_vs_{b}"))} for pair, (a, b) in TUNING.items()]
+    null = [{"pair_id": split, "cool_a": ",".join(cools(gate.results, a)), "cool_b": ",".join(cools(gate.results, b))}
+            for split, (a, b) in gate.queries.items() if split not in FOLDS]
+    return tuning, null
+
+
+def qc_command(gate, which):
+    return [sys.executable, REPO / "scripts/pair_qc.py", "--manifest", gate.out / f"{which}.manifest.tsv",
+            "--totals", gate.out / f"{which}.totals.tsv", "--out", gate.out / f"pair_qc.{which}.json"]
+
+
+def fit_command(gate):
+    return [sys.executable, REPO / "scripts/ebmg_v31_caller.py", "fit-null", "--manifest", gate.out / "tuning.manifest.tsv",
+            "--null-pairs", REPO / "config/human_tuning_null_pairs.tsv", "--sample-units", REPO / "config/benchmark_sample_units.tsv",
+            "--chrom-sizes", gate.out / "chrom.sizes", "--pair-qc", gate.out / "pair_qc.tuning.json",
+            "--target-cis", TARGETS[gate.name], "--out", gate.out / "null_params.v3_1.json"]
+
+
+def call_command(gate, split, caller=V31):
+    (a, b), name, table = gate.queries[split], gate.query_name(split), gate.loci(split, caller)
+    command = [sys.executable, REPO / "scripts/call_is_change_loci.py",
+               "--candidate-regions", gate.results / f"multiscale/r4000/{name}/candidate_union.tsv",
+               "--is-a", insulation(gate.results, a), "--is-b", insulation(gate.results, b),
+               "--cool-a", *cools(gate.results, a), "--cool-b", *cools(gate.results, b), "--config", REPO / "config/config.yaml",
+               "--out-primary", table, "--out-preliminary", table.with_name("preliminary.tsv"),
+               "--out-masked", table.with_name("masked.bed"), "--log", table.with_name("caller.log"),
+               "--meltron-tables", *meltron(gate.results, name), "--samples", a, b,
+               "--sample-units", REPO / "config/benchmark_sample_units.tsv",
+               "--out-20kb", table.with_name("calls_20kb.tsv"), "--out-evaluable-20kb", table.with_name("evaluable_20kb.bed")]
+    if caller == V31:
+        return command + ["--caller-mode", "v3_1_1d", "--target-cis", TARGETS[gate.name],
+                          "--null-params-json", gate.out / "null_params.v3_1.json"]
+    return command + ["--caller-mode", "v3_ebmg_gls", "--gate-mode", "1d_only",
+                      "--null-params-json", gate.old / "human_null_params.json"]
+
+
+def cell_command(gate, split, commit):
+    a, b = gate.queries[split]
+    command = [sys.executable, REPO / "scripts/benchmark/run_pilot.py", "--cool-a", gate.raw(a), "--cool-b", gate.raw(b),
+               "--comparison", NAMES[gate.name] if gate.name == "R" else split, "--split", split if gate.name == "R" else "null",
+               "--out-dir", gate.out / "runs" / split, "--target-depth", TARGETS[gate.name], "--depth-match-scope", "genome_wide",
+               "--seed", TOOL_SEED, "--cpus", TOOL_CPUS, "--tools", "SNAP-HiC-Diff", "--snap-loci", gate.loci(split),
+               "--snap-is-a", insulation(gate.results, a), "--snap-is-b", insulation(gate.results, b), "--snap-commit", commit]
+    for chrom in CHROMS:
+        command += ["--chrom", chrom]
+    return command
+
+
+def run_all(commands, folder):
+    """Run named commands side by side; the first failure is reported after all have ended."""
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def one(item):
+        name, command = item
+        command = [str(part) for part in command]
+        with open(folder / f"{name}.log", "w") as log:
+            log.write(shlex.join(command) + "\n")
+            log.flush()
+            return name, subprocess.run(command, stdout=log, stderr=subprocess.STDOUT).returncode
+    with ThreadPoolExecutor(len(commands)) as pool:
+        codes = dict(pool.map(one, commands.items()))
+    print(codes, flush=True)
+    failed = [f"{folder / name}.log" for name, code in codes.items() if code]
+    if failed:
+        raise SystemExit(f"failed, see {' '.join(failed)}")
+
+
+# ── steps ────────────────────────────────────────────────────────────────────
+
+def prepare(gate):
+    import cooler
+    gate.out.mkdir(parents=True)           # an existing folder is refused, so no result is ever overwritten
+    tuning, null = manifest_rows(gate)
+    pairs = {**TUNING, **gate.queries}
+    for which, rows in (("tuning", tuning), ("null", null)):
+        pd.DataFrame(rows).to_csv(gate.out / f"{which}.manifest.tsv", sep="\t", index=False)
+        totals = [{"pair_id": row["pair_id"], "total_a": gate.raw(pairs[row["pair_id"]][0], 20000),
+                   "total_b": gate.raw(pairs[row["pair_id"]][1], 20000)} for row in rows]
+        pd.DataFrame(totals).to_csv(gate.out / f"{which}.totals.tsv", sep="\t", index=False)
+    needed = [path for row in tuning + null for key, value in row.items() if key != "pair_id" for path in value.split(",")]
+    for split, samples in gate.queries.items():
+        needed += [gate.results / f"multiscale/r4000/{gate.query_name(split)}/candidate_union.tsv",
+                   *meltron(gate.results, gate.query_name(split)), *(insulation(gate.results, s) for s in samples)]
+    absent = [str(path) for path in needed if not Path(path).is_file()]
+    if absent:
+        raise SystemExit(f"{len(absent)} inputs are missing, first: {absent[:3]}")
+    first = next(iter(TUNING.values()))[0]
+    sizes = {c: int(cooler.Cooler(path).chromsizes[c]) for c, path in zip(CHROMS, cools(gate.tuning_results, first))}
+    (gate.out / "chrom.sizes").write_text("".join(f"{c}\t{n}\n" for c, n in sizes.items()))
+
+
+def caller(gate):
+    logs = gate.out / "logs"
+    run_all({f"qc_{which}": qc_command(gate, which) for which in ("tuning", "null")}, logs)
+    run_all({"fit_null": fit_command(gate)}, logs)
+    arms = (V31, V3) if gate.name == "R" else (V31,)
+    for split in gate.queries:
+        for arm in arms:
+            gate.loci(split, arm).parent.mkdir(parents=True)
+    run_all({f"call_{arm}_{split}": call_command(gate, split, arm) for split in gate.queries for arm in arms}, logs)
+
+
+def cells(gate):
+    from code_provenance import git_state
+    state = git_state()
+    if not state["commit"] or state["uncommitted_changes"] is not False:
+        raise SystemExit("the code has no clean commit; freeze it with v31_human.sh freeze")
+    run_all({f"cell_{split}": cell_command(gate, split, state["commit"]) for split in gate.queries}, gate.out / "logs")
+
+
+# ── checks ───────────────────────────────────────────────────────────────────
+
+def compare_peaks(old, kept, excluded):
+    """R1: the peaks of v3 1d_only are exactly the kept and the excluded ones, with unchanged scores."""
+    tables = [t[t["z_1d"].notna()].set_index(PEAK) for t in (old, kept, excluded)]
+    if any(t.index.duplicated().any() for t in tables):
+        raise ValueError("a peak is listed twice")
+    old, kept, excluded = tables
+    both, joined = kept.index.intersection(excluded.index), kept.index.append(excluded.index)
+    lost, new = old.index.difference(joined), joined.difference(old.index)
+    shared = kept.index.intersection(old.index)
+    change = float((kept.loc[shared, "z_1d"] - old.loc[shared, "z_1d"]).abs().max()) if len(shared) else 0.0
+    unexplained = int(excluded["exclusion_reason"].fillna("").eq("").sum()) if len(excluded) else 0
+    return {"v3_peaks": len(old), "kept": len(kept), "excluded": len(excluded), "lost_without_reason": len(lost) + unexplained,
+            "new": len(new), "in_both": len(both), "max_abs_dz": change,
+            "pass": not (len(lost) or len(new) or len(both) or unexplained) and change <= 1e-9}
+
+
+def null_call_rate(calls, units, sizes, limit):
+    """Default calls per evaluable 20 kb bin of a null pair, with the 5 Mb block interval."""
+    from benchmark import metrics_evaluator as me
+    from benchmark.resampling import block_labels, bootstrap_mean
+    rate = me.null_rate(calls, len(units))
+    at = pd.MultiIndex.from_frame(units[["chrom", "start"]])
+    called = at.isin(pd.MultiIndex.from_frame(calls.loc[calls["called_default"], ["chrom", "start"]]))
+    if called.sum() != rate["null_calls"]:
+        raise ValueError("a default call is outside the evaluable bins or shares its bin")
+    interval = bootstrap_mean(called.astype(float), block_labels(units["chrom"], units["start"], sizes))
+    return {"calls": rate["null_calls"], "units": len(units), "value": rate["FDP_null"], "ci_low": interval["ci_low"],
+            "ci_high": interval["ci_high"], "limit": limit, "ci_excludes_excess": bool(interval["ci_high"] <= limit),
+            "pass": bool(rate["FDP_null"] <= limit)}
+
+
+def judge_gaps(rows):
+    """R5 per row: fail above 1.5; an interval that cannot be computed is undecidable, never a pass."""
+    low = rows["obs_exp_ci_low"].astype(float)
+    return rows.assign(verdict=np.select([low.isna(), low > 1.5], ["undecidable", "fail"], "pass"))
+
+
+def two_fold(arms, sizes, iterations=1000, seed=20261228):
+    """Mean over folds of a per-locus value, first arm minus second, with one joint block bootstrap.
+
+    arms: per tool a list of (chrom, position, value) per fold. Same estimator as in the v3 confirmation.
+    """
+    from benchmark.resampling import block_labels
+    labels = [[block_labels(c, p, sizes).astype(str) for c, p, _ in arm] for arm in arms]
+    names = np.unique(np.concatenate([own for arm in labels for own in arm]))
+    draws = np.random.default_rng(seed).multinomial(len(names), np.full(len(names), 1 / len(names)), iterations)
+    weights, total = np.vstack([np.ones(len(names), int), draws]), 0
+    for sign, arm, own in zip((1, -1), arms, labels):
+        for (_, _, value), block in zip(arm, own):
+            index = np.searchsorted(names, block)
+            top = weights @ np.bincount(index, value, len(names))
+            bottom = weights @ np.bincount(index, minlength=len(names))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                total = total + sign * np.where(bottom > 0, top / bottom, np.nan) / len(arm)
+    low, high = np.nanpercentile(total[1:], [2.5, 97.5])
+    return {"value": float(total[0]), "ci_low": float(low), "ci_high": float(high)}
+
+
+def v3_units(gate, split, sizes):
+    """20 kb bins with a 4 kb bin that is evaluable in v3 1d_only, from the domain table of the v3.1 run."""
+    table = pd.read_csv(f"{gate.loci(split)}.domains.tsv.gz", sep="\t")
+    table = table[table["evaluable"].eq(1)]
+    units = table.assign(start=table["start"] // 20000 * 20000)[["chrom", "start"]].drop_duplicates()
+    return units.assign(end=np.minimum(units["start"] + 20000, units["chrom"].map(sizes))).reset_index(drop=True)
+
+
+def cell_path(gate, split, tool, suffix, track="unified_20kb"):
+    from benchmark import schema
+    comparison, own = (NAMES["R"], split) if gate.name == "R" else (split, "null")
+    folder = {V31: gate.out / "runs" / split, V3: gate.old / f"runs/{split}/v3_gn", V2: gate.old / f"runs/{split}/v2_gn"}[tool]
+    name = "SNAP-HiC-Diff_1D" if tool == V3 else "SNAP-HiC-Diff"
+    return folder / "calls" / schema.file_name(name, comparison, own, track, suffix)
+
+
+def matrix(gate, split, label, resolution=20000):
+    folder = gate.old / f"runs/{split}/main" if gate.name == "R" else gate.out / "runs" / split
+    return f"{folder}/matched/{label}.mcool::resolutions/{resolution}"
+
+
+def gap_job(job):
+    """All E4 rows of one query and track."""
+    from benchmark import gap_evaluator as gap, schema
+    gate, split, track, sizes, points, domains = job
+    external = gate.root.parents[1] / "data/benchmark_external/hg38"
+    own = lambda table: table[table["chrom"].isin(sizes)]
+    sequence = pd.concat([pd.read_csv(gate.old / "evaluation_gn/fasta_N_runs.tsv", sep="\t"), own(gap.ucsc_gap(external / "gap.txt.gz")),
+                          own(gap.ucsc_centromeres(external / "cytoBand.txt.gz"))])
+    tiers = gap.gap_tiers(sizes, track, sequence=sequence, mappability=own(schema.read_bed(external / "hg38-blacklist.v2.bed.gz")),
+                          uri_a=matrix(gate, split, "A", 4000), uri_b=matrix(gate, split, "B", 4000))
+    return pd.concat([gap.boundary_enrichment(calls, tiers, sizes, track, units).assign(
+        split=split, track=track, operating_point=label, domain=domain)
+        for label, calls in points.items() for domain, units in domains.items()], ignore_index=True)
+
+
+def ata_job(job):
+    """Boundary ATA of the top 200 of one fold on the matrices of the other fold; writes the loci table."""
+    from benchmark import ata_evaluator as ata
+    gate, split, calls = job
+    oe = {key: ata.ObservedExpected(matrix(gate, *key)) for key in ((split, "A"), (FOLDS[split], "A"), (FOLDS[split], "B"))}
+    prefix = gate.out / f"evaluation/ata/{V31}.{split}.top_200"
+    ata.evaluate(calls, mode="boundary", operating_point="top_200", calling_a=oe[split, "A"], scoring_a=oe[FOLDS[split], "A"],
+                 scoring_b=oe[FOLDS[split], "B"], calling_libraries=ata.library_ids(gate.queries[split]),
+                 scoring_libraries=ata.library_ids(gate.queries[FOLDS[split]]), out_prefix=prefix)
+    return split
+
+
+def ata_values(path):
+    table = pd.read_csv(path, sep="\t", na_values="NA")
+    table = table[np.isfinite(table["E_minus_background"].astype(float))]
+    return table["chrom"].to_numpy(), table["point_bp"].to_numpy(), table["E_minus_background"].to_numpy(float)
+
+
+def auprc(gate, split, tool, sizes):
+    from benchmark import metrics_evaluator as me, schema
+    external = gate.root.parents[1] / "data/benchmark_external/hg38"
+    peaks = {n: schema.read_bed(next(external.glob(f"HCT116_{n}.*.narrowPeak.gz"))) for n in ("CTCF", "RAD21")}
+    peaks = {n: p[p["chrom"].isin(sizes)] for n, p in peaks.items()}
+    table = pd.read_csv(gate.old / f"runs/{split}/main/calls/shared/insulation.A.20000.100000.tsv", sep="\t")
+    table = table[table["is_boundary_100000"].astype(bool) & table["chrom"].isin(sizes)].reset_index(drop=True)
+    calls = schema.read_table(cell_path(gate, split, tool, "boundary.tsv"), "boundary")
+    return me.cobound_auprc(table.assign(point_bp=table["start"] + 10000), calls, peaks["CTCF"], peaks["RAD21"])["auprc"]
+
+
+def evaluate(gate, workers):
+    from benchmark import metrics_evaluator as me, schema
+    from benchmark.contract import load_contract
+    folder, rules = gate.out / "evaluation", load_contract()["v3_1_validation"]
+    folder.mkdir()
+    limit, checks = rules["null_call_rate"]["max"], []
+    sizes = {c: int(n) for c, n in pd.read_csv(gate.out / "chrom.sizes", sep="\t", header=None).itertuples(index=False)}
+    if set(sizes) != set(CHROMS):
+        raise ValueError("chrom.sizes does not hold the chromosomes of the gate")
+    boundary = lambda split, tool, track="unified_20kb": schema.read_table(cell_path(gate, split, tool, "boundary.tsv", track), "boundary")
+    units = lambda split, tool, track="unified_20kb": schema.read_bed(cell_path(gate, split, tool, "evaluable.bed", track))
+    note = lambda check, split, verdict, **detail: checks.append(
+        {"check": check, "split": split, "verdict": verdict, "detail": json.dumps(detail, default=float)})
+    word = lambda passed: "pass" if passed else "fail"
+
+    # Null call rate and coverage
+    for split in gate.queries:
+        if split not in FOLDS:
+            result = null_call_rate(boundary(split, V31), units(split, V31), sizes, limit)
+            note("R4" if gate.name == "R" else "null_call_rate", split, word(result.pop("pass")), **result)
+        counts = json.loads(Path(f"{gate.loci(split).with_suffix('')}.ebmg.json").read_text())["units"]
+        share = counts["eligible_over_evaluable_20kb"]
+        note("R6", split, word(share is not None and share >= 0.85), **counts)
+
+    # Operating points; in U1 there is no common null, so only the default calls are judged
+    points = {split: {"default": (t := boundary(split, V31))[t["called_default"]]} for split in gate.queries}
+    if gate.name == "R":
+        threshold = {(tool, target): me.calibrate_equal_fpr(
+            {"null": (boundary("null", tool)["score"].to_numpy(), len(units("null", tool)))}, target)["threshold"]
+            for tool in (V31, V3, V2) for target in (0.001, 0.005)}
+        for split in gate.queries:
+            table = boundary(split, V31)
+            points[split] |= {"top_200": me.operating_sets(table, top_k=200)["top_200"][0],
+                              "equal_fpr_0.005": me.operating_sets(table, threshold=threshold[V31, 0.005])["equal_fpr"][0]}
+        for split in FOLDS:
+            peaks = lambda caller, *names: pd.concat([pd.read_csv(gate.loci(split, caller).with_name(name), sep="\t",
+                                                                  float_precision="round_trip") for name in names])
+            both = ("is_change_loci.tsv", "preliminary.tsv")
+            result = compare_peaks(peaks(V3, *both), peaks(V31, *both), peaks(V31, "is_change_loci.tsv.excluded_peaks.tsv"))
+            note("R1", split, word(result.pop("pass")), **result)
+            score = {tool: auprc(gate, split, tool, sizes) for tool in (V31, V3, V2)}
+            note("R2", split, word(score[V31] >= score[V2] + 0.03 and score[V31] >= score[V3] - 0.02), **score)
+            found = {tool: len(me.operating_sets(boundary(split, tool), threshold=threshold[tool, 0.001])["equal_fpr"][0])
+                     for tool in (V31, V3, V2)}
+            decidable = np.isfinite(threshold[V31, 0.001]) and np.isfinite(threshold[V2, 0.001])
+            note("R3", split, word(found[V31] >= 2.5 * found[V2]) if decidable else "undecidable", **found,
+                 **{f"threshold_{tool}": threshold[tool, 0.001] for tool in (V31, V3, V2)})
+
+    # Gap enrichment: the 20 kb track is judged, the native 4 kb track is reported
+    jobs = []
+    for split in gate.queries:
+        jobs.append((gate, split, "unified_20kb", sizes, points[split], {"v3_1": units(split, V31), "v3_1d": v3_units(gate, split, sizes)}))
+        native = boundary(split, V31, "native_4kb")
+        jobs.append((gate, split, "native_4kb", sizes, {"default": native[native["called_default"]]}, {"v3_1": units(split, V31, "native_4kb")}))
+    folds = list(FOLDS) if gate.name == "R" else []
+    with ProcessPoolExecutor(workers) as pool:
+        scored = [pool.submit(ata_job, (gate, split, points[split]["top_200"])) for split in folds]
+        gaps = judge_gaps(pd.concat(list(pool.map(gap_job, jobs)), ignore_index=True))
+        for job in scored:
+            job.result()
+    schema.write_table(gaps, folder / "gap_enrichment.tsv")
+    for split, own in gaps[gaps["track"].eq("unified_20kb")].groupby("split"):
+        count = own["verdict"].value_counts().to_dict()
+        note("R5", split, "fail" if "fail" in count else "undecidable" if "undecidable" in count else "pass", **count)
+    if folds:
+        arms = [[ata_values(folder / f"ata/{V31}.{split}.top_200.loci.tsv") for split in folds],
+                [ata_values(gate.old / f"evaluation_gn/ata/boundary/SNAP-HiC-Diff_v2.{split}.top_200.loci.tsv") for split in folds]]
+        for label, chosen in (("both", slice(None)), *((split, slice(i, i + 1)) for i, split in enumerate(folds))):
+            result = two_fold([arm[chosen] for arm in arms], sizes)
+            note("R7" if label == "both" else "R7 per fold, report only", label, word(result["ci_low"] >= -0.03), **result)
+    table = pd.DataFrame(checks)
+    schema.write_table(table, folder / "verdict.tsv")
+    print(table.to_string(index=False))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("step", choices=["prepare", "caller", "cells", "evaluate"])
+    parser.add_argument("gate", choices=list(QUERIES))
+    parser.add_argument("--root", required=True, help="output folder two levels below the project folder")
+    parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
+    parser.add_argument("--workers", type=int, default=16)
+    args = parser.parse_args(argv)
+    gate = Gate(args.gate, args.root, args.archive)
+    if args.step == "evaluate":
+        evaluate(gate, args.workers)
+    else:
+        {"prepare": prepare, "caller": caller, "cells": cells}[args.step](gate)
+
+
+if __name__ == "__main__":
+    main()
