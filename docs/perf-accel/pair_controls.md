@@ -21,7 +21,7 @@ Its user CPU time is that of the others (1589 s; range 1425 to 1743 s). Its syst
 
 ## Settings
 
-As in job 43877805: 4 cores, 20 GB, `parallel.single_thread_blas: true`, `hictk.threads: 12` as in r2, a new output root per pair, inputs copied from r2. The three jobs are independent. Time limits: 3000 s, but 5400 s for H1409, so that a slow node does not end the job for no good reason. Worst case 12.67 core-hours. Each job is sent to a node of its own with free cores: L319 to agent-ARM-28, H1409 to agent-ARM-40, L227 to agent-ARM-41.
+As in job 43877805: 4 cores, 20 GB, `parallel.single_thread_blas: true`, `hictk.threads: 12` as in r2, a new output root per pair, inputs copied from r2. With that option every rule command gets one BLAS/OpenMP thread per process; in r2, with 12 cores, Snakemake gave each rule command as many as the rule has threads, up to 12. The three jobs are independent. Time limits: 3000 s, but 5400 s for H1409, so that a slow node does not end the job for no good reason. Worst case 12.67 core-hours. Each job is sent to a node of its own with free cores: L319 to agent-ARM-28, H1409 to agent-ARM-40, L227 to agent-ARM-41.
 
 ## Criteria, for every pair
 

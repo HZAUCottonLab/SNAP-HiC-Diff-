@@ -13,6 +13,9 @@ snaphic: /share/home/xhhuang24/biosoft/miniconda3/envs/snaphic
 cworld: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda/8b798c7be1b64e378e4ce95b7e37fdcf_
 meltron: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/.snakemake/conda/fbf7b996f33d7151d65d8590bc24d1a0_
 # The arm queue gives 5 GB per CPU. CWorld is single-threaded but peaked at 18.2 GB on HC04_A01 (301 samples).
-# A pair job runs with 4 cores, 20 GB and one BLAS thread per process. `pair: 12` alone brings back the settings of
-# run r2: 12 cores, 60 GB, no BLAS limit.
+# A pair job runs with 4 cores and 20 GB, and every rule command gets one BLAS/OpenMP thread per process.
+# `pair: 12` alone brings back the effective settings of run r2: 12 cores, 60 GB, and in each rule command as many
+# BLAS/OpenMP threads per process as the rule has threads (up to 12). Snakemake sets that number for the rule commands
+# at any core count, so the 1 exported by the submission script holds only for Snakemake itself. The submission now
+# names the memory, cpu=12,mem=60000MB; r2 asked for cpu=12 and got the same 60 GB as the queue's default.
 cpu: {thin: 4, audit: 1, pair: 4, is: 5, final: 16}

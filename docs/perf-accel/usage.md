@@ -19,4 +19,4 @@
 
 已知的检查盲区见 [known_limits.md](known_limits.md)。
 
-配对作业默认用 4 核、20 GB、每进程一个 BLAS 线程。要恢复 12 核，把 `config/hc04_a01_d300m.yaml` 中的 `pair: 4` 改成 `pair: 12`，内存和 BLAS 设置随之恢复。
+配对作业默认用 4 核、20 GB，规则命令中每个进程只用一个 BLAS 线程。把 `config/hc04_a01_d300m.yaml` 中的 `pair: 4` 改成 `pair: 12`，有效设置就与 r2 相同：12 核、60 GB，每个进程的 BLAS 线程数等于该规则的线程数（最多 12，由 Snakemake 设定）。提交脚本导出的线程数 1 在两种情况下都只作用于 Snakemake 本身。与 r2 唯一的写法差别是，提交命令现在写明内存 `cpu=12,mem=60000MB`；r2 只写 `cpu=12`，由队列默认给出同样的 60 GB。
