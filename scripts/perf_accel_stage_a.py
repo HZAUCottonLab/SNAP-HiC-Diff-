@@ -9,6 +9,10 @@ plan, crop, full and pair run on a compute node; each writes summary/NAME.json.
 The jobs of FIX_JOBS belong to the folder FIX, made by prepare_fix: they judge the outputs of stage_a again
 with corrected comparison programs, compare the names of failing tests between the base commit and HEAD, and run
 the banded rules once more in a new output folder, since the merge rule and the records changed.
+
+The jobs of CONTROLS repeat three more pairs of r2 with 4 cores in the folder pair_controls, made by
+prepare_controls. Their rule and limits are in docs/perf-accel/pair_controls.md. `judge` (login node) repeats the
+verdict with the scheduler's own peak memory and run time once a job has ended.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +31,7 @@ import threading
 import time
 from xml.etree import ElementTree
 
+import psutil
 import yaml
 
 import hc04_a01 as r2_run
@@ -45,11 +50,21 @@ FIX = "stage_a_fix2"            # one folder per round of review; stage_a_fix be
 FIX_JOBS = {"recheck_is": (1, 5, 600), "recheck_pair": (1, 5, 2400), "recheck_plan": (1, 5, 600),
             "full_again": (2, 10, 450),
             "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800)}
+CONTROL = "pair_controls"
+# pair: (time limit in s, wall time in s of 12 cores to compare with). H1409 ran on a busy node, 3027 s; the median
+# of the 32 pairs stands in for it.
+CONTROLS = {"L319_rep1_vs_rep2": (3000, 1104), "H1409_rep1_vs_rep2": (5400, 1170), "L227_rep1_vs_rep2": (3000, 1341)}
+ALL_JOBS = {**JOBS, **FIX_JOBS, **{name: (4, 20, limit) for name, (limit, _) in CONTROLS.items()}}
+PEAK_LIMIT_MB, WALL_FACTOR, CHARGE_FACTOR = 18000, 1.5, 0.6
 SUITE = ("locus_heatmap", "benchmark_p0", "cworld_is", "multiscale", "is_boundary", "is_change")   # slowest first
 
 
 def core_hours(cores, memory, seconds):
     return max(cores, math.ceil(memory / 5)) * seconds / 3600
+
+
+def folder_of(name):
+    return FIX if name in FIX_JOBS else CONTROL if name in CONTROLS else "stage_a"
 
 
 def plan_settings(out, stage, cores):
@@ -134,16 +149,33 @@ def prepare(top):
     print(f"[INFO] prepared {top}")
 
 
-def submit(rounds, names):
+def prepare_controls(top):
+    if r2_run.git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("commit every change first; the jobs run a clone of HEAD")
+    top = top / CONTROL
+    if top.exists():
+        raise FileExistsError(top)
+    for folder in ("logs", "summary"):
+        (top / folder).mkdir(parents=True)
+    for name in CONTROLS:
+        entry = next(p for p in r2_run.load_plan()[1] if p["pair_id"] == name)
+        prepare_run(top / name, "pair", ALL_JOBS[name][0], f"pair_{name}", name, [entry["sample_a"], entry["sample_b"]],
+                    pair_change)
+    shutil.copytree(top / name / "code", top / "code")
+    shutil.copy2(top / name / r2_run.PROVENANCE, top / r2_run.PROVENANCE)
+    print(f"[INFO] prepared {top}")
+
+
+def submit(rounds, names, nodes):
     settings, *_ = plan_settings(rounds, "is", 1)
     for name in names:
-        top = rounds / (FIX if name in FIX_JOBS else "stage_a")
-        cores, memory, limit = {**JOBS, **FIX_JOBS}[name]
+        top = rounds / folder_of(name)
+        cores, memory, limit = ALL_JOBS[name]
         script = f"{top}/code/scripts/perf_accel_stage_a.py"
         command = (f"env SNAP_CODE_PROVENANCE={top}/{r2_run.PROVENANCE} "
                    f"{settings['snaphic']}/bin/python -B {script} {name} --top {rounds}")
         done = subprocess.run(["dsub", "-n", f"perf_{name}", "-q", "arm", "-aa", "-R", f"cpu={cores},mem={memory}000MB",
-                               "-T", str(limit), "-nl", "!agent-ARM-03", "-oo", f"{top}/logs/{name}_%J.log", command],
+                               "-T", str(limit), "-nl", nodes, "-oo", f"{top}/logs/{name}_%J.log", command],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         job = re.search(r"<(\d+)>", done.stdout)
         if not job:
@@ -153,14 +185,44 @@ def submit(rounds, names):
 
 
 def collect(rounds):
-    for name, (cores, memory, _) in {**JOBS, **FIX_JOBS}.items():
-        top = rounds / (FIX if name in FIX_JOBS else "stage_a")
+    for name, (cores, memory, _) in ALL_JOBS.items():
+        top = rounds / folder_of(name)
         for log in sorted((top / "logs").glob(f"{name}_[0-9]*.log")):
             usage = dict(re.findall(r"^\s+(EXIT_CODE|MRUN_TIME|USER_CPU_TIME|MEM_MAX):\s+(\d+)", log.read_text(), re.M))
             charge = core_hours(cores, memory, int(usage["MRUN_TIME"])) if "MRUN_TIME" in usage else None
             print(log.name, usage, "charged core-hours:", charge and round(charge, 3))
         summary = top / "summary" / f"{name}.json"
         print(f"  {name}:", json.dumps(json.loads(summary.read_text()), indent=1) if summary.exists() else "no summary")
+
+
+def scheduler_usage(log):
+    return {key: int(value) for key, value in re.findall(
+        r"^\s+(EXIT_CODE|MRUN_TIME|MEM_MAX|MEM_MAX_SUM):\s+(\d+)", log.read_text(errors="replace"), re.M)}
+
+
+def judge(rounds, names):
+    """The verdict of each control with the scheduler's numbers, in summary/PAIR.final.json; earlier files stay."""
+    top, passed = rounds / CONTROL, True
+    for name in names or CONTROLS:
+        logs = sorted((top / "logs").glob(f"{name}_[0-9]*.log"))
+        usage = scheduler_usage(logs[-1]) if logs else {}
+        summary = top / "summary" / f"{name}.json"
+        if "MRUN_TIME" not in usage:
+            print(name, "has not ended")
+            passed = False
+            continue
+        inside = json.loads(summary.read_text()) if summary.exists() else {}
+        result = {"job": name, "log": str(logs[-1]), "scheduler": usage, "exit_code_0": usage.get("EXIT_CODE") == 0}
+        if "workflow" in inside:
+            result.update(pair_criteria(name, inside, inside["workflow"]["wall_s"],
+                                        usage.get("MEM_MAX_SUM", usage["MEM_MAX"]), usage["MRUN_TIME"]))
+        else:
+            result["error"] = inside.get("error", "the job wrote no summary")
+        result["ok"] = result.get("ok", False) and result["exit_code_0"]
+        write_summary(top, f"{name}.final", result)
+        print(json.dumps(result, indent=1))
+        passed &= result["ok"]
+    return 0 if passed else 1
 
 
 # ── compute node ─────────────────────────────────────────────────────────────
@@ -173,6 +235,32 @@ def timed(action):
     return result, {"wall_s": round(time.monotonic() - start, 1),
                     "cpu_s": round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 1),
                     "largest_process_mb": round(after.ru_maxrss / 1024, 1)}
+
+
+def with_peak(action, interval=5):
+    """Result of `action` and the peak memory in MiB of all processes below this one together.
+
+    Samples of the shares (PSS) miss short peaks, so the largest single process, which the kernel keeps, also counts.
+    """
+    peak, stop = [0.0], threading.Event()
+
+    def watch():
+        while not stop.wait(interval):
+            total = 0
+            for process in psutil.Process().children(recursive=True):
+                try:
+                    total += process.memory_full_info().pss
+                except psutil.Error:        # it ended in the meantime
+                    pass
+            peak[0] = max(peak[0], total / 2**20)
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        result = action()
+    finally:
+        stop.set()
+        thread.join()
+    return result, round(max(peak[0], resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024), 1)
 
 
 def benchmark_row(path):
@@ -328,15 +416,43 @@ def compare_pair(source, out, entry):
             "differences": dict(list(differences.items())[:60])}
 
 
-def pair(top):
-    out = top / "pair"
+def run_pair(out, pair_id):
+    """One pair with 4 cores in its own output root, compared with r2."""
     settings, pairs, _, source = plan_settings(out, "pair", JOBS["pair"][0])
-    entry = next(p for p in pairs if p["pair_id"] == PAIR)
+    entry = next(p for p in pairs if p["pair_id"] == pair_id)
     targets = [r2_run.pair_file(out, scale, entry) for scale in r2_run.SCALES]
-    _, usage = timed(lambda: r2_run.snakemake(settings, "pair", f"pair_{PAIR}", targets))
+    (_, usage), peak = with_peak(lambda: timed(
+        lambda: r2_run.snakemake(settings, "pair", f"pair_{pair_id}", targets)))
     comparison = compare_pair(source, out, entry)
-    return {"ok": not comparison["files_different"], "workflow": usage, **comparison,
-            "r2_median_of_12_cores": {"wall_s": 1170, "peak_mib": 15399}}
+    return {"ok": not comparison["files_different"], "workflow": {**usage, "peak_mb": peak}, **comparison}
+
+
+def pair(top):
+    return {**run_pair(top / "pair", PAIR), "r2_median_of_12_cores": {"wall_s": 1170, "peak_mib": 15399}}
+
+
+def pair_criteria(name, comparison, workflow_s, peak_mb, job_s):
+    """The four criteria of docs/perf-accel/pair_controls.md. The charge is that of the whole job, comparison included."""
+    cores, memory, _ = ALL_JOBS[name]
+    reference = CONTROLS[name][1]
+    charge, full = core_hours(cores, memory, job_s), core_hours(12, 60, reference)
+    criteria = {
+        "identical": {"ok": comparison["files_expected"] == comparison["files_compared"] == 86
+                      and comparison["files_different"] == 0,
+                      "value": comparison["files_compared"] - comparison["files_different"], "limit": 86},
+        "peak_mb": {"ok": peak_mb <= PEAK_LIMIT_MB, "value": peak_mb, "limit": PEAK_LIMIT_MB},
+        "workflow_wall_s": {"ok": workflow_s <= WALL_FACTOR * reference, "value": workflow_s,
+                            "limit": WALL_FACTOR * reference},
+        "charged_core_hours": {"ok": charge <= CHARGE_FACTOR * full, "value": round(charge, 3),
+                               "limit": round(CHARGE_FACTOR * full, 3)}}
+    return {"ok": all(c["ok"] for c in criteria.values()), "reference_wall_s": reference, "criteria": criteria}
+
+
+def control(top, name, start):
+    result = run_pair(top / name, name)
+    return {**result, **pair_criteria(name, result, result["workflow"]["wall_s"], result["workflow"]["peak_mb"],
+                                      time.monotonic() - start),
+            "note": "peak and charge are measured inside the job; `judge` repeats them with the scheduler's numbers"}
 
 
 # ── second look, after the review: nothing is computed again ─────────────────
@@ -458,24 +574,32 @@ def prepare_fix(top):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "prepare_fix", "submit", "collect", *JOBS, *FIX_JOBS])
-    parser.add_argument("names", nargs="*", help="for submit: jobs")
+    parser.add_argument("command", choices=["prepare", "prepare_fix", "prepare_controls", "submit", "collect", "judge",
+                                            *ALL_JOBS])
+    parser.add_argument("names", nargs="*", help="for submit and judge: jobs")
     parser.add_argument("--top", type=Path, required=True, help="output folder of round 1")
+    parser.add_argument("--nodes", default="!agent-ARM-03", help="for submit: value of dsub -nl")
     args = parser.parse_args()
     top = args.top.absolute()
     if args.command == "prepare":
         return prepare(top)
     if args.command == "prepare_fix":
         return prepare_fix(top)
+    if args.command == "prepare_controls":
+        return prepare_controls(top)
+    if args.command == "judge":
+        return judge(top, args.names)
     if args.command == "submit":
-        return submit(top, args.names)
+        return submit(top, args.names, args.nodes)
     if args.command == "collect":
         return collect(top)
     if socket.gethostname().startswith("cli"):
         raise RuntimeError("this is a login node; use submit")
-    top, start = top / (FIX if args.command in FIX_JOBS else "stage_a"), time.monotonic()
+    top, start = top / folder_of(args.command), time.monotonic()
     try:
-        if args.command.startswith("crop_"):
+        if args.command in CONTROLS:
+            result = control(top, args.command, start)
+        elif args.command.startswith("crop_"):
             result = crop(top, args.command.removeprefix("crop_"))
         elif args.command.startswith("suite_"):
             result = suite(top, args.command.removeprefix("suite_"))
