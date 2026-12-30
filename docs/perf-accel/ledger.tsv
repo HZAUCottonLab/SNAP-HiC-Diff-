@@ -1,0 +1,2 @@
+job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	status	log
+43877694	Perl number parsing probe	1	4	600	0.17	0.001	SUCCEEDED	outputs/perf_accel_round1/probe/probe_43877694.log
