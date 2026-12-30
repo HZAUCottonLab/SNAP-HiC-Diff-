@@ -41,3 +41,15 @@ Peak memory does not depend on the pair. It comes from `compute_gap_qc.py`, whic
 ## Longer chromosomes (estimate, not measured)
 
 The 4 kb raw matrices give these lengths: HC04_A06 128.2 Mb, A08 126.4 Mb, A11 124.3 Mb, A01 119.5 Mb; all others are shorter than A01. Two dense copies of 8-byte numbers take 13.6 GiB for A01 (29877 bins) and 15.3 GiB for A06 (32056 bins). Starting from the highest peak of r2, 15399 MB, that gives about 17.5 GB for A06, or 17.7 GB if everything grows with the square of the length. So 20 GB should suffice for every HC04 chromosome, but with only about 12% to spare on A06. The estimate holds for one chromosome per job at 300 million cis contacts; matrices that were not thinned have more nonzero pixels and may need an estimated 0.5 to 1 GB more. A peak of 20 GB would be reached at about 136 Mb. Measure one A06 pair before running many.
+
+## Results
+
+All three jobs ended on 2026-12-30 with exit code 0 and met every criterion (`judge`, `outputs/perf_accel_round1/pair_controls/summary/*.final.json`). Peak and charge are the scheduler's; the charge covers the whole job, comparison included.
+
+| Pair | Job | Identical files | Peak | Workflow wall | 12-core reference wall | Charge | 12-core charge | Charge saved |
+|---|---|---|---|---|---|---|---|---|
+| L319_rep1_vs_rep2 | 43878498 | 86/86 | 15344 MB | 1017.7 s | 1104 s | 1.541 core-hours | 3.680 | 58% |
+| H1409_rep1_vs_rep2 | 43878499 | 86/86 | 15315 MB | 1140.8 s | 1170 s (median) | 1.766 core-hours | 3.900 | 55% |
+| L227_rep1_vs_rep2 | 43878500 | 86/86 | 15285 MB | 1267.5 s | 1341 s | 1.906 core-hours | 4.470 | 57% |
+
+The 12-core reference is the run time of the whole r2 job, on nodes that several pair jobs shared; the controls had nodes of their own choice. The wall times therefore do not show that 4 cores are faster. Pairs of two different accessions and chromosomes longer than HC04_A01 remain untested.

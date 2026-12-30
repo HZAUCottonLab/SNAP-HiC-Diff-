@@ -48,8 +48,8 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43878477	pair controls: driver tests	1	4	300	0.08	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/controls1_43878477.log
 43878481	4 cores: new test against the old code (failure expected)	1	4	300	0.08	0.003	SUCCEEDED	outputs/perf_accel_round1/dev/cores_red_43878481.log
 43878482	4 cores: all tests of the calibration (3 errors, no git on the node)	1	4	900	0.25	0.043	SUCCEEDED	outputs/perf_accel_round1/dev/cores_green_43878482.log
-43878498	pair control L319_rep1_vs_rep2	4	20	3000	3.33		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/L319_rep1_vs_rep2_43878498.log
-43878499	pair control H1409_rep1_vs_rep2	4	20	5400	6.00		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/H1409_rep1_vs_rep2_43878499.log
-43878500	pair control L227_rep1_vs_rep2	4	20	3000	3.33		SUBMITTED	outputs/perf_accel_round1/pair_controls/logs/L227_rep1_vs_rep2_43878500.log
+43878498	pair control L319_rep1_vs_rep2	4	20	3000	3.33	1.541	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/L319_rep1_vs_rep2_43878498.log
+43878499	pair control H1409_rep1_vs_rep2	4	20	5400	6.00	1.766	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/H1409_rep1_vs_rep2_43878499.log
+43878500	pair control L227_rep1_vs_rep2	4	20	3000	3.33	1.906	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/L227_rep1_vs_rep2_43878500.log
 43878511	4 cores: selected tests (1 error, no git on the node)	1	4	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final_43878511.log
 43878512	4 cores: tests after the fix	1	4	300	0.08	0.007	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final2_43878512.log
