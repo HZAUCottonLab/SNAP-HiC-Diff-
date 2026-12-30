@@ -6,7 +6,7 @@ submit   (login node) sends the jobs, each with a hard time limit, and prints th
 collect  (login node) reads the summaries and scheduler logs of finished jobs; it does not wait.
 plan, crop, full and pair run on a compute node; each writes summary/NAME.json.
 
-The jobs of FIX_JOBS belong to the folder stage_a_fix, made by prepare_fix: they judge the outputs of stage_a again
+The jobs of FIX_JOBS belong to the folder FIX, made by prepare_fix: they judge the outputs of stage_a again
 with corrected comparison programs, compare the names of failing tests between the base commit and HEAD, and run
 the banded rules once more in a new output folder, since the merge rule and the records changed.
 """
@@ -41,6 +41,7 @@ CROP_BINS = 3000
 # name: (cores, memory in GB, time limit in s)
 JOBS = {"plan": (1, 5, 900), "crop_start": (4, 20, 1500), "crop_masked": (4, 20, 1500),
         "crop_end": (4, 20, 1500), "full": (2, 10, 1800), "pair": (4, 20, 7200)}
+FIX = "stage_a_fix2"            # one folder per round of review; stage_a_fix belongs to commit b8e70eb
 FIX_JOBS = {"recheck_is": (1, 5, 600), "recheck_pair": (1, 5, 2400), "recheck_plan": (1, 5, 600),
             "full_again": (2, 10, 450),
             "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800)}
@@ -136,7 +137,7 @@ def prepare(top):
 def submit(rounds, names):
     settings, *_ = plan_settings(rounds, "is", 1)
     for name in names:
-        top = rounds / ("stage_a_fix" if name in FIX_JOBS else "stage_a")
+        top = rounds / (FIX if name in FIX_JOBS else "stage_a")
         cores, memory, limit = {**JOBS, **FIX_JOBS}[name]
         script = f"{top}/code/scripts/perf_accel_stage_a.py"
         command = (f"env SNAP_CODE_PROVENANCE={top}/{r2_run.PROVENANCE} "
@@ -153,7 +154,7 @@ def submit(rounds, names):
 
 def collect(rounds):
     for name, (cores, memory, _) in {**JOBS, **FIX_JOBS}.items():
-        top = rounds / ("stage_a_fix" if name in FIX_JOBS else "stage_a")
+        top = rounds / (FIX if name in FIX_JOBS else "stage_a")
         for log in sorted((top / "logs").glob(f"{name}_[0-9]*.log")):
             usage = dict(re.findall(r"^\s+(EXIT_CODE|MRUN_TIME|USER_CPU_TIME|MEM_MAX):\s+(\d+)", log.read_text(), re.M))
             charge = core_hours(cores, memory, int(usage["MRUN_TIME"])) if "MRUN_TIME" in usage else None
@@ -439,7 +440,7 @@ def prepare_fix(top):
     """Trees of the base and of HEAD, and a third one the jobs run from, all without git."""
     if r2_run.git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("commit every change first; the jobs run a copy of HEAD")
-    top = top / "stage_a_fix"
+    top = top / FIX
     if top.exists():
         raise FileExistsError(top)
     for folder in ("logs", "summary", "tmp"):
@@ -472,7 +473,7 @@ def main():
         return collect(top)
     if socket.gethostname().startswith("cli"):
         raise RuntimeError("this is a login node; use submit")
-    top, start = top / ("stage_a_fix" if args.command in FIX_JOBS else "stage_a"), time.monotonic()
+    top, start = top / (FIX if args.command in FIX_JOBS else "stage_a"), time.monotonic()
     try:
         if args.command.startswith("crop_"):
             result = crop(top, args.command.removeprefix("crop_"))
