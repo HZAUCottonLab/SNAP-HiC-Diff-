@@ -1,6 +1,7 @@
 """Choosing the insulation backend, and refusing output folders that hold results of the other one."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import compute_is_banded as banded
 import cworld_is_backend
-from cworld_is_backend import MixedBackendError, check_output_root, parse_backend
+import merge_is_banded
+from cworld_is_backend import InvalidRecord, MixedBackendError, check_output_root, covered_files, parse_backend
 from cworld_is_config import ConfigError
 
 
@@ -54,14 +56,14 @@ def reference_results(root, sample="s", chrom="c", merged=True):
         (root / "IS" / sample / f"{sample}_IS.tsv").write_text("x\n")
 
 
-def banded_results(root, sample="s", chroms=("c",), merged=True):
+def banded_results(root, sample="s", chroms=("c",), merged=True, value=""):
     """What compute_is_banded.py and merge_is_banded.py write, from short made-up rows."""
     root.mkdir(parents=True, exist_ok=True)
     cool = root / "input.cool"
     cool.write_text("x")
     for number, chrom in enumerate(chroms):
         prefix = root / "cworld_insulation" / sample / f"{sample}__{chrom}"
-        found = [{"distance": d, "w": 1, "k": 2, "rows": f"{chrom}\t0\t4000\t0.{number}\n{chrom}\t4000\t8000\tNA\n"}
+        found = [{"distance": d, "w": 1, "k": 2, "rows": f"{chrom}\t0\t4000\t0.{number}{value}\n{chrom}\t4000\t8000\tNA\n"}
                  for d in DISTANCES]
         args = SimpleNamespace(cool=cool, chrom=chrom, expected_bin_size=4000, ids_divisor=2)
         files = banded.render(prefix, found, 2, 4000)
@@ -220,6 +222,98 @@ def test_merge_needs_a_valid_record_for_every_chromosome(tmp_path):
         assert not [p for p in root.glob("IS/s/*") if p.is_file()]
 
 
+def killed_at(step, action):
+    """Run `action` in a child that dies, without any clean-up, before its change number `step` to a visible file.
+
+    True if it died, False if it finished first."""
+    child = os.fork()
+    if child:
+        code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        assert code in (0, 9), code
+        return code == 9
+    try:
+        changes, replace, unlink = [], os.replace, os.unlink
+
+        def counted(change, path, target):
+            if not os.path.basename(target).startswith(".") and os.path.exists(path):
+                changes.append(target)
+                if len(changes) == step:
+                    os._exit(9)
+            return change()
+        os.replace = lambda a, b: counted(lambda: replace(a, b), a, b)
+        os.unlink = lambda path, **more: counted(lambda: unlink(path, **more), path, path)
+        Path.unlink = lambda path, missing_ok=False: os.unlink(path) if path.exists() or not missing_ok else None
+        action()
+        os._exit(0)
+    except BaseException as error:
+        print(f"{type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        os._exit(1)
+
+
+def contents(root):
+    return {path.relative_to(root): path.read_bytes() for step in ("cworld_insulation", "IS")
+            for path in (root / step).rglob("*") if path.is_file() and not path.name.startswith(".")}
+
+
+@pytest.mark.parametrize("before", ["nothing", "same", "other"])
+def test_a_run_killed_at_any_step_is_repeated_without_help(tmp_path, before):
+    """`before`: what the folder held, nothing, the same results, or results of other sizes."""
+    root, record = tmp_path / "root", Path("cworld_insulation/s/s__c.backend.json")
+    if before != "nothing":
+        banded_results(root, merged=False, value="77" if before == "other" else "")
+    # The new files: record, bedGraphs, manifest. Old ones are removed first, except the record, which is replaced.
+    changes = len(DISTANCES) + 2 + (0 if before == "nothing" else len(DISTANCES) + 1)
+    for step in range(1, changes + 1):
+        copy = tmp_path / str(step)
+        subprocess.run(["cp", "-r", str(root), str(copy)] if root.exists() else ["mkdir", str(copy)], check=True)
+        old = contents(copy)
+        assert killed_at(step, lambda: banded_results(copy, merged=False))
+        check_output_root(copy, "banded")
+        if contents(copy) != old:
+            with pytest.raises(InvalidRecord):
+                covered_files(copy / record, contents=True)
+            args = SimpleNamespace(outdir=copy, sample="s", chroms=["c"])
+            with pytest.raises(InvalidRecord):
+                merge_is_banded.merge(args)
+            assert not (copy / "IS").exists()
+        if contents(copy):
+            refused(copy, "reference", record.name)
+        # Something the banded backend did not write is still refused beside the unfinished files.
+        for name in ("s__c.log", "s__d.is_manifest.tsv", banded.bedgraph_name("s__c", 92000, 2, 4000)):
+            foreign = copy / "cworld_insulation/s" / name
+            foreign.write_text("x\n")
+            refused(copy, "banded", name)
+            foreign.unlink()
+        banded_results(copy, merged=False)
+        fresh = tmp_path / f"{step}_fresh"
+        banded_results(fresh, merged=False)
+        assert {path.name for path in contents(copy)} == {path.name for path in contents(fresh)}
+        assert covered_files(copy / record, contents=True) == {copy / path for path in contents(copy)}
+    assert not killed_at(changes + 1, lambda: banded_results(root, merged=False))
+
+
+def test_unfinished_files_need_the_recorded_size(tmp_path):
+    assert killed_at(3, lambda: banded_results(tmp_path, merged=False))
+    (path,) = (tmp_path / "cworld_insulation/s").glob("*.bedGraph")
+    path.write_text("x\n")
+    refused(tmp_path, "banded", path.name)
+
+
+def test_a_merge_killed_at_any_step_is_repeated_without_help(tmp_path):
+    banded_results(tmp_path, chroms=("c", "d"))
+    # A table and record of other sizes, as an earlier merge of one chromosome leaves them.
+    table = tmp_path / "IS/s/s_IS.tsv"
+    args = SimpleNamespace(outdir=tmp_path, sample="s", chroms=["c", "d"], log=None, expected_bin_size=4000,
+                           is_distances=",".join(map(str, DISTANCES)))
+    for step in (1, 2, 3):
+        assert merge(tmp_path, chroms=("c",)).returncode == 0
+        assert killed_at(step, lambda: merge_is_banded.merge(args))
+        check_output_root(tmp_path, "banded")
+        assert step == 1 or not table.exists()
+        assert merge(tmp_path, chroms=("c", "d")).returncode == 0
+        covered_files(table.with_name("s_IS.backend.json"), contents=True)
+
+
 def dry_run(tmp_path, backend):
     work = tmp_path / "work"
     (work / "data").mkdir(parents=True)
@@ -268,3 +362,21 @@ def test_workflow_stops_on_an_invalid_backend_and_on_a_mixed_folder(tmp_path):
     reference_results(tmp_path / "b/out")
     code, plan = dry_run(tmp_path / "b", "banded")
     assert code != 0 and "new output folder" in plan
+
+
+def test_workflow_plans_an_interrupted_chromosome_again(tmp_path):
+    """Killed while publishing, or while Snakemake removes the declared outputs, in their order, before a rerun."""
+    out, chroms = tmp_path / "a/out", ("HC04_A01", "HC04_A02")
+    assert killed_at(3, lambda: banded_results(out, chroms=chroms[:1], merged=False))
+    assert len(contents(out)) == 2
+    code, plan = dry_run(tmp_path / "a", "banded")
+    assert code == 0, plan
+    assert re.search(r"^\s*compute_IS_chrom_banded\s+2\s*$", plan, re.M), plan
+    listed = re.search(rf"^\s*output: (.*/s__{chroms[0]}\.is_manifest\.tsv.*)$", plan, re.M)[1].split(", ")
+    root = tmp_path / "b/out"
+    banded_results(root, chroms=chroms[:1], merged=False)
+    for name in listed:
+        path = root / Path(name).relative_to(out)
+        path.unlink(missing_ok=True)
+        check_output_root(root, "banded")
+    assert not contents(root)

@@ -20,7 +20,7 @@ import numpy as np
 
 from code_provenance import git_state
 from cworld_is_backend import (CONTRACT, MANIFEST_SUFFIX, RECORD_SUFFIX, bedgraph_name, box_bins, check_output_root,
-                               delta_bins, manifest_text, sha256)
+                               covered_files, delta_bins, manifest_text, sha256)
 
 MAX_CELLS = 20000 * 20000              # CWorld refuses to store more
 BLOCK_CELLS = 2 ** 20                  # box cells held at a time
@@ -224,18 +224,23 @@ def render(prefix, results, divisor, resolution):
 
 
 def write(prefix, bedgraphs, record):
-    """bedGraphs, then the record, then the manifest: a manifest never stands without its record.
+    """The record, then the bedGraphs, then the manifest, each complete on disk under a hidden name before.
 
-    Everything is on disk under hidden names before the first file gets its final name.
+    Results of an earlier run go first, the manifest before all others. So at every moment each visible file is named
+    by a valid record, and a manifest stands only beside finished files: a run killed anywhere can be repeated.
     """
     folder = prefix.parent
     folder.mkdir(parents=True, exist_ok=True)
-    files = [*bedgraphs, (prefix.name + RECORD_SUFFIX, (json.dumps(record, indent=1) + "\n").encode()),
-             (prefix.name + MANIFEST_SUFFIX, manifest_text(record["distances"]).encode())]
+    described, manifest = (folder / (prefix.name + suffix) for suffix in (RECORD_SUFFIX, MANIFEST_SUFFIX))
+    files = [(described.name, (json.dumps(record, indent=1) + "\n").encode()), *bedgraphs,
+             (manifest.name, manifest_text(record["distances"]).encode())]
     temporary = [folder / f".{name}.tmp.{os.getpid()}" for name, _ in files]
     try:
         for path, (_, content) in zip(temporary, files):
             path.write_bytes(content)
+        old = covered_files(described) if described.exists() else set()
+        for path in [manifest, *sorted(old - {manifest, described})]:
+            path.unlink(missing_ok=True)
         for path, (name, _) in zip(temporary, files):
             os.replace(path, folder / name)
     finally:

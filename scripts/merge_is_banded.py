@@ -41,6 +41,7 @@ def merge(args):
                   "chroms": {chrom: {"record_sha256": sha256(path)} for chrom, path in records.items()}}
         described = Path(work, "record.json")
         described.write_text(json.dumps(record, indent=1) + "\n")
+        (target / name).unlink(missing_ok=True)          # an old table does not fit the new record
         os.replace(described, target / f"{args.sample}_IS{RECORD_SUFFIX}")
         os.replace(table, target / name)
 

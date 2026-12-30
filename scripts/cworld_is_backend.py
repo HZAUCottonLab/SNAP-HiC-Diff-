@@ -6,6 +6,14 @@
 The banded backend describes its files in records: `{sample}__{chrom}.backend.json` for the ten bedGraphs and the
 manifest of a chromosome, `{sample}_IS.backend.json` for the merged IS.tsv. A record counts only when its content
 is valid and agrees with the files it names.
+
+A chromosome is finished when its manifest exists. A record without a manifest marks files that are being written or
+removed: it vouches for those of its files that exist, so that an interrupted run can be repeated, and it is never
+enough for the merge.
+
+Known limit: only the merge compares SHA-256; while the workflow is parsed only sizes are, since hashing the files of
+301 samples is too much for the login node. A bedGraph replaced by one of the same size after IS.tsv was made is
+therefore not noticed.
 """
 import hashlib
 import json
@@ -97,13 +105,14 @@ def chromosome_files(path, contents):
     require(name == f"{sample}__{chrom}", f"chrom is {chrom!r}")
     require(isinstance(entries, list) and entries, "no distances")
     require(len({entry["distance"] for entry in entries}) == len(entries), "a distance is repeated")
+    manifest = path.with_name(name + MANIFEST_SUFFIX)
+    finished = contents or manifest.exists()
     for entry in entries:
         expected = bedgraph_name(name, entry["distance"], record["ids_divisor"], record["resolution"])
         require(entry["file"] == expected, f"file of distance {entry['distance']} is {entry['file']!r}")
-        check_file(path.parent / expected, entry, contents)
-    manifest = path.with_name(name + MANIFEST_SUFFIX)
-    # The manifest is written last, so it may still be missing, except where it is about to be used.
-    if contents or manifest.exists():
+        if finished or (path.parent / expected).exists():
+            check_file(path.parent / expected, entry, contents)
+    if finished:
         require(manifest.read_text() == manifest_text(entries), "the manifest does not list the recorded files")
     return {path, manifest, *(path.parent / entry["file"] for entry in entries)}
 
@@ -124,7 +133,7 @@ def merged_files(path, contents):
 def covered_files(path, contents=False):
     """The files a valid record vouches for, itself included; InvalidRecord otherwise.
 
-    Names and sizes are always compared, SHA-256 only with `contents`.
+    Names and sizes are always compared. With `contents` the files also have to be finished and match in SHA-256.
     """
     check = merged_files if path.parent.parent.name == "IS" else chromosome_files
     try:

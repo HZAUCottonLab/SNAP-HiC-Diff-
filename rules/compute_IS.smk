@@ -110,14 +110,15 @@ if CWORLD_IS_BACKEND == "banded":
             cool=OUTDIR + "/balanced/{sample}/{sample}__{chrom}_iced.cool"
         output:
             manifest=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.is_manifest.tsv",
-            record=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.backend.json",
-            # Declared, so that Snakemake removes them together with the record before a rerun.
+            # Snakemake removes old outputs in this order before a rerun. The manifest has to go first and the record
+            # last, so that a run killed in between leaves no file without a record.
             bedgraphs=[
                 OUTDIR + "/cworld_insulation/{sample}/" + bedgraph_name(
                     "{sample}__{chrom}", distance, CWORLD_IS.ids_divisor, CWORLD_IS.source_resolution_bp
                 )
                 for distance in CWORLD_IS.is_distances_bp
-            ]
+            ],
+            record=OUTDIR + "/cworld_insulation/{sample}/{sample}__{chrom}.backend.json"
         log:
             "{}/logs/compute_IS/{{sample}}__{{chrom}}_compute_IS.log".format(OUTDIR)
         benchmark:
