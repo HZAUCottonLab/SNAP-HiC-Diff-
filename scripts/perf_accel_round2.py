@@ -4,11 +4,13 @@
 prepare  (login node) copies the base commit and HEAD, and gives the pair job its inputs, in TOP/NAME.
 submit   (login node) sends jobs, each with a hard time limit, and prints their ledger rows.
 collect  (login node) prints summaries, scheduler usage and the step times next to round 1; it does not wait.
+prepare_rest  (login node) copies HEAD for the jobs rest_* into another TOP.
 steps_*  both programs for every scale of the two replicates of one line; every file compared with r2.
+rest_*   the same for the other 56 samples of r2, eight in each job.
 pair     one whole pair job with 4 cores and both fast steps; its 86 files compared with r2, then a second start.
 plan     the default Snakemake plan of the base commit and of HEAD.
 suite_*  the older tests in the tree of either commit.
-The last three reuse perf_accel_stage_a.py.
+pair, plan and suite_* reuse perf_accel_stage_a.py.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -33,11 +35,12 @@ from window_backend import STEPS, check_output_root, covered_files
 ROOT = Path(__file__).resolve().parent.parent
 BASE = "18b11f1"
 LINES = ("L319", "H1409", "L227", "L158")
+REST = range(1, 8)                          # 28 lines, four in each job
 PAIR = "L319_rep1_vs_rep2"                  # ran with 4 cores and the reference programs in round 1
 PAIR_SAMPLES = ["L319_rep1", "L319_rep2"]
 # name: (cores, memory in GB, time limit in s)
 JOBS = {**{f"steps_{line}": (4, 20, 900) for line in LINES}, "pair": (4, 20, 2400), "plan": (1, 5, 600),
-        "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800)}
+        "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800), **{f"rest_{k}": (4, 20, 1000) for k in REST}}
 GAP, WINDOWS = STEPS["gap_qc"][1], STEPS["sliding_window"][1]
 
 
@@ -49,21 +52,22 @@ def pair_change(config):
         config[step] = {"backend": "fast"}
 
 
-def prepare(top):
+def prepare(top, rest=False):
     if r2_run.git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("commit every change first; the jobs run a copy of HEAD")
     if top.exists():
         raise FileExistsError(top)
     for folder in ("logs", "summary", "tmp"):
         (top / folder).mkdir(parents=True)
-    for folder, name in (("plan/before", BASE), ("plan/after", "HEAD"), ("code", "HEAD")):
+    for folder, name in (("plan/before", BASE), ("plan/after", "HEAD"), ("code", "HEAD"))[2 if rest else 0:]:
         commit = r2_run.git("rev-parse", name)
         (top / folder).mkdir(parents=True)
         archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit], check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(top / folder)], input=archive, check=True)
         for record in [top / f"{folder}.provenance.json"] + ([top / r2_run.PROVENANCE] if folder == "code" else []):
             record.write_text(json.dumps({"commit": commit, "uncommitted_changes": False}) + "\n")
-    round1.prepare_run(top / "pair", "pair", JOBS["pair"][0], f"pair_{PAIR}", PAIR, PAIR_SAMPLES, pair_change)
+    if not rest:
+        round1.prepare_run(top / "pair", "pair", JOBS["pair"][0], f"pair_{PAIR}", PAIR, PAIR_SAMPLES, pair_change)
     print(f"[INFO] prepared {top}")
 
 
@@ -102,7 +106,7 @@ def collect(top):
 def step_times(top):
     """Medians of wall s, CPU s and memory in MiB: round 1 with 4 cores (Snakemake's benchmark), the fast programs."""
     fast = {}
-    for path in (top / "summary").glob("steps_*.json"):
+    for path in [*(top / "summary").glob("steps_*.json"), *(top / "summary").glob("rest_*.json")]:
         for row in json.loads(path.read_text()).get("programs", []):
             fast.setdefault((row["step"], row["scale"]), []).append((row["wall_s"], row["cpu_s"], row["max_rss_mb"]))
     old = {}
@@ -139,8 +143,20 @@ def sample_files(sample, scale):
 
 
 def compare_scale(source, out, sample, scale):
+    """Against r2, and against the records of the fast programs with SHA-256."""
     files = sample_files(sample, scale)
+    for step in STEPS:
+        covered_files(out / Path(files[0]).parents[2], step, sample, contents=True)
     return compare_files(source, out, files, [str(Path(files[0]).parent)])
+
+
+def rest_lines(number):
+    """Four of the lines of r2 that the steps_* jobs leave out."""
+    samples = {sample for entry in r2_run.load_plan()[1] for sample in (entry["sample_a"], entry["sample_b"])}
+    lines = sorted({sample.split("_")[0] for sample in samples} - set(LINES))
+    if len(samples) != 64 or samples != {f"{line}_rep{k}" for line in (*lines, *LINES) for k in (1, 2)}:
+        raise ValueError(f"unexpected samples in the plan of r2: {sorted(samples)}")
+    return lines[number - 1::len(REST)]
 
 
 def scale_bins():
@@ -149,17 +165,21 @@ def scale_bins():
     return config, build_window_scales(config)
 
 
-def steps(top, line):
-    """Gap QC of a sample alone on the node's cores, then its sliding windows, four scales at a time."""
+def steps(top, name, lines):
+    """Gap QC of all samples, then the sliding windows, then the comparison; four processes at a time.
+
+    The jobs steps_* ran at commit e1ee096, where the gap QC of a sample had the four cores to itself.
+    """
     source = Path(r2_run.load_plan()[0]["outdir"])
     config, scales = scale_bins()
-    out, chrom = top / "steps" / line, r2_run.CHROM
+    out, chrom = top / "steps" / name, r2_run.CHROM
     root = out / "window_scales" / f"r{config['resolution']}"
     root.mkdir(parents=True)
-    programs, samples = [], [f"{line}_rep1", f"{line}_rep2"]
+    samples = [f"{line}_rep{k}" for line in lines for k in (1, 2)]
     python = [sys.executable, "-B"]
-    for sample in samples:
-        programs.append({"step": "gap_qc", "scale": "all", "sample": sample, **measured(
+
+    def gap_qc(sample):
+        return {"step": "gap_qc", "scale": "all", "sample": sample, **measured(
             [*python, ROOT / "scripts/compute_gap_qc_fast.py", "--sample", sample, "--chroms", chrom,
              "--balanced-cool-files", source / f"balanced/{sample}/{sample}__{chrom}_iced.cool", "--scale-root", root,
              "--scales", *(f"{name}:{s['window_size_bp']}:{s['step_size_bp']}" for name, s in scales.items()),
@@ -168,7 +188,7 @@ def steps(top, line):
              "--dynamic-raw-sum-cpm-pct", config["qc"]["dynamic_raw_sum_cpm_pct"],
              "--max-bad-bin-frac", config["qc"]["max_bad_bin_frac"],
              "--nan-abnormal-threshold", config["nan_density_breakpoint"]["abnormal_threshold"]],
-            out / f"gap_qc_{sample}.log")})
+            out / f"gap_qc_{sample}.log")}
 
     def windows(task):
         sample, name = task
@@ -180,22 +200,22 @@ def steps(top, line):
              "--resolution", config["resolution"], "--window-size", scales[name]["window_size_bp"],
              "--step-size", scales[name]["step_size_bp"], "--sigma", config["smoothing"]["sigma"],
              "--log-file", out / "unused.log"], out / f"windows_{name}_{sample}.log")}
-    tasks = [(sample, name) for sample in samples for name in scales]
+    tasks = [(sample, scale) for scale in scales for sample in samples]
     with ThreadPoolExecutor(4) as pool:
-        programs += pool.map(windows, tasks)
-    differences, compared = {}, 0
+        programs = [*pool.map(gap_qc, samples), *pool.map(windows, tasks)]
+    differences, result = {}, {"ok": False, "samples": samples, "files_compared": 0}
+    expected = sum(len(sample_files(*task)) for task in tasks)
     with ProcessPoolExecutor(4) as pool:
         for count, found in pool.map(compare_scale, *zip(*((source, out, *task) for task in tasks))):
-            compared += count
             differences.update(found)
+            result.update(files_expected=expected, files_compared=result["files_compared"] + count,
+                          files_different=len(differences), differences=dict(list(differences.items())[:20]),
+                          programs=programs)
+            round1.write_summary(top, name, {"job": name, "complete": False, **result})
     for step in STEPS:
         check_output_root(root, step, "fast")
-        for sample, name in tasks:
-            covered_files(root / name, step, sample, contents=True)
-    expected = sum(len(sample_files(*task)) for task in tasks)
-    return {"ok": compared == expected == 60 and not differences, "files_expected": expected, "files_compared": compared,
-            "files_different": len(differences), "differences": dict(list(differences.items())[:20]),
-            "programs": programs}
+    result["ok"] = result["files_compared"] == expected == 30 * len(samples) and not differences
+    return {**result, "complete": True}
 
 
 def pair(top):
@@ -234,14 +254,16 @@ def plan(top):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "submit", "collect", *JOBS])
+    parser.add_argument("command", choices=["prepare", "prepare_rest", "submit", "collect", *JOBS])
     parser.add_argument("names", nargs="*", help="for submit: jobs")
     parser.add_argument("--top", type=Path, required=True, help="a new folder below outputs/perf_accel_round2")
     parser.add_argument("--nodes", default="!agent-ARM-03", help="for submit: value of dsub -nl")
     args = parser.parse_args()
     top, command = args.top.absolute(), args.command
-    if command in ("prepare", "collect"):
-        return {"prepare": prepare, "collect": collect}[command](top)
+    if command == "collect":
+        return collect(top)
+    if command.startswith("prepare"):
+        return prepare(top, rest=command == "prepare_rest")
     if command == "submit":
         return submit(top, args.names, args.nodes)
     if socket.gethostname().startswith("cli"):
@@ -249,7 +271,9 @@ def main():
     start = time.monotonic()
     try:
         if command.startswith("steps_"):
-            result = steps(top, command.removeprefix("steps_"))
+            result = steps(top, command, [command.removeprefix("steps_")])
+        elif command.startswith("rest_"):
+            result = steps(top, command, rest_lines(int(command.removeprefix("rest_"))))
         elif command.startswith("suite_"):
             result = round1.suite(top, command.removeprefix("suite_"))
         else:
