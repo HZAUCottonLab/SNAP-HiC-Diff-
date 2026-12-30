@@ -127,20 +127,47 @@ def test_null_loci_keep_away_from_calls_gaps_and_each_other():
 
 
 def test_null_control_sees_local_structure_that_clipping_hides():
-    accessions, loci = [f"X{i}" for i in range(12)], pd.DataFrame({"locus": [f"N{i}" for i in range(20)], "chrom": CHROM})
-    sums, share = np.stack([block_sums(np.zeros(20), depth=40_000)] * 24), np.ones((24, 20, 2))
-    ones = np.ones((12, 12, 2))
+    accessions, loci = [f"X{i}" for i in range(36)], pd.DataFrame({"locus": [f"N{i}" for i in range(20)], "chrom": CHROM})
+    sums, share = np.stack([block_sums(np.zeros(20), depth=40_000)] * 72), np.ones((72, 20, 2))
+    ones = np.ones((36, 36, 2))
 
     def gates(sums):
         checks, rows, parts = qc.null_control(sums, share, loci, accessions, ones)
         return {c["control"]: c["result"] for c in checks if c["result"] != "report"}, parts
     clean, parts = gates(sums)
-    assert clean == {"null_loci_state_0.0_discordant_rate": "PASS", "null_loci_state_0.5_discordant_rate": "PASS"}
+    names = [f"null_loci_state_{state}_discordant_accessions" for state in ("0.0", "0.5")]
+    assert clean == dict(zip(names, ["PASS", "PASS"]))
     assert parts.f_rep1[parts.state == 0.5].to_numpy() == pytest.approx(0.5, abs=0.05)
     sums[1::2, ::5, qc.OR] *= 4             # rep2 has denser local contacts at one locus per chromosome
     local, parts = gates(sums)
-    assert local == {"null_loci_state_0.0_discordant_rate": "PASS", "null_loci_state_0.5_discordant_rate": "FAILED"}
+    assert local == dict(zip(names, ["PASS", "FAILED"]))
     assert parts.raw_s_shift[parts.state == 0].max() > 2 and parts["shift"][parts.state == 0].abs().max() < 0.01
+
+
+def null_rows(evaluable, discordant):
+    return pd.DataFrame(dict(accession=[f"X{i}" for i in range(36)], evaluable=np.arange(36) < evaluable,
+                             verdict=np.where(np.arange(36) < discordant, "discordant", "not_testable")))
+
+
+@pytest.mark.parametrize("evaluable, discordant, result", [
+    (10, 0, "NOT EVALUABLE"), (29, 1, "NOT EVALUABLE"), (30, 1, "PASS"), (36, 1, "PASS"), (36, 2, "FAILED"), (10, 2, "FAILED")])
+def test_null_gate_counts_accessions(evaluable, discordant, result):
+    gate = qc.null_gate("x", null_rows(evaluable, discordant))
+    assert (gate["result"], gate["n"]) == (result, evaluable)
+    assert ("X35" in gate["value"]) == (evaluable < 36) and ("(X0" in gate["value"]) == (discordant > 0)
+
+
+def test_null_guard_withholds_both_kinds_of_verdict():
+    table = pd.DataFrame(dict(accession=["X0", "X1", "X34", "X35"], reason="r",
+                              verdict=["consistent", "discordant", "consistent", "discordant"]))
+    first, second = null_rows(36, 0), null_rows(35, 1)      # one state is enough: X0 shifts and X35 is not evaluable
+    qc.null_guard(table, pd.concat([first, second], ignore_index=True))
+    assert table.verdict.tolist() == ["not_testable", "discordant", "consistent", "not_testable"]
+    assert table.reason.tolist() == ["null_control_shift", "r", "r", "null_control_not_evaluable"]
+    assert table.verdict_before_null_guard.tolist() == ["consistent", "discordant", "consistent", "discordant"]
+    qc.null_guard(table := table[["accession"]].assign(verdict=["discordant", "discordant", "consistent", "consistent"], reason="r"),
+                  second)
+    assert table.verdict[[0, 3]].tolist() == ["not_testable"] * 2
 
 
 @pytest.mark.parametrize("position, bin_", [(1_499_999, 149), (1_500_000, 150), (1_509_999, 150), (1_510_000, 151)])

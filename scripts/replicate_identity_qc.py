@@ -77,6 +77,7 @@ POWER_Z = 3.29              # 1.645 + 1.645: 95 % power at a one-sided 5 % level
 FINGERPRINT_MARGIN = 0.05
 MIN_GROUPS = 10             # a control rate from fewer groups is not evaluable
 MAX_FALSE = 0.05            # share of accessions that a control without any true shift may call discordant
+MAX_NULL_DISCORDANT, MIN_NULL_EVALUABLE = 1, 30     # accessions, of the 36, on the pseudo-loci of one state
 SEED = 20261230
 
 OV, AV, BV, OR, AR, CR = range(6)
@@ -624,12 +625,31 @@ def plant(sums, share, chrom, rng, fraction=0.5):
     return planted, share
 
 
+def null_gate(name, group):
+    """At most 1 accession discordant, and at least 30 evaluable. `group` has one row per accession."""
+    wrong = group.accession[group.evaluable & (group.verdict == "discordant")].tolist()
+    missing, n = group.accession[~group.evaluable].tolist(), int(group.evaluable.sum())
+    value = f"{len(wrong)} discordant ({', '.join(wrong) or 'none'}); not evaluable: {', '.join(missing) or 'none'}"
+    criterion = f"<= {MAX_NULL_DISCORDANT} discordant and >= {MIN_NULL_EVALUABLE} evaluable"
+    result = ("FAILED" if len(wrong) > MAX_NULL_DISCORDANT else "NOT EVALUABLE" if n < MIN_NULL_EVALUABLE else "PASS")
+    return dict(control=name, n=n, value=value, criterion=criterion, result=result)
+
+
+def null_guard(table, null_rows):
+    """No verdict for an accession that is discordant or not evaluable on its own pseudo-loci in either state"""
+    table["verdict_before_null_guard"], table["reason_before_null_guard"] = table.verdict, table.reason
+    shifted = null_rows.accession[null_rows.evaluable & (null_rows.verdict == "discordant")]
+    for accessions, reason in ((null_rows.accession[~null_rows.evaluable], "null_control_not_evaluable"),
+                               (shifted, "null_control_shift")):       # a shift is the stronger reason
+        table.loc[table.accession.isin(accessions), ["verdict", "reason"]] = ["not_testable", reason]
+
+
 def null_control(sums, share, loci, accessions, inflation):
     """Pseudo-loci in the real pairs. Neither a mixture nor a swap can shift them, so all accessions are valid nulls.
 
     State 0.0 is the pseudo-locus as it is. There v is near 0 and f hides changes of s, so state 0.5 repeats the test
     with a planted fraction of one half in both replicates, where f responds most to local structure. The gate is the
-    decision rule itself: `judge`, with the variance and inflation of the verdicts, may call at most 5 % discordant."""
+    decision rule itself: `judge`, with the variance and inflation of the verdicts; see null_gate and null_guard."""
     rng, chrom, rows, parts, checks = np.random.default_rng(SEED), loci.chrom.to_numpy(), [], [], []
     nobody = np.zeros((len(loci), 0))
     for state in (0.0, 0.5):
@@ -655,9 +675,8 @@ def null_control(sums, share, loci, accessions, inflation):
     rows, parts = pd.DataFrame(rows), pd.concat(parts, ignore_index=True)
     for state in (0.0, 0.5):
         group, tests = rows[(rows.state == state) & rows.evaluable], parts[parts.state == state]
-        rate = (group.verdict == "discordant").mean()
         name = f"null_loci_state_{state:.1f}"
-        checks += [control(f"{name}_discordant_rate", rate, f"<= {MAX_FALSE}", rate <= MAX_FALSE, len(group)),
+        checks += [null_gate(f"{name}_discordant_accessions", rows[rows.state == state]),
                    control(f"{name}_accessions_with_a_shifted_event", (group.n_shifted_events > 0).mean(), "reported", None,
                            len(group)),
                    control(f"{name}_events_shifted_by_{MIN_SHIFT}", (tests["shift"].abs() >= MIN_SHIFT).mean(), "reported",
@@ -885,7 +904,7 @@ def markdown(table):
 
 def report(path, verdicts, status, checks, details, known_table, batch_lines, flagged):
     counts = verdicts.verdict.value_counts()
-    short = verdicts[["accession", "verdict", "reason", "n_events", "n_chromosomes", "max_abs_shift", "n_intermediate_in_both", "detection_limit",
+    short = verdicts[["accession", "verdict", "reason", "verdict_before_null_guard", "n_events", "n_chromosomes", "max_abs_shift", "n_intermediate_in_both", "detection_limit",
                       "patterns", "best_source", "mixture_fraction", "verdict_without_known_loci", "verdict_with_L128_carrier_loci"]]
     text = f"""# Replicate identity QC
 
@@ -896,6 +915,8 @@ def report(path, verdicts, status, checks, details, known_table, batch_lines, fl
 
 `verdict_with_L128_carrier_loci` is a sensitivity analysis: it adds the loci where {REFERENCE} itself carries the variant.
 A pattern is listed if the data do not exclude it. Several patterns mean that they cannot be separated.
+An accession that is discordant or not evaluable on its own null loci is `not_testable` in all three verdicts.
+`verdict_before_null_guard` shows what the loci alone said; for such an accession the patterns belong to that column.
 
 ## The six accessions flagged earlier
 {markdown(flagged)}
@@ -934,6 +955,8 @@ Variance inflation (events near 0, other events), estimated without the six flag
 - The representative locus of an event is chosen from all samples, including the tested one, but never from the shift.
 - The null loci avoid every SV call, but 14 accessions have no call file; an uncalled variant at a null locus would count
   against the method, not for it. They test local structure at random positions, not at the real breakpoints themselves.
+- The null loci avoid the ends of SV calls but not the inside of the called intervals. A deletion or copy-number difference
+  that spans a null locus could still disturb it.
 - The fingerprint is relative evidence. It can withhold a pass and never gives one.
 """
     Path(path).write_text(text)
@@ -1043,8 +1066,11 @@ def main():
     for table in (verdicts, without, sensitivity):
         held = conflict & (table.verdict == "consistent").to_numpy()
         table.loc[held, ["verdict", "reason"]] = ["not_testable", "fingerprint_conflict"]
+        null_guard(table, null_rows)
     verdicts["verdict_without_known_loci"], verdicts["reason_without_known_loci"] = without.verdict, without.reason
     verdicts["verdict_with_L128_carrier_loci"] = sensitivity.verdict
+    verdicts["verdict_without_known_loci_before_null_guard"] = without.verdict_before_null_guard
+    verdicts["verdict_with_L128_carrier_loci_before_null_guard"] = sensitivity.verdict_before_null_guard
     verdicts["n_events_with_L128_carrier_loci"] = sensitivity.n_events
     for k in (0, 1):
         rows, own = prints.iloc[k::2].reset_index(drop=True), samples[k::2]
