@@ -132,6 +132,17 @@ def test_external_data_come_from_the_project_of_the_archive(tmp_path):
     other.check_external()
 
 
+@pytest.mark.parametrize("step", ["prepare", "caller", "cells", "evaluate"])
+@pytest.mark.parametrize("state", [{"commit": None, "uncommitted_changes": None}, {"commit": "a" * 40, "uncommitted_changes": True}])
+def test_no_step_runs_without_a_clean_commit(tmp_path, monkeypatch, step, state):
+    import code_provenance
+    monkeypatch.setattr(code_provenance, "git_state", lambda: state)
+    monkeypatch.setattr(v31.Gate, "check_external", lambda self: None)
+    with pytest.raises(SystemExit, match="no clean commit"):
+        v31.main([step, "R", "--root", str(tmp_path / "new"), "--archive", str(tmp_path / "p/outputs/archive")])
+    assert not (tmp_path / "new").exists()
+
+
 @pytest.fixture
 def frozen(tmp_path):
     """A frozen copy of the shell driver with a fake dsub and hostname; it finds ROOT from its own place."""

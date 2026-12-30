@@ -199,12 +199,18 @@ def caller(gate):
     run_all({f"call_{arm}_{split}": call_command(gate, split, arm) for split in gate.queries for arm in arms}, logs)
 
 
-def cells(gate):
+def clean_commit():
+    """The commit that every output of the gate records; compute nodes have no git, so it comes from the frozen copy."""
     from code_provenance import git_state
     state = git_state()
     if not state["commit"] or state["uncommitted_changes"] is not False:
         raise SystemExit("the code has no clean commit; freeze it with v31_human.sh freeze")
-    run_all({f"cell_{split}": cell_command(gate, split, state["commit"]) for split in gate.queries}, gate.out / "logs")
+    return state["commit"]
+
+
+def cells(gate):
+    commit = clean_commit()
+    run_all({f"cell_{split}": cell_command(gate, split, commit) for split in gate.queries}, gate.out / "logs")
 
 
 # ── checks ───────────────────────────────────────────────────────────────────
@@ -432,6 +438,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     gate = Gate(args.gate, args.root, args.archive, args.external)
     gate.check_external()
+    print(f"code {clean_commit()}", flush=True)
     if args.step == "evaluate":
         evaluate(gate, args.workers)
     else:

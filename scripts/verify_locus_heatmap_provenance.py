@@ -88,6 +88,8 @@ def code_metadata(snapshot=None):
         diff_hash = sha256(snapshot / 'dirty.diff')
     else:
         try:
+            if not (REPO / '.git').exists():     # git would name the commit of an enclosing repository
+                raise FileNotFoundError('not a git checkout')
             commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO, text=True).strip()
             diff_hash = hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD'], cwd=REPO)).hexdigest()
         except OSError as error:

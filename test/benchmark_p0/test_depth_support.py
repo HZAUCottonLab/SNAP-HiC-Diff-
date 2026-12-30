@@ -376,6 +376,17 @@ def test_live_git_wins_over_the_provenance_file(tmp_path, monkeypatch):
     assert thin_cool.git_state(other) == {"commit": COMMIT, "uncommitted_changes": False}
 
 
+def test_an_exported_copy_does_not_take_the_commit_of_the_repository_around_it(tmp_path, monkeypatch):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/git").write_text("#!/bin/sh\n[ $3 = rev-parse ] && echo 89abcdef0123456789abcdef0123456789abcdef; exit 0\n")
+    (tmp_path / "bin/git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "provenance.json").write_text(json.dumps({"commit": COMMIT, "uncommitted_changes": False}))
+    monkeypatch.setenv("SNAP_CODE_PROVENANCE", str(tmp_path / "provenance.json"))
+    assert thin_cool.git_state(tmp_path / "copy") == {"commit": COMMIT, "uncommitted_changes": False}
+
+
 def test_expected_chromosomes_from_yaml_or_list():
     assert thin_cool.read_expected_chroms("a,b") == ["a", "b"]
     assert len(thin_cool.read_expected_chroms(str(REPO / "config/chroms.yaml"))) == 26

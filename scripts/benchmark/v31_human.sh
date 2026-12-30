@@ -31,6 +31,8 @@ freeze() {
     cp "$ARCHIVE/driver/$f" "$ROOT/driver/$f"; done
   sed "s#$ARCHIVE#$ROOT#g" "$ARCHIVE/driver/env.sh" > "$ROOT/driver/env.sh"
   ! grep -q "$ARCHIVE" "$ROOT"/driver/* || { echo "a driver still names the archive" >&2; exit 3; }
+  grep -qxF "export SNAP_CODE_PROVENANCE=$ROOT/code_provenance.json" "$ROOT/driver/env.sh" || {
+    echo "env.sh does not name the commit for nodes without git" >&2; exit 3; }
   # The query pairs join the global-null run of the tuning pairs.
   sed -i 's/"tune": tuning,/"tune": query + tuning,/' "$ROOT/driver/human_rundir.py"
   grep -q '"tune": query + tuning,' "$ROOT/driver/human_rundir.py" || { echo "human_rundir.py was not adapted" >&2; exit 3; }

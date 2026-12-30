@@ -1,6 +1,7 @@
 """Commit and cleanliness of the running code, also on compute nodes without git.
 
-1. git itself, when it runs and knows this repository.
+1. git itself, when it runs and this folder is a checkout of its own. An exported copy inside another
+   repository is not: git would answer with the commit of that repository.
 2. The JSON file named by SNAP_CODE_PROVENANCE. It is written where git exists, before the jobs are
    submitted: {"commit": "<40 hex digits>", "uncommitted_changes": false}. It is only as true as
    the promise that the code did not change afterwards.
@@ -18,6 +19,9 @@ VARIABLE = "SNAP_CODE_PROVENANCE"
 
 
 def _from_git(repo):
+    if not (Path(repo) / ".git").exists():        # a folder, or the file of a worktree
+        return None
+
     def git(*command):
         return subprocess.run(["git", "-C", str(repo), *command], check=True, capture_output=True, text=True).stdout.strip()
     try:
