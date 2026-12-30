@@ -7,6 +7,7 @@ collect  (login node) prints summaries, scheduler usage and the step times next 
 prepare_rest  (login node) copies HEAD for the jobs rest_* into another TOP.
 steps_*  both programs for every scale of the two replicates of one line; every file compared with r2.
 rest_*   the same for the other 56 samples of r2, eight in each job.
+rest_2_tail  only the comparisons that rest_2, stopped by its time limit, had not reported; no step runs again.
 pair     one whole pair job with 4 cores and both fast steps; its 86 files compared with r2, then a second start.
 plan     the default Snakemake plan of the base commit and of HEAD.
 suite_*  the older tests in the tree of either commit.
@@ -40,7 +41,8 @@ PAIR = "L319_rep1_vs_rep2"                  # ran with 4 cores and the reference
 PAIR_SAMPLES = ["L319_rep1", "L319_rep2"]
 # name: (cores, memory in GB, time limit in s)
 JOBS = {**{f"steps_{line}": (4, 20, 900) for line in LINES}, "pair": (4, 20, 2400), "plan": (1, 5, 600),
-        "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800), **{f"rest_{k}": (4, 20, 1000) for k in REST}}
+        "suite_before": (4, 20, 1800), "suite_after": (4, 20, 1800), **{f"rest_{k}": (4, 20, 1000) for k in REST},
+        "rest_2_tail": (2, 10, 1500)}
 GAP, WINDOWS = STEPS["gap_qc"][1], STEPS["sliding_window"][1]
 
 
@@ -218,6 +220,33 @@ def steps(top, name, lines):
     return {**result, "complete": True}
 
 
+def unreported(top, name):
+    """(sample, scale) that the unfinished job `name` had not reported. It adds up its results in the order of tasks."""
+    summary = json.loads((top / "summary" / f"{name}.json").read_text())
+    tasks = [(sample, scale) for scale in scale_bins()[1] for sample in summary["samples"]]
+    each = len(sample_files(*tasks[0]))
+    if summary["complete"] or summary["files_expected"] != each * len(tasks) or summary["files_compared"] % each:
+        raise ValueError(f"{name} is not an unfinished comparison")
+    return tasks[summary["files_compared"] // each:]
+
+
+def rest_tail(top, name):
+    """Compare what is left of job `name` in the neighbouring folder validation_rest, which is only read."""
+    first = top.parent / "validation_rest"
+    tasks, out = unreported(first, name), first / "steps" / name
+    source = Path(r2_run.load_plan()[0]["outdir"])
+    files = [file for task in tasks for file in sample_files(*task)]
+    compared, differences = 0, {}
+    with ProcessPoolExecutor(2) as pool:
+        for count, found in pool.map(compare_scale, *zip(*((source, out, *task) for task in tasks))):
+            compared += count
+            differences.update(found)
+    for step in STEPS:          # rest_2 was stopped before this check of the whole folder
+        check_output_root(out / "window_scales/r4000", step, "fast")
+    return {"ok": compared == len(files) == 30 and not differences, "completes": name, "files_expected": len(files),
+            "files_compared": compared, "files_different": len(differences), "differences": differences, "files": files}
+
+
 def pair(top):
     out = top / "pair"
     result = round1.run_pair(out, PAIR)
@@ -272,6 +301,8 @@ def main():
     try:
         if command.startswith("steps_"):
             result = steps(top, command, [command.removeprefix("steps_")])
+        elif command == "rest_2_tail":
+            result = rest_tail(top, "rest_2")
         elif command.startswith("rest_"):
             result = steps(top, command, rest_lines(int(command.removeprefix("rest_"))))
         elif command.startswith("suite_"):
