@@ -1,7 +1,7 @@
 """Choice of the backend of gap QC and of the sliding windows, and protection against mixing their results.
 
 `gap_qc.backend` and `sliding_window.backend` are `reference` (compute_gap_qc.py, sliding_window.py; the default) or
-`fast` (compute_gap_qc_fast.py, sliding_window_fast.py). Contract: docs/perf-accel/contract_gap_window_v1.md.
+`fast` (compute_gap_qc_fast.py, sliding_window_fast.py). Contract: docs/perf-accel/contract_gap_window_v2.md.
 
 The fast programs describe their files in one record for each step, scale and sample, `logs/*/{sample}.backend.json`
 in the folder of the scale. A record is published before the files it names, so at every moment each visible result
@@ -24,7 +24,7 @@ from cworld_is_backend import InvalidRecord, MixedBackendError, check_file, requ
 from cworld_is_config import ConfigError
 
 BACKENDS = ("reference", "fast")
-CONTRACT = "gap-window-v1"
+CONTRACT = "gap-window-v2"
 RECORD_SUFFIX = ".backend.json"
 SECOND_LOOK_S = 2
 LOCKS = ".window_locks"         # below the root of the scales; the files stay, only the locks on them end

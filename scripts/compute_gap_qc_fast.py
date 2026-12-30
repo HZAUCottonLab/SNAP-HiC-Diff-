@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gap bins and window QC of one sample at every window scale, from one read of each chromosome.
 
-The two tables equal those of compute_gap_qc.py byte for byte; docs/perf-accel/contract_gap_window_v1.md says what
+The two tables equal those of compute_gap_qc.py byte for byte; docs/perf-accel/contract_gap_window_v2.md says what
 that rests on. One process; the chromosome stays sparse and only stretches of it are dense at a time.
 """
 import argparse

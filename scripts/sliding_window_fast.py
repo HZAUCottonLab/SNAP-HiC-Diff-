@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Window matrices of sliding_window.py without the dense chromosome and without thousands of small writes.
 
-Every number comes from the functions of sliding_window.py; docs/perf-accel/contract_gap_window_v1.md. The command
+Every number comes from the functions of sliding_window.py; docs/perf-accel/contract_gap_window_v2.md. The command
 line is the same. One process; each HDF5 file is built in memory and written in one piece.
 """
 import argparse

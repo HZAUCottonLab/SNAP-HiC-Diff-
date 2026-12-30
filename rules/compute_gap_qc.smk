@@ -5,7 +5,7 @@
 # 脚本目的: 按窗口尺度组织缺口识别、窗口质量计算和筛选任务。
 
 # Compute gap detection and per-window QC for one sample at one window scale.
-# With gap_qc.backend: fast one job makes the tables of all scales of a sample (docs/perf-accel/contract_gap_window_v1.md).
+# With gap_qc.backend: fast one job makes the tables of all scales of a sample (docs/perf-accel/contract_gap_window_v2.md).
 
 from window_backend import check_output_root as check_window_root, parse_backend as parse_window_backend
 
