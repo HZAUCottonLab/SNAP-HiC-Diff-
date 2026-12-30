@@ -77,6 +77,34 @@ def test_tables_without_rows_fail(tmp_path, table):
     assert compare(tmp_path)[1] == {"x/t.tsv": ["empty in the reference", "empty in the candidate"]}
 
 
+GAPS = "x/s__c_gaps.tsv"
+GAP_HEADER = "sample\tchrom\tbin_start\tbin_end\twindow_id\twindow_start\twindow_end\n"
+
+
+def compare_gap_tables(tmp_path, a, b, name=GAPS):
+    for root, text in (("a", a), ("b", b)):
+        (tmp_path / root / "x").mkdir(parents=True)
+        (tmp_path / root / name).write_text(text)
+    return compare(tmp_path, [name])
+
+
+def test_a_gap_table_with_only_its_header_is_legal(tmp_path):
+    """compute_gap_qc.py writes one when no window has a gap."""
+    assert compare_gap_tables(tmp_path, GAP_HEADER, GAP_HEADER) == (1, {})
+
+
+@pytest.mark.parametrize("a, b, name", [
+    (GAP_HEADER, GAP_HEADER + "s\tc\t0\t4000\t0\t0\t100000\n", GAPS),     # rows on one side only
+    (GAP_HEADER + "s\tc\t0\t4000\t0\t0\t100000\n", GAP_HEADER, GAPS),
+    ("", "", GAPS), (GAP_HEADER, "", GAPS),
+    (GAP_HEADER.strip(), GAP_HEADER.strip(), GAPS),                          # cut off before the end of the line
+    (GAP_HEADER + "\n", GAP_HEADER + "\n", GAPS),
+    ("a\tb\n", "a\tb\n", GAPS), (GAP_HEADER.replace("chrom", "x"),) * 2 + (GAPS,),
+    (GAP_HEADER, GAP_HEADER, "x/s__c_window_qc.tsv"), (GAP_HEADER, GAP_HEADER, "x/gaps.tsv")])
+def test_every_other_table_without_rows_still_fails(tmp_path, a, b, name):
+    assert compare_gap_tables(tmp_path, a, b, name)[1].keys() == {name}
+
+
 def test_arrays_without_values_fail(tmp_path):
     for root in "ab":
         write(tmp_path / root, values=np.empty((0, 2)))
