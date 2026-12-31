@@ -724,12 +724,27 @@ def equivalence():
                 analytic=analytic_checks(),**metrics)
 
 
+def check_tw():
+    import numpy as np
+    from p1_windows import tw_statistic
+    from compare_iced_windows_tw import tracy_widom_difference
+    rng = np.random.default_rng(43893207)
+    for n in (8,25,50,75,100,125):
+        a,b = rng.uniform(.1,2.,(2,n,n))
+        a,b = a+a.T,b+b.T
+        a[:2] = a[:,:2] = np.nan
+        for other in (b,2*a):
+            require(np.isclose(tw_statistic(a,other),tracy_widom_difference(a,other,10,.5)[0],
+                               rtol=1e-10,atol=1e-10,equal_nan=True),"TW statistic drift")
+
+
 def t7():
     import numpy as np
     import torch
     from p1_operator import Operator, diamonds, objective
     from p1_train_eval import perturbation
     check_snap_controls()
+    check_tw()
     torch.manual_seed(71031)
     for b in (1, 5, 7, 10, 32):
         x = torch.rand((b,128,128), dtype=torch.float32)
@@ -849,6 +864,71 @@ def t8_g2_recal_and_clean_noise():
     return dict(raw=raw,true=true,denoised=den,xrep_clean5=xr,invalid=control["invalid_draws_including_point"])
 
 
+def t9_step2_partial_seal_and_step3_compat():
+    import json
+    import tempfile
+    from unittest.mock import patch
+    import p1_run as run
+    from p1_common import STEP2_PARTIAL, artifact, digest
+    check_clean_pool()
+    with tempfile.TemporaryDirectory(prefix="p1-t9-") as tmp, patch.object(run,"OUT",Path(tmp)):
+        root = Path(tmp)
+        one,d,out = [root/f"step{i}" for i in (1,2,3)]
+        for folder in (one,d,out,d/"scratch"):
+            folder.mkdir()
+        save(one/"G1.json",{"verdict":"G1_PASS"})
+        save(one/"manifest.json",{"step":1})
+        lineage = dict(step=2,code_id=run.STEP2_RECAL_SEALED_CODE_ID,
+                       parent=digest(one/"manifest.json"),fold_code_id=run.STEP2_FOLD_SEALED_CODE_ID)
+        for m in ("M0","M1","M2","-PcG","-extr","-compaction","-wall","-res"):
+            for k in ((1,4,7,10,12) if m.startswith("-") else range(1,14)):
+                path = d/f"{m}_{k}.h5"
+                path.write_bytes(b"test")
+                save(d/(path.name+".receipt"),dict(code_id=lineage["fold_code_id"],**artifact(path)))
+        for name in ("start.json","sentinel.json","preflight_tests_pt.json",run.PREFLIGHT,*run.BACKUPS.values()):
+            save(d/name,{"fixture":True})
+        metrics = dict(criteria=[True,False,True,True,True],strata=["all"],models=["M0","M1","M2"],
+                       targets=["IS","C","BS"],mse_denoised=[[[1,1,1]],[[1,1,1]],[[.89,.95,.84]]])
+        metrics["pass"] = False
+        save(d/"metrics.json",metrics)
+        gate,manifest = d/"G2.json",d/"manifest.json"
+        save(gate,dict(**lineage,metrics=metrics,verdict="G2_FAIL",indirect_warning=True,
+                       normalized_error_raw={"M2":.98},normalized_error_denoised={"M2":.92},
+                       normalized_error_xrep_clean5={"M2":.94}))
+        save(manifest,dict(**lineage,artifacts=run.inventory(d)))
+        with patch.multiple(run,SEALED_G1_SHA=lineage["parent"],STEP2_RECAL_G2_SHA=digest(gate),
+                            STEP2_RECAL_MANIFEST_SHA=digest(manifest)):
+            parent = run.verify(2)
+            require(parent==run.verify(2,metadata_only=True) and
+                    parent["step2_gate_status"]==STEP2_PARTIAL, "partial seal rejected")
+            for path in (gate,manifest,d/"M2_1.h5.receipt",d/"M2_1.h5"):
+                original = path.read_bytes()
+                path.write_bytes(original[:-1]+b" ")
+                try:
+                    run.verify(2,metadata_only=path.suffix!=".h5")
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(f"accepted corruption: {path}")
+                path.write_bytes(original)
+        child = dict(step=3,code_id=stamp(),parent=digest(manifest),**parent)
+        status = dict(**child,verdict="G3_FAIL",metrics={"pass":False})
+        save(out/"metrics.json",status["metrics"])
+        run.publish(out,child,status)
+        try:
+            run.finish(out,status)
+        except ValueError as exc:
+            require(str(exc)=="G3_FAIL; see G3.json","unexpected gate error")
+        else:
+            raise AssertionError("accepted G3_FAIL")
+        record = json.loads((out/"manifest.json").read_text())
+        require(not (out/".done").exists() and json.loads((out/"G3.json").read_text())==status and
+                all(record[k]==v for k,v in parent.items()) and record["artifacts"]==run.inventory(out)
+                and {"metrics.json","G3.json","phase1_summary_report.md","phase1_verdict.json"}
+                <= set(record["artifacts"]),"failed G3 lost evidence")
+    return dict(status=STEP2_PARTIAL,rejected=4,failed_g3_preserved=True)
+
+
 def main():
     import os
     if sys.argv[1:]==["pt","--preflight"] and os.getenv("P1_DONAU")!="1":
@@ -858,7 +938,7 @@ def main():
         import time
         import p1_train_eval
         start = time.monotonic()
-        print("synthetic preflight",equivalence(),t8_g2_recal_and_clean_noise(),f"{time.monotonic()-start:.3f}s after imports",flush=True)
+        print("synthetic preflight",equivalence(),t8_g2_recal_and_clean_noise(),t9_step2_partial_seal_and_step3_compat(),f"{time.monotonic()-start:.3f}s after imports",flush=True)
         return
     node()
     env = sys.argv[1]
@@ -872,7 +952,7 @@ def main():
         import p1_tensor_pack
     tests = {"pt":[t1,t2,t3,t5,t7],"sn":[t4,t6]}[env]
     if "--preflight" in sys.argv[2:]:
-        tests = [t7,t8_g2_recal_and_clean_noise]
+        tests = [t7,t8_g2_recal_and_clean_noise,t9_step2_partial_seal_and_step3_compat]
     results = {}
     for test in tests:
         results[test.__name__] = test()
@@ -882,7 +962,7 @@ def main():
     parser.add_argument("--out")
     parser.add_argument("--preflight", action="store_true")
     opts, _ = parser.parse_known_args(sys.argv[2:])
-    target = Path(opts.out) if opts.out else (OUT/"step2/preflight_tests_pt.json" if opts.preflight else OUT/f"step1/tests_{env}.json")
+    target = Path(opts.out) if opts.out else (OUT/"step3/preflight_pt.json" if opts.preflight else OUT/f"step1/tests_{env}.json")
     save(target,dict(code_id=stamp(),passed=len(results),details=results))
 
 

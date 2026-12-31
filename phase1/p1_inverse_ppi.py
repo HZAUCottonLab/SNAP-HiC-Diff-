@@ -1,5 +1,7 @@
 """Torch trains only on the measured subset. SN evaluates held-out predictions."""
 import gzip
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 import os
 import json
 import sys
@@ -62,6 +64,9 @@ def records(s,jumps):
             valid = np.logical_and.reduce([t["valid"][:] for t in reps])
             r = g["ref"][:]
             g_sv = g["sv"][:]
+            require(len(reps)==2 and ins.shape==(len(valid),10) and len(ins)>1 and
+                    g["x"].shape[0]==len(r) and g["ref_epi"].shape==(len(ins),7) and
+                    g["hmm"].shape==(len(ins),) and (r<len(ins)).all(),f"inverse grid {s}/{ch}")
             ok = (r>=0)&g["mask"][:]
             ix = np.flatnonzero(ok)
             unique = np.bincount(r[ix],minlength=len(ins))==1
@@ -86,6 +91,8 @@ def records(s,jumps):
                         gap.append((left,right,float(ins[h].mean()-ins[l].mean())))
             jumps.create_dataset(ch,data=np.asarray(gap).reshape(-1,3))
     x,e,h,l = map(np.concatenate,(features,marks,hmm,loc))
+    require(len(x)>0 and np.isfinite(x).all() and np.isfinite(e).all() and
+            (h<=6).all(), f"invalid inverse input {s}")
     return x.astype("f4"),e,h,l
 
 
@@ -140,71 +147,85 @@ def quantities(p,x):
     return np.r_[p.mean(0),conditional[0]-conditional[2]]
 
 
-def decode():
+def single_thread():
     import torch
-    torch.set_num_threads(8)
+    torch.set_num_threads(1)
+
+
+def decode():
+    global DATA
+    import torch
+    single_thread()
     torch.set_num_interop_threads(1)
     torch.use_deterministic_algorithms(True)
     pc,folds = kinship()
     save(O/"folds.json",dict(pc=pc.tolist(),held=folds,samples=S,absent_L128="0/0"))
     with h5py.File(O/"jumps.h5.part","w") as f:
-        data = [records(s,f.create_group(s)) for s in S]
+        DATA = [records(s,f.create_group(s)) for s in S]
     os.replace(O/"jumps.h5.part",O/"jumps.h5")
-    for fold,test in enumerate(folds):
-        path = O/f"decode_{fold}.h5"
-        if reusable(path):
-            continue
-        seed = CFG["seed"]+fold*10
-        train = sorted(set(range(14))-set(test))
-        np.random.default_rng(seed).shuffle(train)
-        sums = {i:np.zeros((len(data[i][0]),3)) for i in test}
-        votes = {i:np.zeros_like(sums[i]) for i in test}
-        priors,coverage = [],[]
-        part = path.with_suffix(".h5.part")
-        with h5py.File(part,"w") as out:
-            truth,pred = np.zeros((14,4)),np.zeros((14,4))
-            for j,valid in enumerate(np.array_split(train,6)):
-                fit = sorted(set(train)-set(valid))
-                labelled,cuts = labels(data,fit)
-                model,prior = classifier(labelled,fit,seed+j)
-                priors.append(prior)
-                control = []
-                for i in valid:
-                    p = model(i)
-                    x,y = labelled[i][:2]
-                    pred[i] = quantities(p,x)
-                    control.append(p)
-                q = conformal(np.concatenate(control),np.concatenate([labelled[i][1] for i in valid]))
-                out[f"split_{j}"] = np.r_[cuts,q]
-                for i in test:
-                    p = model(i)
-                    sets = (1-p)<=q
-                    y = labelled[i][1]
-                    coverage.append([sets[np.arange(len(y)),y].sum(),len(y)])
-                    sums[i] += p
-                    votes[i] += sets
-            out["split_coverage"] = coverage
-            outer,cuts = labels(data,train)
-            out["outer_cuts"] = cuts
-            # A common target definition for all 14 cultivar summaries in this fold.
-            for i,(features,target,_,_) in enumerate(outer):
-                truth[i] = quantities(np.eye(3)[target],features)
-            for i in test:
-                x,y,h,loc = outer[i]
-                p = sums[i]/6
-                # Conservative union. Report both split and deployed set coverage.
-                sets = votes[i]>0
-                prior = np.mean(priors,0)
-                ig = (p*np.log(p.clip(1e-10)/prior.clip(1e-10))).sum(1)
-                state = np.where((sets.sum(1)==1)&(ig>=.1),sets.argmax(1),-1)
-                group = out.create_group(S[i])
-                for name,v in dict(prob=p,label=y,hmm=h,index=loc,state=state,
-                                   prediction_set=sets,ig=ig).items():
-                    group.create_dataset(name,data=v,compression="lzf")
+    # All parent HDF5 contexts are closed. Share read-only features by COW.
+    with ProcessPoolExecutor(max_workers=14,mp_context=mp.get_context("fork"),
+                             initializer=single_thread) as pool:
+        list(pool.map(decode_fold,enumerate(folds)))
+
+
+def decode_fold(task):
+    fold,test = task
+    data = DATA
+    path = O/f"decode_{fold}.h5"
+    if reusable(path):
+        return
+    seed = CFG["seed"]+fold*10
+    train = sorted(set(range(14))-set(test))
+    np.random.default_rng(seed).shuffle(train)
+    sums = {i:np.zeros((len(data[i][0]),3)) for i in test}
+    votes = {i:np.zeros_like(sums[i]) for i in test}
+    priors,coverage = [],[]
+    part = path.with_suffix(".h5.part")
+    with h5py.File(part,"w") as out:
+        truth,pred = np.zeros((14,4)),np.zeros((14,4))
+        for j,valid in enumerate(np.array_split(train,6)):
+            fit = sorted(set(train)-set(valid))
+            labelled,cuts = labels(data,fit)
+            model,prior = classifier(labelled,fit,seed+j)
+            priors.append(prior)
+            control = []
+            for i in valid:
+                p = model(i)
+                x,y = labelled[i][:2]
                 pred[i] = quantities(p,x)
-            out["truth"],out["estimate"] = truth,pred
-        os.replace(part,path)
-        seal(path)
+                control.append(p)
+            q = conformal(np.concatenate(control),np.concatenate([labelled[i][1] for i in valid]))
+            out[f"split_{j}"] = np.r_[cuts,q]
+            for i in test:
+                p = model(i)
+                sets = (1-p)<=q
+                y = labelled[i][1]
+                coverage.append([sets[np.arange(len(y)),y].sum(),len(y)])
+                sums[i] += p
+                votes[i] += sets
+        out["split_coverage"] = coverage
+        outer,cuts = labels(data,train)
+        out["outer_cuts"] = cuts
+        # A common target definition for all 14 cultivar summaries in this fold.
+        for i,(features,target,_,_) in enumerate(outer):
+            truth[i] = quantities(np.eye(3)[target],features)
+        for i in test:
+            x,y,h,loc = outer[i]
+            p = sums[i]/6
+            # Conservative union. Report both split and deployed set coverage.
+            sets = votes[i]>0
+            prior = np.mean(priors,0)
+            ig = (p*np.log(p.clip(1e-10)/prior.clip(1e-10))).sum(1)
+            state = np.where((sets.sum(1)==1)&(ig>=.1),sets.argmax(1),-1)
+            group = out.create_group(S[i])
+            for name,v in dict(prob=p,label=y,hmm=h,index=loc,state=state,
+                               prediction_set=sets,ig=ig).items():
+                group.create_dataset(name,data=v,compression="lzf")
+            pred[i] = quantities(p,x)
+        out["truth"],out["estimate"] = truth,pred
+    os.replace(part,path)
+    seal(path)
 
 
 def weighted_mean_var(v,w):
@@ -237,6 +258,9 @@ def evaluate():
     from sklearn.metrics import roc_auc_score
     from scipy.stats import t
     design = json.loads((O/"folds.json").read_text())
+    require(design["samples"]==S and len(S)==14 and len(design["held"])==14 and
+            all(len(set(t))==len(t)==3 and set(t)<=set(range(14)) for t in design["held"]),
+            "invalid inverse cohort")
     rows,estimates = {},[]
     cover = np.zeros(2)
     for fold,test in enumerate(design["held"]):
@@ -249,22 +273,24 @@ def evaluate():
                 sets = g["prediction_set"][:]
                 table = np.zeros((3,7),int)
                 np.add.at(table,(y,g["hmm"][:]),1)
-                rows[f"{fold}_{S[i]}"] = dict(auc=[float(roc_auc_score(y==j,p[:,j])) for j in range(3)],
+                rows[f"{fold}_{S[i]}"] = dict(auc=[float(roc_auc_score(y==j,p[:,j]))
+                    if 0<(y==j).sum()<len(y) else None for j in range(3)],
                     hmm=table.tolist(),abstain=float((g["state"][:]<0).mean()),
                     coverage=float(sets[np.arange(len(y)),y].mean()),n=len(y))
     require(len(rows)==42 and all(sum(i in t for t in design["held"])==3 for i in range(14)),"incomplete inverse OOF")
     def values(k):
         return np.stack([r[k] for r in estimates])
-    auc = np.mean([r["auc"] for r in rows.values()],0)
+    columns = zip(*(r["auc"] for r in rows.values()))
+    auc = [None if None in col else float(np.mean(col)) for col in columns]
     coverage = float(np.average([r["coverage"] for r in rows.values()],
                                 weights=[r["n"] for r in rows.values()]))
     m5 = values("var_ppi").mean(0)/values("var_ipw").mean(0).clip(1e-16)
     error = values("ppi")-values("truth")
     bias = error.mean(0)
     radius = t.ppf(.975,13)*error.std(0,ddof=1)/np.sqrt(14)
-    ok = (cover[0]/cover[1]>=.9 and coverage>=.9 and auc[0]>=.80 and auc[1]>=.72 and max(m5[:3])<=.90
+    ok = (cover[0]/cover[1]>=.9 and coverage>=.9 and None not in auc[:2] and auc[0]>=.80 and auc[1]>=.72 and max(m5[:3])<=.90
           and (abs(bias)<=radius).all())
-    report = dict(split_coverage=cover[0]/cover[1],population="14 overlapping OOF, 11 measured; descriptive",coverage=coverage,auc=auc.tolist(),M5=m5.tolist(),by_sample=rows,folds=estimates,
+    report = dict(split_coverage=cover[0]/cover[1],population="14 overlapping OOF, 11 measured; descriptive",coverage=coverage,auc=auc,M5=m5.tolist(),by_sample=rows,folds=estimates,
                   bias=bias.tolist(),descriptive_95_halfwidth=radius.tolist(),
                   estimands=["active","poised","silent","active_minus_silent_IS"],
                   fallback=None if ok else "active vs other + abstain; no PRC2 transfer")

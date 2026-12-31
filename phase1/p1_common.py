@@ -171,6 +171,7 @@ def digest(path):
 
 def save(path, obj):
     path = Path(path)
+    require(not path.resolve().is_relative_to((OUT/"step2").resolve()), "read-only Step 2")
     step1 = OUT / "step1"
     try:
         path.resolve(strict=False).relative_to(step1.resolve())
@@ -180,7 +181,11 @@ def save(path, obj):
     if (step1 / ".done").exists() and inside_step1:
         raise RuntimeError("refusing to write into sealed step1")
     tmp = path.with_suffix(path.suffix + ".partial")
-    tmp.write_text(json.dumps(obj, sort_keys=True, indent=2, allow_nan=False)+"\n")
+    with tmp.open("w") as stream:
+        json.dump(obj, stream, sort_keys=True, indent=2, allow_nan=False)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
     tmp.replace(path)
 
 
@@ -242,3 +247,9 @@ STEP2_MANIFEST_SHA = "2595bc1d7e8965bc5377219e963106578a70154b7405563becd6c77c96
 CLEAN_TRAIN = [s for s in CORE if s not in EXCL_11]
 require(CLEAN_TRAIN == ["L070","L227","L248","L339","L347"] and
         not EXCL_11.intersection(CLEAN_TRAIN), "frozen clean dual-library cohort")
+
+# Owner e1643 permits only this failed recalibration as a Step 3 parent.
+STEP2_RECAL_SEALED_CODE_ID = "f660e9183dbd8ca62dc1d72f52df4aaaa489362e0c2e875857c0bbef80c0f74a"
+STEP2_RECAL_MANIFEST_SHA = "f2cfb4a14dddbc5b291e671b5dc7b09ec67b4f07b5574784f4edc078b4f1bb9a"
+STEP2_RECAL_G2_SHA = "2da8b1b97c5e10e24f588eb44368969714f9c63b0f1f5072dd8cdcd932057612"
+STEP2_PARTIAL = "G2_PARTIAL_IS_BS_PASS_OWNER_SEALED_E1643"

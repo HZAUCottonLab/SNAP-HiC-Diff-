@@ -26,7 +26,7 @@ from p1_geometry import shapley
 sys.path.insert(0,str(V3))
 import ebmg_gls_caller as eb
 import locus_fdr as lf
-from p1_common import TUNE, CAL, POOL, LOAD_KEYS, EXCL_11, artifact, digest
+from p1_common import CLEAN_TRAIN, TUNE, CAL, POOL, LOAD_KEYS, EXCL_11, artifact, digest
 from p1_windows import WIDTHS, windows, Screen, meltron
 import multiprocessing as mp
 import boundary_strength_state as strength
@@ -52,10 +52,15 @@ def peak_schema(calls,item):
 
 
 def score(key,ch,item,params,mode):
-    calls,diag = eb.call_ebmg_gls_peaks({ch:item},params,gate_mode=mode)
+    z = eb.score_chromosome(item,params,gate_mode=mode)
+    return project_scores(key,ch,item,z)
+
+
+def project_scores(key,ch,item,z):
+    calls = eb.peaks_of(ch,z)
     n = len(item.is_a)
     frame = eb.project_to_20kb(peak_schema(calls,item),{ch:n*4000})
-    mask = np.logical_or.reduceat(diag["evaluable"][ch],np.arange(0,n,5))
+    mask = np.logical_or.reduceat(z.evaluable,np.arange(0,n,5))
     values = np.full((len(mask),2),-np.inf)
     for r in frame.itertuples():
         values[r.start//20000,int(r.delta_bs>0)] = r.locus_score
@@ -64,6 +69,7 @@ def score(key,ch,item,params,mode):
 
 def project(g,z,n):
     r = g["ref"][:]
+    require(len(r)==len(z) and (r<n).all(), "invalid reference projection")
     ix = np.flatnonzero(r>=0)
     unique = np.bincount(r[ix],minlength=n)==1
     ix = ix[unique[r[ix]]]
@@ -75,6 +81,8 @@ def project(g,z,n):
 def library(g,rep):
     a = g[rep]
     valid = a["valid"][:]
+    require(valid.dtype.kind=="b" and valid.ndim==1 and a["coverage"].shape==valid.shape and
+            a["ins"].shape==(len(valid),10), f"invalid tracks {a.name}")
     cov = np.where(valid,a["coverage"][:]*1e6/CFG["depth"],np.nan)
     ins = a["ins"][:]
     ins[~valid] = np.nan
@@ -84,6 +92,8 @@ def library(g,rep):
 def source(g,rep,n,own):
     a = g[rep]
     ins,cov = library(g,rep)
+    require(a["counts"].ndim==2 and a["counts"].shape[0]==len(ins) and
+            a["w"].shape==(len(ins),), f"invalid band {a.name}")
     ix = np.where(a["valid"][:],np.arange(len(ins)),-1)
     if own:
         ins,cov,ix = (project(g,z,n) for z in (ins,cov,ix))
@@ -93,11 +103,17 @@ def source(g,rep,n,own):
 
 def evidence(ch,oof):
     data = {}
+    n = len(oof["L128/ins"])
+    for s in CFG["train"]:
+        tracks = ["rep0","rep1","ins"]+["swap_"+(b if a==s else a) for a,b in SWAPS if s in (a,b)]
+        require(oof[s+"/ej"].shape==(n,) and all(oof[s+"/"+t].shape==(n,10) for t in tracks),
+                f"invalid M2 grid {ch}/{s}")
+    require(all(oof[t].shape==(n,10) for t in ("wt_ins","ko_ins")), "invalid perturbation grid")
     # Paired prediction differences preserve cross-mark, cross-scale and local
     # covariance after the nonlinear forward operator. Never resample marks separately.
-    donors = np.stack([oof[s+"/rep0"][:]-oof[s+"/rep1"][:] for s in CFG["train"]])
-    sensitivities = np.stack([oof[s+"/ej"][:] for s in CFG["train"]])
-    n = donors.shape[1]
+    donors = np.stack([oof[s+"/rep0"][:]-oof[s+"/rep1"][:] for s in CLEAN_TRAIN])
+    centres = np.stack([oof[s+"/ins"][:] for s in CLEAN_TRAIN])
+    sensitivities = np.stack([oof[s+"/ej"][:] for s in CLEAN_TRAIN])
     require(np.nanstd(donors)>0,"zero replicate prediction variance")
     rng = np.random.default_rng(CFG["seed"]+CHROMS.index(ch))
     for s in LOAD_KEYS+EVAL:
@@ -107,8 +123,10 @@ def evidence(ch,oof):
                 donor = rng.integers(len(donors),size=(n+127)//128).repeat(128)[:n]
                 noise = donors[donor,np.arange(n)]
                 ej = sensitivities[donor,np.arange(n)]
-                centre = {"J668":"wt_ins","YY1":"ko_ins"}.get(s,"L128/ins")
-                mean = oof[centre][:]
+                # For a within-cultivar null both replicates share a centre.
+                # Keep excluded cultivars out of synthetic calibration inputs.
+                mean = (oof[{"J668":"wt_ins","YY1":"ko_ins"}[s]][:] if s in EVAL
+                        else centres[donor,np.arange(n)])
             for i in range(2):
                 ref = source(g,f"ref{i}",n,False)
                 require(len(ref[0])==n,"reference grid")
@@ -247,9 +265,9 @@ def chromosome(task):
                 t = track(ch,k,j)
                 skip = key[0] if key[0]==key[1] and key[0] in TUNE else None
                 params = PARAMS[j,skip]
-                scores[key] = score(key,ch,t,params,mode)
+                z = eb.score_chromosome(t,params,gate_mode=mode)
+                scores[key] = project_scores(key,ch,t,z)
                 if key[0]==key[1] and key[0] in CAL:
-                    z = eb.score_chromosome(t,params,gate_mode=mode)
                     v = np.where(z.evaluable,z.score.max(axis=1),np.nan)
                     dense[key] = np.fmax.reduceat(v,np.arange(0,len(v),5))
             result[label+"_units"] = np.stack([scores[key].units[ch] for key in KEYS])
@@ -519,7 +537,7 @@ def attribution(calls):
                             else:
                                 if key in events:
                                     seen.add(key)
-                                if rep==0 and key in verified and len(data[b])==2:
+                                if rep==0 and key in verified and len(data[a])==len(data[b])==2:
                                     # Independent replicate, same A minus B and ref minus own.
                                     x,y = data[a][1],data[b][1]
                                     empirical = (x[0][sl]-x[1][sl])-(y[0][sl]-y[1][sl])

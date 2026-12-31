@@ -6,6 +6,8 @@ import sys
 from p1_common import (ROOT, OUT, CFG, POOL, PACK_KEYS, PAIRS, require, check, node, stamp, digest, artifact,
                        save, os, json, Path, G1_ARCHIVE, G1_IMPORTS, G1_PREVIOUS, previous_g1)
 from p1_common import STEP2_FOLD_SEALED_CODE_ID, STEP2_MANIFEST_SHA
+from p1_common import (STEP2_RECAL_SEALED_CODE_ID, STEP2_RECAL_MANIFEST_SHA,
+                       STEP2_RECAL_G2_SHA, STEP2_PARTIAL)
 from make_provenance import identity, inputs
 
 
@@ -20,8 +22,7 @@ def inventory(d):
                 if p.name not in ("manifest.json", ".done", "scratch")}
     return {p.name: artifact(p) for p in sorted(d.iterdir())
             if p.is_file() and p.name not in ("manifest.json", ".done") and
-            not p.name.endswith((".partial", ".part")) and
-            (d == OUT/"step1" or not p.name.endswith(".receipt"))}
+            not p.name.endswith((".partial", ".part"))}
 
 
 def require_outputs(d,i):
@@ -59,18 +60,20 @@ BACKUPS = {"manifest.json":"manifest_43891206.json", "metrics.json":"metrics_raw
 PREFLIGHT = "preflight_recal_pt.json"
 
 
-def check_folds(d, expected):
+def check_folds(d, expected, metadata_only=False):
     folds = {n for n in expected if n.endswith(".h5")}
     require(len(folds)==64 and folds=={p.name for p in d.glob("*.h5")}, "fold set mismatch")
     for name in sorted(folds):
-        require(artifact(d/name)==expected[name], f"sealed fold changed: {name}")
+        path = d/name
+        require(path.is_file() and not path.is_symlink() and
+                path.stat().st_size == expected[name]["size"] and
+                (metadata_only or digest(path)==expected[name]["sha256"]), f"sealed fold changed: {name}")
         receipt = json.loads((d/(name+".receipt")).read_text())
         require(receipt==dict(code_id=STEP2_FOLD_SEALED_CODE_ID, **expected[name]), name)
 
 
 def sealed_step2(d, published=False):
-    if not published:
-        node()
+    require(published, "Step 2 sealed for read-only verification")
     require_outputs(d,2)
     require(not any(p.is_symlink() for p in d.rglob("*")), "unsafe step2 path")
     require((d/"scratch").is_dir() and not any(p.is_file() for p in (d/"scratch").rglob("*")),
@@ -85,40 +88,48 @@ def sealed_step2(d, published=False):
     names = set(expected) | {"manifest.json"} | {n+".receipt" for n in expected if n.endswith(".h5")}
     extra = set(BACKUPS.values()) | {PREFLIGHT}
     actual = {p.name for p in d.iterdir() if p.name!="scratch"}
-    if published:
-        require(actual==names | extra | {".done"}, "published step2 drift")
-    else:
-        require(names <= actual <= names | extra, "unexpected step2 inventory")
+    require(actual==names | extra | {".done"}, "published step2 drift")
     check_folds(d,expected)
     for name,info in expected.items():
         if name.endswith(".h5"):
             continue
         path = d/BACKUPS[name] if name in BACKUPS and (d/BACKUPS[name]).exists() else d/name
         require(artifact(path)==info, f"wrong original {name}")
-    if not published:
-        for name,copy in BACKUPS.items():
-            if not (d/copy).exists():
-                with (d/copy).open("xb") as out:
-                    out.write((d/name).read_bytes())
-            require(digest(d/copy)==(STEP2_MANIFEST_SHA if name=="manifest.json"
-                                     else expected[name]["sha256"]), copy)
     return expected
 
 
-def recalibrate(d):
-    expected = sealed_step2(d)
-    run("pt", "test_phase1.py", "pt", "--preflight", "--out", str(d/PREFLIGHT))
-    run("pt", "p1_train_eval.py", "--recal")
+def partial_parent(d, metadata_only):
+    require(not d.is_symlink() and not any(p.is_symlink() for p in d.rglob("*")), "unsafe Step 2")
+    manifest,gate = d/"manifest.json",d/"G2.json"
+    require(digest(manifest)==STEP2_RECAL_MANIFEST_SHA and digest(gate)==STEP2_RECAL_G2_SHA,
+            "unrecognized 43893207 snapshot")
+    record,g2 = (json.loads(p.read_text()) for p in (manifest,gate))
+    require(digest(OUT/"step1/manifest.json")==SEALED_G1_SHA and
+            all(r["code_id"]==STEP2_RECAL_SEALED_CODE_ID and r["step"]==2 and
+                r["parent"]==SEALED_G1_SHA and r["fold_code_id"]==STEP2_FOLD_SEALED_CODE_ID
+                for r in (record,g2)), "unrecognized parent or fold lineage")
+    files = record["artifacts"]
+    require({p.name for p in d.iterdir()}==set(files)|{"manifest.json","scratch"} and
+            (d/"scratch").is_dir() and all(p.is_dir() for p in (d/"scratch").rglob("*")),
+            "Step 2 inventory drift")
+    check_folds(d,files,metadata_only)
+    for name,expected in files.items():
+        if not name.endswith(".h5"):
+            require(artifact(d/name)==expected, f"changed Step 2 artifact {name}")
     metrics = json.loads((d/"metrics.json").read_text())
-    lineage = dict(step=2, parent=SEALED_G1_SHA, code_id=stamp(), fold_code_id=STEP2_FOLD_SEALED_CODE_ID)
-    status = dict(**lineage, metrics=metrics, verdict="G2_PASS" if metrics["pass"] else "G2_FAIL")
-    status.update({k:v for k,v in metrics.items() if k.startswith("normalized_error") or k=="indirect_warning"})
-    save(d/"G2.json",status)
-    files = inventory(d)
-    require(all(files[n]==v for n,v in expected.items() if n.endswith(".h5")), "fold drift")
-    save(d/"manifest.json", dict(**lineage, artifacts=files))
-    require(metrics["pass"] is True, "G2_FAIL; see G2.json")
-    (d/".done").write_text(digest(d/"manifest.json")+"\n")
+    require(g2["verdict"]=="G2_FAIL" and metrics==g2["metrics"] and metrics["pass"] is False
+            and metrics["criteria"]==[True,False,True,True,True] and metrics["strata"][0]=="all"
+            and metrics["models"][:3]==["M0","M1","M2"] and metrics["targets"]==["IS","C","BS"],
+            "partial gate inconsistent")
+    mse = metrics["mse_denoised"]
+    ratios = {t:mse[2][0][j]/mse[0][0][j] for j,t in enumerate(metrics["targets"])}
+    require(ratios["IS"]<=.90 and ratios["BS"]<=.90, "IS/BS gate failed")
+    summary = {k:g2[k]["M2"] for k in ("normalized_error_raw","normalized_error_denoised",
+                                       "normalized_error_xrep_clean5")}
+    summary.update(verdict=g2["verdict"],model="M2",denoised_by_target=ratios,
+                   indirect_warning=g2["indirect_warning"],criteria=metrics["criteria"])
+    return dict(step2_gate_status=STEP2_PARTIAL,step2_manifest_sha256=STEP2_RECAL_MANIFEST_SHA,
+                step2_g2_sha256=STEP2_RECAL_G2_SHA,step2_summary=summary)
 
 
 def verify(i, *, metadata_only=False):
@@ -126,6 +137,8 @@ def verify(i, *, metadata_only=False):
     require_outputs(d,i)
     m = d/"manifest.json"
     done = d/".done"
+    if i==2 and not done.exists() and not done.is_symlink():
+        return partial_parent(d,metadata_only)
     require(m.is_file() and done.is_file() and not m.is_symlink() and not done.is_symlink(),
             "unsafe seal")
     checksum = digest(m)
@@ -156,6 +169,10 @@ def verify(i, *, metadata_only=False):
                 verdict["metrics"]==json.loads((d/"metrics.json").read_text()) and
                 verdict["metrics"]["pass"] is True, "G2 inconsistent")
     require(verdict["verdict"] == f"G{i}_PASS" and verdict["code_id"] == record["code_id"], verdict)
+
+    if i==2:
+        return dict(step2_gate_status="G2_PASS",step2_manifest_sha256=checksum,
+                    step2_g2_sha256=digest(d/"G2.json"),step2_summary={"verdict":"G2_PASS"})
 
 
 def resume_start(d, lineage, resume):
@@ -215,32 +232,25 @@ def execute(i, resume, recal=False):
     require(OUT.resolve() == OUT, "unsafe results directory")
     lock = (OUT/".lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    for k in range(1, i):
-        verify(k)
+    parents = {k:verify(k) for k in range(1,i)}
     d = OUT/f"step{i}"
     require(d.resolve() == d, "unsafe step directory")
     require(recal == (i==2), "step2 requires --recal, training disabled")
     if i==2:
-        if (d/".done").exists():
-            return verify(2)
-        return recalibrate(d)
-    retry_failed = bool(i == 3 and d.exists() and not (d/".done").exists() and not resume)
-    if d.exists() and not resume:
-        require(can_enter_step(i, d, read_only=True), f"sealed or unsafe step{i}")
-    if retry_failed:
-        # Failed runs may leave state JSON, partial products, or scratch caches.
-        # They are intentionally ignored and safely overwritten below.
-        require(can_enter_step(i, d, read_only=True), f"unsafe failed step{i}")
+        return verify(2)
     if (d/".done").exists():
-        verify(i)
-        return
+        return verify(i)
+    if i==3:
+        require(can_enter_step(i,d) and (not d.exists() or
+                all(p.is_dir() or p.stat().st_nlink==1 for p in d.rglob("*"))), "unsafe Step 3 restart")
+        resume = resume or (d/"start.json").exists()
     d.mkdir(exist_ok=True)
     lineage = dict(code_id=stamp(), step=i,
                    parent=digest(OUT/f"step{i-1}/manifest.json") if i > 1 else None)
-    if (d/"start.json").exists() and not retry_failed:
+    if i==3:
+        lineage.update(parents[2])
+    if (d/"start.json").exists():
         resume_start(d, lineage, resume)
-    elif retry_failed:
-        save(d/"start.json", lineage)
     else:
         require(not any(d.iterdir()), "unknown files")
         save(d/"start.json", lineage)
@@ -259,27 +269,47 @@ def execute(i, resume, recal=False):
             run("sn", "p1_mcool_yy1.py")
             run("sn", "p1_tensor_pack.py")
         else:
+            run("pt", "test_phase1.py", "pt", "--preflight", "--out", str(d/"preflight_pt.json"))
             run("sn", "p1_counterfactual_snap.py")
             run("pt", "p1_inverse_ppi.py", "decode")
             run("sn", "p1_inverse_ppi.py", "evaluate")
         metrics = json.loads((d/"metrics.json").read_text())
         status["metrics"] = metrics
+        require_outputs(d,i)
         if metrics["pass"] is True:
-            require_outputs(d,i)
             status["verdict"] = f"G{i}_PASS"
     except Exception as exc:
         status["error"] = str(exc)
         raise
     finally:
-        save(gate, status)
-        if i == 3:
-            save(d/"phase1_verdict.json", status)
-            report = ["# Pan-SNAP Phase 1", stamp()]
-            for k in range(1, 4):
-                report.extend([f"## G{k}", "~~~json", (OUT/f"step{k}/G{k}.json").read_text(), "~~~"])
-            (d/"phase1_summary_report.md").write_text("\n\n".join(report))
-        save(d/"manifest.json", dict(**lineage, artifacts=inventory(d)))
-    require(status["verdict"] == f"G{i}_PASS", status)
+        publish(d,lineage,status)
+    finish(d,status)
+
+
+def publish(d,lineage,status):
+    i = lineage["step"]
+    save(d/f"G{i}.json",status)
+    if i==3:
+        save(d/"phase1_verdict.json",status)
+        report = ["# Pan-SNAP Phase 1", stamp()]
+        for k in range(1,4):
+            report.extend([f"## G{k}", "~~~json", (OUT/f"step{k}/G{k}.json").read_text(), "~~~"])
+        (d/"phase1_summary_report.md").write_text("\n\n".join(report))
+        for path in d.iterdir():
+            if path.is_file():
+                with path.open("rb") as stream:
+                    os.fsync(stream.fileno())
+    save(d/"manifest.json",dict(**lineage,artifacts=inventory(d)))
+    fd = os.open(d,os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def finish(d,status):
+    i = status["step"]
+    require(status["verdict"]==f"G{i}_PASS", f"G{i}_FAIL; see G{i}.json")
     (d/".done").write_text(digest(d/"manifest.json")+"\n")
 
 

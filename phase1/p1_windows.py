@@ -11,7 +11,40 @@ import compute_window_pair_covariates as cov
 import knn_background as background
 import compute_knn_empirical_pvalue as kn
 from compare_gaussian_smoothed_windows import compute_window_metrics
-from compare_iced_windows_tw import tracy_widom_difference
+from compare_iced_windows_tw import log_difference
+from functools import lru_cache
+
+
+@lru_cache(maxsize=128)
+def upper_indices(n):
+    return np.triu_indices(n,1)
+
+
+def tw_statistic(a,b):
+    """Vendor T only. Group the finite upper triangle by diagonal in two passes."""
+    diff = log_difference(a,b)
+    keep = np.mean(np.isnan(diff),axis=1)<=.5
+    n = int(keep.sum())
+    if n<10:
+        return np.nan
+    i,j = upper_indices(n)
+    values = diff[np.ix_(keep,keep)][i,j]
+    good = np.isfinite(values)
+    i,j,x = i[good],j[good],values[good]
+    k = j-i
+    count = np.bincount(k,minlength=n)
+    mean = np.bincount(k,weights=x,minlength=n)/count.clip(1)
+    residual = x-mean[k]
+    sd = np.sqrt(np.bincount(k,weights=residual**2,minlength=n)/(count-1).clip(1))
+    use = (count>=2)&(sd>1e-12*np.maximum(1.,abs(mean)))
+    z = np.zeros((n,n))
+    z[j,i] = np.divide(residual,sd[k],out=np.zeros_like(x),where=use[k])
+    try:
+        # eigvalsh uses only the lower triangle.
+        return n**(2./3.)*(np.abs(np.linalg.eigvalsh(z/np.sqrt(n))).max()-2.)
+    except np.linalg.LinAlgError:
+        return np.nan
+
 
 WIDTHS = (25,50,75,100,125)
 
@@ -50,6 +83,8 @@ def covariates(qc,width):
 
 def windows(left,right,ej,width):
     starts = np.arange(0,len(ej)-width+1,width//5)
+    if not len(starts):
+        return np.empty((0,10))
     qc = np.empty((len(starts),4))
     scores = np.full((len(starts),5),np.nan)
     for i,t in enumerate(starts):
@@ -59,7 +94,7 @@ def windows(left,right,ej,width):
         z = compute_window_metrics(X,Y)
         if np.isfinite(z["MSE"]):
             scores[i] = (z["MSE"],1-z["SSIM"],1-z["Spearman"],1-z["NCC"],
-                         tracy_widom_difference(A,B,10,.5)[0])
+                         tw_statistic(A,B))
     valid = np.isfinite(ej)
     sums = np.r_[0,np.where(valid,ej,0.).cumsum(dtype=float)]
     counts = np.r_[0,valid.cumsum()]
