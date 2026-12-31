@@ -148,12 +148,16 @@ R2_PAIR_CORES = 12
 
 
 def workflow_config(settings, out, stage):
-    """config/config.yaml with this run's chromosome, folders and threads; no statistical setting changes."""
+    """config/config.yaml with this run's chromosomes, folders and threads; no statistical setting changes.
+
+    Other genomes set ``chroms``, ``assembly``, ``sample_units`` and ``backend`` in the settings
+    (scripts/multispecies_background.py). Without them everything is as in the cotton runs.
+    """
     config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
     threads = 4 if stage == "final" else settings["cpu"][stage]
     # With depth matching on, a rebuild of the thinned files would stop at DEPTH_BELOW_TARGET,
     # because one chromosome is below the target. It can never bring unthinned matrices back.
-    config.update(chroms=[CHROM], outdir=str(out), tmpdir=str(Path(out) / "tmp"),
+    config.update(chroms=settings.get("chroms", [CHROM]), outdir=str(out), tmpdir=str(Path(out) / "tmp"),
                   depth_matching=dict(enabled=True, target_cis_contacts=settings["target_cis"], seed=settings["seed"]))
     config["hictk"]["threads"] = config["parallel"]["threads_per_job"] = threads
     for step in ("gaussian_metrics", "tw"):
@@ -163,6 +167,9 @@ def workflow_config(settings, out, stage):
         # BLAS threads of its own; cooltools keeps the number of processes it had in run r2.
         config["parallel"]["single_thread_blas"] = True
         config["hictk"]["threads"] = R2_PAIR_CORES
+    if settings.get("backend") == "fast":       # docs/perf-accel/usage.md
+        config["gap_qc"], config["sliding_window"] = {"backend": "fast"}, {"backend": "fast"}
+        config["meltron"]["cworld_is"]["backend"] = "banded"
     for section in ("tad", "is_boundary_annotation", "locus_heatmap", "knn_significant_heatmap"):
         config[section]["enabled"] = False
     knn = config["knn_empirical_pvalue"]
@@ -180,11 +187,13 @@ def make_run_folder(settings, rows, out, name, stage, pairs):
         (run / folder).mkdir(parents=True)
     code = Path(out) / "code"
     shutil.copyfile(code / "Snakefile", run / "Snakefile")
-    for link in ("scripts", "rules", "env", "config/benchmark_sample_units.tsv"):
+    for link in ("scripts", "rules", "env"):
         (run / link).symlink_to(code / link)
+    (run / "config/benchmark_sample_units.tsv").symlink_to(
+        settings.get("sample_units", code / "config/benchmark_sample_units.tsv"))
     (run / "config/config.yaml").write_text(yaml.safe_dump(workflow_config(settings, out, stage), sort_keys=False))
-    (run / "config/chroms.yaml").write_text(yaml.safe_dump({"chroms": [CHROM]}))
-    manifest = pd.DataFrame([dict(sample_id=s, cool_uri=rows[s]["raw"], assembly="HC04")
+    (run / "config/chroms.yaml").write_text(yaml.safe_dump({"chroms": settings.get("chroms", [CHROM])}))
+    manifest = pd.DataFrame([dict(sample_id=s, cool_uri=rows[s]["raw"], assembly=settings.get("assembly", "HC04"))
                              for p in pairs for s in (p["sample_a"], p["sample_b"])])
     for table in ("manifest.tsv", "manifest_mcool.tsv"):
         manifest.to_csv(run / "data" / table, sep="\t", index=False)
@@ -201,8 +210,9 @@ def make_run_folders(settings, pairs, rows, out):
         (marks / f"{sample}.converted").touch()
     for pair in pairs:
         make_run_folder(settings, rows, out, f"pair_{pair['pair_id']}", "pair", [pair])
-        for sample in (pair["sample_a"], pair["sample_b"]):
-            make_run_folder(settings, rows, out, f"is_{sample}", "is", [pair])
+    # A replicate can belong to several pairs of another species, but it is computed once.
+    for sample, pair in {pair[key]: pair for pair in pairs for key in ("sample_a", "sample_b")}.items():
+        make_run_folder(settings, rows, out, f"is_{sample}", "is", [pair])
     make_run_folder(settings, rows, out, "final", "final", pairs)
     # One time stamp for all of them: Snakemake rebuilds whatever is older than its input.
     prepared = [*marks.iterdir(), *(Path(out) / "runs").glob("*/data/*")]

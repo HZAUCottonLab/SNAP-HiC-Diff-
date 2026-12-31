@@ -24,8 +24,10 @@ case "$mode" in
         level=$((SHLVL - 1))
         echo "[INFO] job environment: SHLVL=$level, stdin $(readlink /proc/self/fd/0), set:" \
             $(env | grep -oE '^(SSH_[A-Z]+|BASH_ENV|ENV|BASH_FUNC_[^=]+)=' | tr '=' ' ')
-        echo "[INFO] shell of commit 319a8c6 found:" $(SHLVL=$level PATH="${python%/*}:/usr/bin:/bin" "$python" -c \
-            'import subprocess; subprocess.run(["/bin/bash", "-c", "command -v python Rscript"])')
+        # Not in $( ): bash lowers the exported SHLVL by one there, which made this line wrong in earlier logs.
+        SHLVL=$level PATH="${python%/*}:/usr/bin:/bin" "$python" -c \
+            'import subprocess; subprocess.run(["/bin/bash", "-c", "command -v python Rscript"])' > "$TMPDIR/found"
+        echo "[INFO] shell of commit 319a8c6 found:" $(cat "$TMPDIR/found")
         export PYTHONDONTWRITEBYTECODE=1
         cd "$root"
         tests=0 control=0

@@ -228,9 +228,9 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
                 balanced_before=None, is_merged=False, genome_cis=None):
     """Write raw, balanced and depth files of one thinned sample; returns the depth record.
 
-    With ``genome_cis``, the cis contacts of the whole genome, the input is one chromosome of it.
-    ``target_cis`` stays the genome-wide target. The record then has no target_cis of its own,
-    which keeps a single chromosome out of confirmatory runs.
+    With ``genome_cis``, the cis contacts of the whole genome, the input is one chromosome of it,
+    or the chromosomes named in ``expected_chroms``. ``target_cis`` stays the genome-wide target.
+    The record then has no target_cis of its own, which keeps a part of a genome out of confirmatory runs.
     """
     out_dir, inputs = Path(out_dir), list(inputs)
     located, left_out = locate_chromosomes(inputs, expected_chroms)
@@ -247,8 +247,8 @@ def thin_sample(sample_id, inputs, target_cis, seed, out_dir, *, expected_chroms
         else:       # a balanced genome-wide input carries its own earlier weights
             earlier = {chrom: uri for chrom, uri in located.items() if _weights(uri, chrom)[0] is not None}
     before = {chrom: cis_contacts(uri, [chrom]) for chrom, uri in located.items()}
-    if genome_cis is not None and (len(located) != 1 or left_out):
-        raise ValueError("genome_cis needs a single chromosome")
+    if genome_cis is not None and (left_out or (len(located) != 1 and expected_chroms is None)):
+        raise ValueError("genome_cis needs a single chromosome, or exactly the chromosomes that are named")
     if genome_cis is not None and genome_cis < sum(before.values()):
         raise ValueError("genome_cis is smaller than the cis contacts of the chromosome")
     probability = thin_probability(sum(before.values()) if genome_cis is None else genome_cis, target_cis)
@@ -355,7 +355,7 @@ def main(argv=None):
         if name == "thin":
             command.add_argument("--target-cis", required=True, type=int)
             command.add_argument("--genome-cis", type=int,
-                                 help="cis contacts of the whole genome when the input is one chromosome of it")
+                                 help="cis contacts of the whole genome when the input is only a part of it")
             command.add_argument("--seed", required=True, type=int)
             command.add_argument("--out-dir", required=True)
             command.add_argument("--threads", type=int, default=1)

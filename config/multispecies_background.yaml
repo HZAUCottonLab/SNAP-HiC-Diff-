@@ -1,0 +1,19 @@
+# Window background from replicate pairs of several species; see docs/multispecies_background.md.
+# Programs, seed, the cotton depth (target_cis) and the finished cotton run come from config/hc04_a01_d300m.yaml.
+target_genome_bp: 2297180987       # 26 cotton chromosomes: 300M cis contacts are 130,594.8 per Mb, the density of all
+reference_species: cotton          # enters the pool unchanged and is the measure for all others
+finished_run: drop10_h1410         # run of config/hc04_a01_clean_pool.yaml with the same cotton pairs
+backend: fast                      # new replicates; one CWorld job of the reference backend takes 19 hours
+# final: 16 Snakemake slots on 8 allocated cores, as in the clean-pool runs
+cpu: {thin: 4, audit: 1, pair: 4, is: 2, final: 16, report: 8}
+runs:
+  first_scope:                     # HC04_A01 of 21 cotton pairs, chr12 of two human pairs
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_first_scope
+    manifest: config/multispecies_pairs.tsv
+  cotton_only:                     # must reproduce drop10_h1410
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_cotton_only
+    manifest: config/multispecies_pairs.tsv
+    assemblies: [HC04]
+  sample_test:                     # time and depth of one real replicate
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample
+    manifest: config/multispecies_pairs.tsv
