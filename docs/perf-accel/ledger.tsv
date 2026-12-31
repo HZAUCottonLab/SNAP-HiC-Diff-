@@ -107,3 +107,7 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43880920	round 2 on 33b673c: plan	1	5	600	0.17	0.009	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/plan_43880920.log
 43880921	round 2 on 33b673c: suite_before	3	15	3000	2.50	0.932	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/suite_before_43880921.log
 43880922	round 2 on 33b673c: suite_after	3	15	3000	2.50	0.951	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/suite_after_43880922.log
+43880992	round 2, recheck of 33b673c (Codex): A	1	5	2100	0.58	0.003	SUCCEEDED	outputs/perf_accel_round2/review_codex/recheck/A_43880992.log
+43880993	round 2, recheck of 33b673c (Codex): B	1	5	2100	0.58	0.003	SUCCEEDED	outputs/perf_accel_round2/review_codex/recheck/B_43880993.log
+43880994	round 2, recheck of 33b673c (Codex): local	2	10	1800	1.00	0.029	SUCCEEDED	outputs/perf_accel_round2/review_codex/recheck/local_43880994.log
+43884279	round 2, after the merge: plan of 46f827a against 18b11f1	1	5	600	0.17	0.008	SUCCEEDED	outputs/perf_accel_round2/merge_check/logs/plan_43884279.log
