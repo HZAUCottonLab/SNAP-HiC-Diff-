@@ -17,10 +17,12 @@ def downsampled_background():
 
     Thinned maps leave many windows incomplete, the more the larger the window. The script then records their share
     instead of stopping above 20%. knn_empirical_pvalue.downsampled_background: true or false overrides this,
-    for a background whose depth differs from that of the run.
+    for a background whose depth differs from that of the run. A key without a value (YAML null) is an error.
     """
-    value = config["knn_empirical_pvalue"].get("downsampled_background")
-    if value is None:
+    knn_cfg = config["knn_empirical_pvalue"]
+    if "downsampled_background" in knn_cfg:
+        value = knn_cfg["downsampled_background"]
+    else:
         value = config.get("depth_matching", {}).get("enabled", False)
     if type(value) is not bool:
         raise ValueError(f"knn_empirical_pvalue.downsampled_background must be true or false, not {value!r}")

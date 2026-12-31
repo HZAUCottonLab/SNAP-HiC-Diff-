@@ -151,9 +151,10 @@ def test_the_knn_rule_knows_a_downsampled_background(plan, matched, explicit, pa
     assert '--n-jobs' in command and '--out "results/' in command
 
 
-def test_the_downsampled_setting_must_be_boolean(plan):
+@pytest.mark.parametrize("value", ["no", 1, None])      # None is a key written without a value, not an omitted key
+def test_the_downsampled_setting_must_be_boolean(plan, value):
     config = benchmark_config()
-    config["knn_empirical_pvalue"]["downsampled_background"] = "no"
+    config["knn_empirical_pvalue"]["downsampled_background"] = value
     code, _, text = plan(config, "all")
     assert code != 0 and "downsampled_background must be true or false" in text
 
