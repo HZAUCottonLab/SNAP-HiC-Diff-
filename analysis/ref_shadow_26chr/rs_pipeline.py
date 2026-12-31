@@ -469,7 +469,8 @@ def main():
     if not all(s in snp_samples for s in SAMPLES29):
         raise RuntimeError(f"assemblies missing from the SNP VCF: {[s for s in SAMPLES29 if s not in snp_samples]}")
     all_meta = meta_sample_list(md, screen252)
-    tele["preflight"] = preflight_samples(all_meta)
+    tele["preflight"] = preflight_samples(all_meta)         # all metadata rows (301 x CHROMS formal)
+    need = sorted(set(screen252) | set(SAMPLES29) | {REF})  # IS actually loaded downstream (282 formal)
     step("preflight_samples", t)
 
     # ---------------------------------------------------------------- 1 PAF scan
@@ -954,13 +955,15 @@ def main():
         if r["subset"] != "all" and r["mode"] == "excess":
             t4.append(OrderedDict(section="grid_origin_cv", cohort=PRIMARY, set=f"{r['subset']}|top{int(round(r['q'] * 100))}%",
                                   **{k: r[k] for k in ("n_evals", "delta_fwd_mean", "delta_rev_mean", "asym_mean",
-                                                       "asym_p2.5", "asym_p97.5", "frac_asym_gt0")}))
+                                                       "asym_p2.5", "asym_p97.5", "frac_asym_gt0", "status")},
+                                  ci_status=A.cv_ci_fields(r, None)["ci_status"]))     # no bootstrap for subsets
     for r in grid_cv:
         if r["mode"] == "excess":
             t4.append(OrderedDict(section="grid_native_cv", cohort=PRIMARY, set=r["set"],
                                   **{k: r.get(k) for k in ("n_evals", "delta_fwd_mean", "delta_rev_mean", "asym_mean",
                                                            "asym_p2.5", "asym_p97.5", "frac_asym_gt0",
-                                                           "asym_ci_boot_lo", "asym_ci_boot_hi")}))
+                                                           "asym_ci_boot_lo", "asym_ci_boot_hi", "status",
+                                                           "ci_status")}))
     for tag in ("266L", "252L_drop14L"):
         if tag in bridge:
             t4.append(OrderedDict(section="A01_bridge_check", cohort="Legacy_29_unadj(A01,legacy Lift)", screen=tag,
@@ -1000,7 +1003,7 @@ def main():
         for sname, bins in (("FDR<0.05", fdr_bins), ("R2>0.30", r3_bins)):
             s = ce.summary(bins[m[bins]], blk)
             tagk = sname.replace("<", "lt").replace(">", "gt").replace(".", "p")
-            for k in ("n_bins", "dR2_L", "dR2_own", "shadow", "status"):
+            for k in ("n_bins", "dR2_L", "dR2_own", "shadow", "status", "ci_status"):
                 r[f"{tagk}_{k}"] = s.get(k)
             r[f"{tagk}_shadow_ci_lo"], r[f"{tagk}_shadow_ci_hi"] = s.get("shadow_ci", (math.nan, math.nan))
         return r

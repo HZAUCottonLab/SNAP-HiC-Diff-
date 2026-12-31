@@ -1,7 +1,7 @@
 {
- "created": "2026-12-31T22:47:25",
+ "created": "2026-12-31T23:06:36",
  "branch": "Nuturetree/ref-shadow-26chr",
- "base_commit": "a28976a9d379126481806f9d2460d01a063ce65f",
+ "base_commit": "6216313e526af88845b6d318a19ab746cca70359",
  "python": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python",
  "python_version": "3.12.13",
  "minimap2": {
@@ -68,7 +68,7 @@
    "exists": true,
    "is_dir": true,
    "size": 12288,
-   "mtime": "2026-12-31T19:44:07"
+   "mtime": "2026-12-31T23:03:19"
   },
   "CLUSTERS": {
    "path": "/share/home/xhhuang24/project/PanTE/pan3d_stage0/result_v1/events/clusters.tsv",
@@ -312,7 +312,7 @@
   }
  },
  "sha256": {
-  "SPEC.md": "ed06ea1b56c8dfbe002b2b8a84bceff360aa9efce8c84f670150ec4821bbf2b8",
+  "SPEC.md": "bcdbe7f2a63bc9489699709bb090571cf8e67199e3862b514991feb05a7d9967",
   "make_provenance.py": "4fdc2d819671237367052cc2ade7114507a15d10b917d8d7524bcbdab1d10937",
   "rs_analysis.py": "6b845f107113f863cdf87c1ee4e293b9e25acbf4530e699687d693b368ba3200",
   "rs_bridge.py": "1aad8f806def964333b398d97c30e9c32ffe9c3345824ddb0deedced0499a316",
@@ -321,11 +321,11 @@
   "rs_figures.py": "d0b1233a7538f159bb71e9b8c7d2fa85b44dd192e82f99bca94e58ee57f7ad7e",
   "rs_geno.py": "12227c708008c905b6dbdd15c4f3a4d5b2ab7dd7018d907cfe09225f1087f69a",
   "rs_liftover.py": "fd037068490fb448871f02911a60061b1e1a7b30a232c0bc4f4df5b7db6c58e8",
-  "rs_pipeline.py": "b19f673df0a452c27a0c2be7005fc17a0bec0e2b27a93903d213ebf4d01c28c3",
+  "rs_pipeline.py": "d216e64bc24b7613ea19356eb0db33824034efedf5b537c63f585d5aca4dfa4c",
   "rs_report.py": "42e64041c38b7f34dd0e341343709d5410f992ec143f158dcf37734e481b6a64",
   "rs_stats.py": "b069fa85fbdee4e6d7ffc8477d6aa945b09217b627fc219d53cab30e91d35d5c",
   "run_26chr_formal.sh": "f600eba87408690817acc9cfd5f5b3c5014a28f8d862d89bbef6868067842fca",
   "run_selftest.sh": "a481c105736f80ca10042d1d08a1eecca357d146d1196dcea23101c8669fb43d",
-  "test_synthetic.py": "237ef2dc8825363290f62e30418402f9c5e325945e22da3fda12410925df09cd"
+  "test_synthetic.py": "7dd0a65db04e64e23ca5ce20b3fb1ce7eea8ffcb5cce0bdee1961b85db1d3d6d"
  }
 }

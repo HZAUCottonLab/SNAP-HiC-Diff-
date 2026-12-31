@@ -18,8 +18,8 @@ other path and every read-only root). Constants are in `rs_common.py` and are pa
 | rs_bridge.py | exact port of `update_dual_coord_29samples.py` (A01) |
 | rs_pipeline.py | formal run (orchestration, tables, SUCCESS.json) |
 | rs_figures.py / rs_report.py | 3 figures (PNG+PDF 300 dpi, Okabe-Ito) / REPORT_zh.md |
-| test_synthetic.py | Tests 1–4 → `selftest/PASSED.json` |
-| run_selftest.sh / run_26chr_formal.sh | Donau ARM jobs (4 / 16 cores, timeout 900 / 5400 s) |
+| test_synthetic.py | Tests 1–7 → `selftest/PASSED.json` (Test 5 = miniature end-to-end run) |
+| run_selftest.sh / run_26chr_formal.sh | Donau ARM jobs (4 / 16 cores, `timeout -k 60 1740` / `timeout -k 60 5340`, hard kill 1800 / 5400 s, §10 B6) |
 | make_provenance.py | writes PROVENANCE.json and SHA256SUMS (login node, stat only) |
 
 ## 1 Module 1 — liftover and technical controls

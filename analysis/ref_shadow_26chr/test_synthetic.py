@@ -1075,6 +1075,21 @@ def test5():
                                              "not_bootstrapped") for r in cvr), "B2: CV rows lack ci_status")
     hp = open(out / "perchrom_shadow.tsv").readline().rstrip("\n").split("\t")
     check("ci_status" in hp and "status" in hp, "B2: perchrom table lacks ci_status")
+    # C2: table1 ci_status columns next to status; table4 CV rows carry real status / ci_status tokens
+    PT_ST = ("ok", "unestimable_low_signal")
+    CI_ST = ("ok", "unestimable_ci_low_signal", "unestimable_low_signal", "not_bootstrapped")
+    rows1 = [l.rstrip("\n").split("\t") for l in open(out / "table1_26chr_summary.tsv")]
+    h1 = {h: i for i, h in enumerate(rows1[0])}
+    for tg in ("FDRlt0p05", "R2gt0p30"):
+        check(f"{tg}_ci_status" in h1 and h1[f"{tg}_ci_status"] == h1[f"{tg}_status"] + 1, f"C2: table1 {tg}_ci_status")
+        check(all(r[h1[f"{tg}_status"]] in PT_ST and r[h1[f"{tg}_ci_status"]] in CI_ST[:3] for r in rows1[1:]),
+              f"C2: table1 {tg} status tokens {[(r[h1[f'{tg}_status']], r[h1[f'{tg}_ci_status']]) for r in rows1[1:]]}")
+    rows4 = [l.rstrip("\n").split("\t") for l in open(out / "table4_sensitivity_matrix.tsv")]
+    h4 = {h: i for i, h in enumerate(rows4[0])}
+    for sec in ("grid_origin_cv", "grid_native_cv"):
+        rr4 = [r for r in rows4[1:] if r[h4["section"]] == sec]
+        check(rr4 and all(r[h4["status"]] in PT_ST and r[h4["ci_status"]] in CI_ST for r in rr4),
+              f"C2: table4 {sec} status / ci_status {[(r[h4['status']], r[h4['ci_status']]) for r in rr4][:6]}")
     rows3 = [l.rstrip("\n").split("\t") for l in open(out / "table3_te_3tier_decomposition.tsv")]
     h3 = {h: i for i, h in enumerate(rows3[0])}
     aud = [r for r in rows3[1:] if r[h3["section"]] == "tier_audit"]
