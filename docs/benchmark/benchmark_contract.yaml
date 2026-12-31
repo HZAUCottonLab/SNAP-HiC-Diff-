@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.2.3
+  version: 1.2.4
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -77,6 +77,38 @@ contract:
         output_folders: outputs/v3_1_human_v1_2_3 and outputs/v3_1_u2_mouse_v1_2_3; every result of R, U1 and primary_deep comes from one commit
       thresholds: none changed
       affected_runs: gates R, U1 and U2 (primary_deep) of v3.1 are computed anew from the start; no table of v2, v3 or another tool outside them changes
+    ratification_v1_2_4:
+      date: 2026-12-31
+      approver: owner, by dispatch of task_3f82587f67ec
+      state_when_ratified: >-
+        Under v1.2.3 (commit 902690c2f1497e3e949ad3d5e40e49d95ee1f850) gate R (job 43889917) and gate U2 primary_deep (job
+        43889969) had finished, so their null_params.v3_1.json, call tables and verdict.tsv existed. Of gate U1, 25 of 27 jobs had
+        succeeded; U1_meltron (43889943) had failed in the KNN step and U1_gate (43889944) had not run.
+      not_opened: >-
+        Nobody had opened a verdict, a threshold, a call table or an E1 to E4 value of any of the three gates. Gates R and U2 stay
+        closed until gate U1 has finished, and all three are then opened together.
+      seen_when_ratified: >-
+        Job states, the error of the KNN step and the share of incomplete background rows at w75, w100 and w125 (21.6 to 59.2 percent).
+      decisions_verbatim:
+        - "是否批准在规则中补传下采样背景开关并经测试复核后重跑完成三门解盲验收? → 补传开关后仅重跑人类外部零对照剩余两步"
+      changes:
+        knn_rule: >-
+          rules/knn_empirical_pvalue.smk passes --downsampled-background when depth_matching is enabled. The cap of 20 percent
+          incomplete background rows then does not stop the run; the share is recorded. Standard runs keep the cap. The option changes
+          no value of a background below the cap, so gate U2, whose KNN steps all passed the cap, needs no rerun.
+        derivative_run: >-
+          Gate U1 is finished in a new folder. 25 finished jobs are taken from v1.2.3 by links, and only U1_meltron and U1_gate run.
+          The code may differ from commit 902690c only in the files named by MAY_DIFFER of scripts/benchmark/v31_resume.py.
+        reuse:
+          gate_R: outputs/v3_1_human_v1_2_3/gate_R
+          gate_U2_primary_deep: outputs/v3_1_u2_mouse_v1_2_3/primary_deep
+          gate_U1_upstream: outputs/v3_1_human_v1_2_3/gate_b_human
+          binding: >-
+            UPSTREAM_REUSE_SHA256.tsv holds the SHA-256 of the raw bytes of every reused file. U1_meltron writes it before it computes
+            anything, and U1_gate has to reproduce it. CODE_PROVENANCE.json names both commits and both upstream folders.
+        output_folder: outputs/v3_1_human_v1_2_4; both v1.2.3 folders are only read
+      thresholds: none changed
+      affected_runs: the KNN p-values, Meltron tables, candidate regions and verdict of gate U1; nothing else is computed again
   prior_exposure_disclosure: >-
     The boundary-strength direction rule (tau, delta) was derived after inspecting merged HCT116 RAD21,
     mESC CTCF and H1hESC/HFFc6 results. Those merged results are diagnostic, not confirmatory.
@@ -727,7 +759,7 @@ v3_confirmation:
       otherwise: gate_mode 1d_only (psi = 1)
 
 v3_1_validation:
-  status: locked in v1.2.0 and amended in v1.2.1, v1.2.2 and v1.2.3, all approved by the owner before any v3.1 threshold or call existed on real data
+  status: locked in v1.2.0 and amended in v1.2.1, v1.2.2 and v1.2.3, all approved by the owner before any v3.1 threshold or call existed on real data; v1.2.4 changes no rule and was approved before any result was opened
   rule: rules, constants and pass conditions may not change after a v3.1 result has been read
   null_call_rate: {max: 0.010, statistic: point estimate, also_report: exact calls and units with the 95% interval of ata.bootstrap}
   retention:
@@ -801,6 +833,7 @@ v3_1_validation:
     cis_contacts: 110000000
     null_parameters_from: the pairs of v3_confirmation.gate_B, thinned to the same depth and fitted separately
     checks: [null_call_rate for each pair, R5 on the default calls, R6]
+    completion: see amendment_policy.ratification_v1_2_4; the last two jobs run in outputs/v3_1_human_v1_2_4 on the upstream results of v1.2.3
     ice:
       reason: >-
         Under v1.2.2 the cis ICE of five sample and chromosome pairs did not converge within 500 iterations at 110M contacts.
@@ -820,7 +853,7 @@ v3_1_validation:
     limit: confirms the calibration at 110M only, not t* at 300M
   gate_U2:
     role: unexposed differential confirmation
-    status: matrices and peaks built (job 43880545) and accessions registered; no differential result opened, see amendment_policy.ratification_v1_2_3
+    status: primary_deep finished under v1.2.3 (job 43889969); no result opened, see amendment_policy.ratification_v1_2_4
     implementation: scripts/benchmark/v31_u2_mouse.py, run by scripts/benchmark/v31_u2_mouse.sh
     data: 4DN mESC CTCF-AID replicates of Nora et al. 2017 (Dilution Hi-C), two biological replicates per condition
     accessions:
@@ -1423,3 +1456,12 @@ changelog:
       (NAN_WEIGHT_GROWTH) and is not run again. Gates U1 and U2 need a preflight. New output folders
       outputs/v3_1_human_v1_2_3 and outputs/v3_1_u2_mouse_v1_2_3; the earlier ones are kept and only read. No constant of the
       caller, no pass condition and no QC limit changes. The waiver keeps its name. v2 stays the default.
+  - version: 1.2.4
+    date: 2026-12-31
+    approved_by: owner, by dispatch of task_3f82587f67ec
+    note: >-
+      Lets gate U1 finish after its KNN step had stopped on the cap for incomplete background rows; see
+      contract.amendment_policy.ratification_v1_2_4 and docs/benchmark/DECISIONS.md. The KNN rule passes
+      --downsampled-background for depth-matched runs. Only U1_meltron and U1_gate run, in outputs/v3_1_human_v1_2_4, on the
+      upstream results of v1.2.3, which are bound by SHA-256. Gates R and U2 keep their results of v1.2.3, still unopened. No
+      constant of the caller, no pass condition and no QC limit changes. v2 stays the default.

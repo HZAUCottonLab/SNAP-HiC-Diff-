@@ -206,11 +206,11 @@ def test_two_fold_difference_of_equal_and_shifted_arms():
     assert np.isclose(shifted["value"], .15) and np.isclose(shifted["ci_low"], .15)
 
 
-@pytest.mark.parametrize("kept", ["confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1"])
+@pytest.mark.parametrize("kept", ["confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1", "v3_1_human_v1_2_3"])
 def test_the_default_output_is_new_and_the_kept_folders_are_refused(tmp_path, kept):
-    assert v31.DEFAULT_ROOT == v31.OUTPUTS / "v3_1_human_v1_2_3" and kept in v31.KEPT_FOLDERS
+    assert v31.DEFAULT_ROOT == v31.OUTPUTS / "v3_1_human_v1_2_4" and kept in v31.KEPT_FOLDERS
     shell = (REPO / "scripts/benchmark/v31_human.sh").read_text()
-    assert "ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_3}" in shell
+    assert "ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_4}" in shell
     for root in (v31.OUTPUTS / kept, v31.OUTPUTS / kept / "again"):
         with pytest.raises(ValueError, match="only read"):
             v31.Gate("R", root, tmp_path / "archive")

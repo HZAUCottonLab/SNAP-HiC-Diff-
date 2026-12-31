@@ -6,6 +6,7 @@
   caller GATE    pair QC, fit-null, then the calls of every query (R also remakes v3 1d_only for check R1)
   cells GATE     one harness cell per query
   evaluate GATE  the checks of the gate, written to verdict.tsv
+  u1-resume-* U1 finish U1 from the upstream jobs of contract v1.2.3; see v31_resume.py
 
 Gate R always uses 21 autosomes. Gate U1 uses the same 21 (tier 1) or, when the preflight finds that chr9 or chr22 does
 not converge, 19 for all ten samples (tier 2). v31_human.sh runs these steps in their environments. The v1.1.6 archive is only read. Gate R uses its
@@ -27,9 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUTS = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs")
-DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_3"
+DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_4"
 # Evidence of earlier runs of gates R, U1 and U2 and the archive: no driver writes there.
-KEPT_FOLDERS = ("confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1")
+KEPT_FOLDERS = ("confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1", "v3_1_human_v1_2_3")
 CHROMS = [f"chr{n}" for n in range(1, 23) if n != 19]          # contract v3_confirmation.gate_B
 GATE_CPUS = 48                              # cores of the gate job; up to three cells of TOOL_CPUS run side by side
 SCALES, TOOL_SEED, TOOL_CPUS = (25, 50, 75, 100, 125), 11, 16
@@ -145,8 +146,11 @@ def read_preflight(root):
         raise ValueError(f"ERROR[U1_PREFLIGHT] {path} is missing; run v31_human.sh preflight-submit first")
     record = json.loads(path.read_text())
     tier, chroms = decide_tier(record.get("cases", []))
+    from benchmark import v31_resume
+    resumed = v31_resume.read_record(root)      # a resumed folder keeps the preflight of its upstream commit
+    commit = resumed["upstream_commit"] if resumed else json.loads((Path(root) / "code_provenance.json").read_text()).get("commit")
     wanted = {"tier": tier, "chromosomes": chroms, "max_iters": U1_MAX_ITERS, "target_cis": TARGETS["U1"], "seed": U1_SEED,
-              "commit": json.loads((Path(root) / "code_provenance.json").read_text()).get("commit")}
+              "commit": commit}
     wrong = [key for key, value in wanted.items() if value is None or record.get(key) != value]
     if wrong:
         raise ValueError(f"ERROR[U1_PREFLIGHT] {path} does not fit this run: {', '.join(wrong)}")
@@ -587,17 +591,31 @@ def evaluate(gate, workers):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["preflight", "prepare", "caller", "cells", "evaluate"])
+    parser.add_argument("step", choices=["preflight", "prepare", "caller", "cells", "evaluate",
+                                         "u1-resume-tail", "u1-resume-seal", "u1-resume-plan"])
     parser.add_argument("gate", choices=list(QUERIES))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
     parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
     parser.add_argument("--external", help="hg38 matrices and annotation; default: data/benchmark_external/hg38 of the archive's project")
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--upstream-root", help="u1-resume-tail: the v1.2.3 folder of gates R and U1, only read")
+    parser.add_argument("--u2-upstream-root", help="u1-resume-tail: the v1.2.3 folder of gate U2, only read")
+    parser.add_argument("--dry-run", action="store_true", help="u1-resume-tail: check everything and write nothing")
     args = parser.parse_args(argv)
+    resume = args.step.startswith("u1-resume-")
+    if resume and args.gate != "U1":
+        parser.error("only gate U1 is resumed")
+    if (args.step == "u1-resume-tail") != bool(args.upstream_root and args.u2_upstream_root):
+        parser.error("u1-resume-tail, and no other step, needs --upstream-root and --u2-upstream-root")
     gate = Gate(args.gate, args.root, args.archive, args.external)
     gate.check_external()
     print(f"code {clean_commit()}", flush=True)
-    if args.step == "preflight":
+    if resume:
+        from benchmark import v31_resume
+        {"tail": lambda: v31_resume.tail(gate, args.upstream_root, args.u2_upstream_root, args.dry_run),
+         "seal": lambda: v31_resume.seal(gate, args.workers),
+         "plan": lambda: v31_resume.check_plan(gate)}[args.step.removeprefix("u1-resume-")]()
+    elif args.step == "preflight":
         preflight(gate, args.workers)
     elif args.step == "evaluate":
         evaluate(gate, args.workers)

@@ -80,11 +80,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_2_3():
+def test_the_contract_and_the_specification_are_both_v1_2_4():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.3"
-    assert "- 版本：1.2.3" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.4"
+    assert "- 版本：1.2.4" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -285,7 +285,20 @@ def test_v1_2_3_locks_match_the_drivers():
     assert v31.U1_PREFLIGHT in ice["record"] and u2.PREFLIGHT in plan["gate_U2"]["preflight"]["record"]
     assert (aux["status"], aux["rerun"]) == ("qc_blocked", False) and "NAN_WEIGHT_GROWTH" in u2.QC_ERRORS
     folders = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_3"]["changes"]["output_folders"]
-    assert all(root.relative_to(u2.PROJECT).as_posix() in folders for root in (v31.DEFAULT_ROOT, u2.DEFAULT_ROOT))
+    assert all(root.relative_to(u2.PROJECT).as_posix() in folders for root in (v31.OUTPUTS / "v3_1_human_v1_2_3", u2.DEFAULT_ROOT))
+
+
+def test_v1_2_4_registers_the_last_two_jobs_of_u1_before_unblinding():
+    from benchmark import v31_human as v31, v31_resume as resume, v31_u2_mouse as u2
+    record = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_4"]
+    assert "补传开关后仅重跑人类外部零对照剩余两步" in record["decisions_verbatim"][0] and record["thresholds"].startswith("none")
+    assert "Nobody had opened a verdict" in record["not_opened"] and resume.COMMIT in record["state_when_ratified"]
+    changes, project = record["changes"], u2.PROJECT
+    assert v31.DEFAULT_ROOT.relative_to(project).as_posix() in changes["output_folder"]
+    assert changes["reuse"]["gate_U2_primary_deep"] == f"{u2.DEFAULT_ROOT.relative_to(project).as_posix()}/primary_deep"
+    text = (REPO / "docs/benchmark/DECISIONS.md").read_text()
+    assert all(name in text for name in (resume.COMMIT, resume.TABLE, resume.RECORD, "只提交两个作业"))
+    assert all(f"`{rule}` {count} 个" in text for rule, count in resume.PLAN.items())
 
 
 def test_the_contract_and_the_code_register_the_same_waiver():

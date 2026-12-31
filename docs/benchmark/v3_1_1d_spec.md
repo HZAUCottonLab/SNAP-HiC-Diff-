@@ -1,6 +1,6 @@
 # SNAP-HiC-Diff v3.1 设计规格：纯 1D 打分、近端缺口屏蔽、零对照定标门槛
 
-- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1、1.2.2 和 1.2.3 修订（均为 2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 5.1、5.3、6.2、8.2、8.3、8.4、8.7 和 8.8 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
+- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1 至 1.2.4 修订（均为 2026-12-31）；门 R 和门 U2 的结果已经产生但没有打开，三个门统一解盲**。修订内容见 5.1、5.3、6.2、8.2、8.3、8.4、8.7、8.8 和 8.9 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
 - 前一版：`docs/benchmark/ebmg_gls_peak_caller_spec.md`（v3）。本文没有写到的部分沿用 v3。
 - 标记：**[规定]** 实现必须照做；**[推导]** 由几何或现有常数得出；**[已曝光]** 来自 v1.1.6 确认归档，只能解释原因，不能当作确认证据；**[暂定]** 可以在写明的时间点设定一次。
 
@@ -349,7 +349,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 - **`locus_fdr.py`**：**不改动**。`load_pair` 读取 20 kb 表的全部行，从不读取 `called_default`；这一隔离写入契约并由单元测试锁定。v3 与 v3.1 的零参数文件不同，现有的 `null_params_sha256` 身份检查已经拒绝混用，这一点也由测试锁定。`dense-ebmg` 读不了 v3.1 的参数文件；v3.1 的 S6 支持属于 v3.2。
 - **`metrics_evaluator.py`**：**不改动**（5.1 节）。
 
-## 8. 预注册验证方案（契约 1.2.3）
+## 8. 预注册验证方案（契约 1.2.4）
 
 ### 8.1 曝光账目
 
@@ -392,7 +392,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 
 R5 只判定五个主层：`G1_sequence`、`G2_mappability`、`G3_raw_zero`、`G4_ice_nan` 和 `G1_4_union`。`A_only`、`B_only`、`both` 子层只列在表中供诊断，不参与判定。观察数为 0 时记为 `pass_zero_hits`，算通过，与期望数大小无关。观察数大于 0 而期望数小于 5 时无法计算比值，记为"不可判定"，不算通过。表中同时列出观察数和期望数。
 
-E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，默认写入 `outputs/v3_1_human_v1_2_3/`；`outputs/v3_1_human/` 和 `outputs/v3_1_human_v1_2_1/` 是此前中止作业的记录，不得写入。脚本不生成拷贝数变化区的分列，U1 的这一项须另行完成。
+E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，默认写入 `outputs/v3_1_human_v1_2_4/`；`outputs/v3_1_human_v1_2_3/` 保存门 R 的结果和 U1 的上游结果，只读；`outputs/v3_1_human/` 和 `outputs/v3_1_human_v1_2_1/` 是此前中止作业的记录，不得写入。脚本不生成拷贝数变化区的分列，U1 的这一项须另行完成。
 
 任何一项失败都不得在同一数据上改常数再试。需要改规则时，升版本并重新登记。
 
@@ -454,7 +454,7 @@ R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把�
 
 ### 8.6 契约条目
 
-正式条目（当前为 1.2.3）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
+正式条目（当前为 1.2.4）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
 
 果蝇的回归检查只报告结果，不设通过条件，因为目前没有同方法、已拟合的果蝇零参数。
 
@@ -487,6 +487,20 @@ v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较
 
 找峰器常数、通过条件和 QC 上限都没有改变。豁免编号仍带 `V1_2_1`。
 
+### 8.9 契约 1.2.4：只补跑门 U1 的最后两步
+
+门 R 和门 U2（`primary_deep`）已按 1.2.3 跑完，结果没有打开。门 U1 的 27 个作业中有 25 个成功；`U1_meltron` 因不完整背景行超过 20% 中止，`U1_gate` 没有运行。
+
+| 项目 | 修订 |
+|---|---|
+| 背景缺失行 | 深度匹配的运行传入 `--downsampled-background`，只记录缺失比例，不中止；标准运行仍按 20% 上限中止 |
+| 补跑范围 | 只有 `U1_meltron` 和 `U1_gate`，写入 `outputs/v3_1_human_v1_2_4/` |
+| 沿用结果 | 门 R、门 U2 和 U1 的 25 个上游作业，取自 1.2.3 的两个只读目录 |
+| 绑定 | `UPSTREAM_REUSE_SHA256.tsv` 记录每个沿用文件原始字节的 SHA-256；`U1_gate` 开始时须重新算出同一张表 |
+| 重跑检查 | Snakemake 计划必须恰好是 57 个未完成任务，出现任何上游任务就中止 |
+
+找峰器常数、通过条件和 QC 上限都没有改变。实现见 `scripts/benchmark/v31_resume.py`，登记全文见 `DECISIONS.md`。
+
 ## 9. 实现与测试计划
 
 ### 9.1 文件
@@ -497,12 +511,13 @@ v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较
 | `scripts/pair_qc.py`（新） | 6.2 节的指标、上限与排除表接口；不导入任何找峰器 |
 | `scripts/call_is_change_loci.py` | 增加 `v3_1_1d` 分支与新列；v2 和 v3 分支不动 |
 | `scripts/benchmark/adapters/snap_adapter.py` | 读取 v3.1 列、`called_default` 和合格单位 |
-| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.3 |
+| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.4 |
 | `scripts/benchmark/metrics_evaluator.py` | 1.2.2：`average_precision` 合并全部同分组，旧公式留作 `average_precision_legacy`；`operating_sets()` 不动 |
 | `scripts/benchmark/cis_depth.py` | 1.2.2：先查深度比再均衡，新增 `verify_matched`；1.2.3：可同时核对多个分辨率的收敛 |
 | `scripts/thin_cool.py`、`scripts/benchmark/run_pilot.py` | 1.2.3：ICE 迭代上限可设，默认不变 |
-| `scripts/validate_knn_background.py`、`rules/knn_empirical_pvalue.smk` | 1.2.3：`--background-mode` 区分 `knn` 与 `global_null` |
-| `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_3/`；1.2.3 增加 `preflight` |
+| `scripts/validate_knn_background.py`、`rules/knn_empirical_pvalue.smk` | 1.2.3：`--background-mode` 区分 `knn` 与 `global_null`；1.2.4：深度匹配时传入 `--downsampled-background` |
+| `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_4/`；1.2.3 增加 `preflight`，1.2.4 增加 `u1-resume-*` |
+| `scripts/benchmark/v31_resume.py`（新） | 1.2.4：核对并链接 1.2.3 的上游结果，写出哈希清单，核对 Snakemake 计划 |
 | `scripts/benchmark/v31_u2_mouse.py`、`v31_u2_mouse.sh`（新） | 门 U2，写入 `outputs/v3_1_u2_mouse_v1_2_3/`；`--dry-run` 只检查元数据；1.2.3 增加 `preflight` 和 `ready`，只提交 `primary_deep` |
 | `config/mouse_u2_tuning_null_pairs.tsv`（新）、`config/benchmark_sample_units.tsv` | G1E-ER4 的 3 个 tuning 对和 8 个新文库 |
 

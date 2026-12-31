@@ -7,7 +7,12 @@
 #   preflight-submit  login node: submit the ICE preflight of U1, 16 cores
 #   preflight   one compute job: writes u1_preflight.json, which sets the chromosomes of U1 (submitted by preflight-submit)
 #   u1-chain    login node, after the preflight: submit the upstream jobs of U1 (110M thinning, insulation, windows, Meltron) and gate U1 behind them
-#   U1          one compute job: the whole of gate U1 (submitted by u1-chain)
+#   U1          one compute job: the whole of gate U1 (submitted by u1-chain or u1-resume-submit)
+#
+# Contract v1.2.4: finish U1 in a new folder from the 25 upstream jobs of v1.2.3; see v31_resume.py.
+#   u1-resume-freeze  login node: freeze, compare both upstream copies of the code with their commit, link the finished files
+#   u1-resume-submit  login node: submit U1_meltron and U1_gate; with --dry-run it only prints the two commands
+#   u1-resume-job     one compute job: hash the reused files, check the plan, then KNN p-values, Meltron and candidates
 #
 # ROOT is a new folder outputs/<name>; ARCHIVE is the v1.1.6 confirmation, which is only read.
 # After freeze, always call the copy in $ROOT/code.
@@ -16,8 +21,11 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
 # A frozen copy finds ROOT from its own place, because a job need not inherit the environment.
 if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.." && pwd); fi
-ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_3}
+ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_4}
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
+UPSTREAM=${UPSTREAM:-$PROJECT/outputs/v3_1_human_v1_2_3}               # both are only read
+U2_UPSTREAM=${U2_UPSTREAM:-$PROJECT/outputs/v3_1_u2_mouse_v1_2_3}
+UPSTREAM_COMMIT=902690c2f1497e3e949ad3d5e40e49d95ee1f850               # as in v31_resume.py
 EXTERNAL=$(dirname "$(dirname "$ARCHIVE")")/data/benchmark_external/hg38      # as in v31_human.py
 MB_PER_CORE=5000      # the arm queue ends a job above 5 GB per core, so a job asks for exactly what its cores allow
 GATE_CPUS=48          # up to three cells of TOOL_CPUS = 16 side by side, see v31_human.py
@@ -96,6 +104,8 @@ gate() {      # the four steps; each stops the job when it fails
   local step=$ROOT/code/scripts/benchmark/v31_human.py
   local common=("$1" --root "$ROOT" --archive "$ARCHIVE")
   echo "node $(hostname) start $(date)"
+  if [ "$1" = U1 ] && [ -e "$ROOT/CODE_PROVENANCE.json" ]; then        # the reused files are still those of U1_meltron
+    PATH=$SNAPENV/bin:$PATH python "$step" u1-resume-seal "${common[@]}" --workers 16; fi
   PATH=$SNAPENV/bin:$PATH python "$step" prepare "${common[@]}"
   PATH=$SNAPENV/bin:$PATH python "$step" caller "${common[@]}"
   PATH=$BENCH:$PATH python "$step" cells "${common[@]}"
@@ -105,7 +115,9 @@ gate() {      # the four steps; each stops the job when it fails
 
 submit() {    # submit NAME CORES DEPENDENCY SCRIPT ARGS...; prints the job id and adds it to $RECORD
   local name=$1 cpu=$2 after=$3 id; shift 3
-  id=$(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu,mem=$((cpu * MB_PER_CORE))MB" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
+  local command=(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu,mem=$((cpu * MB_PER_CORE))MB" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@")
+  if [ -n "${DRY_RUN:-}" ]; then printf '%q ' "${command[@]}" >&2; echo >&2; echo "ID_OF_$name"; return; fi
+  id=$("${command[@]}" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
   [ -n "$id" ] || { echo "submit failed: $name" >&2; exit 1; }
   printf '%s\t%s\n' "$name" "$id" | tee -a "${RECORD:-$ROOT/chain.tsv}" >&2; echo "$id"
 }
@@ -113,17 +125,24 @@ ok() { local text=""; for id in "$@"; do text+="${text:+&&}$id=SUCCEEDED"; done;
 
 r_submit() {  # has its own record, because u1-chain refuses an existing chain.tsv
   local RECORD=$ROOT/gate_R.job.tsv
+  not_resumed
   [ -d "$ROOT/driver" ] && [ ! -e "$RECORD" ] && [ ! -e "$ROOT/gate_R" ] || {
     echo "run freeze first; gate R is not submitted twice" >&2; exit 2; }
   submit R_gate $GATE_CPUS "" "$ROOT/code/scripts/benchmark/v31_human.sh" R > /dev/null
 }
 
+not_resumed() { [ ! -e "$ROOT/CODE_PROVENANCE.json" ] || { echo "$ROOT resumes gate U1 only; use u1-resume-submit" >&2; exit 2; }; }
+
+u1_chromosomes() {      # the same import as in every job of the chain: no job is submitted without a valid preflight
+  (source "$ROOT/driver/env.sh"; cd "$ROOT/driver"; "$SNAPENV/bin/python" -c 'import human; print("U1 uses", len(human.CHROMS), "chromosomes:", *human.CHROMS)') >&2 || {
+    echo "gate U1 needs a valid u1_preflight.json" >&2; exit 2; }
+}
+
 u1_chain() {
   local D=$ROOT/driver s j thin=() is=()
+  not_resumed
   [ -d "$D" ] && [ ! -e "$ROOT/chain.tsv" ] || { echo "run freeze first; an existing chain is not submitted twice" >&2; exit 2; }
-  # The same import as in every job of the chain: no job is submitted without a valid preflight.
-  (source "$D/env.sh"; cd "$D"; "$SNAPENV/bin/python" -c 'import human; print("U1 uses", len(human.CHROMS), "chromosomes:", *human.CHROMS)') >&2 || {
-    echo "gate U1 needs a valid u1_preflight.json" >&2; exit 2; }
+  u1_chromosomes
   j=$(submit U1_rundir 2 "" "$D/run.sh" SNAPENV human_rundir.py main); local rundir=$j
   j=$(submit U1_manifest 2 "$(ok "$rundir")" "$HERE/v31_human.sh" u1-manifest); local manifest=$j
   for s in $SAMPLES; do j=$(submit "U1_thin_$s" 16 "$(ok "$manifest")" "$D/run.sh" SNAPENV human_thin.py "$s" 16); thin+=("$j")
@@ -135,7 +154,49 @@ u1_chain() {
   submit U1_gate $GATE_CPUS "$(ok "$windows")" "$HERE/v31_human.sh" U1 > /dev/null
 }
 
+u1_resume_freeze() {
+  local repo from work; repo=$(cd "$HERE/../.." && pwd)
+  case "$(realpath -m "$ROOT")/" in "$(realpath -m "$UPSTREAM")"/*|"$(realpath -m "$U2_UPSTREAM")"/*)
+    echo "ROOT lies inside an upstream folder, which is only read" >&2; exit 2 ;; esac
+  # The code beside the upstream results is still that of its commit; nodes without git cannot check this later.
+  work=$(mktemp -d); git -C "$repo" archive "$UPSTREAM_COMMIT" | tar -x -C "$work"
+  for from in "$UPSTREAM" "$U2_UPSTREAM"; do
+    diff -rq "$work" "$from/code" >&2 || { rm -r "$work"; echo "$from/code is not commit $UPSTREAM_COMMIT" >&2; exit 3; }; done
+  rm -r "$work"
+  freeze
+  source "$ROOT/driver/env.sh"
+  PATH=$SNAPENV/bin:$PATH python "$ROOT/code/scripts/benchmark/v31_human.py" u1-resume-tail U1 --root "$ROOT" --archive "$ARCHIVE" \
+    --upstream-root "$UPSTREAM" --u2-upstream-root "$U2_UPSTREAM"
+}
+
+u1_resume_submit() {
+  case "${1:-}" in "") ;; --dry-run) local DRY_RUN=1 ;; *) echo "u1-resume-submit takes --dry-run only" >&2; exit 2 ;; esac
+  [ -f "$ROOT/CODE_PROVENANCE.json" ] && [ "$HERE" = "$ROOT/code/scripts/benchmark" ] || {
+    echo "run u1-resume-freeze first, then the copy in \$ROOT/code" >&2; exit 2; }
+  [ ! -e "$ROOT/chain.tsv" ] && [ ! -e "$ROOT/gate_b_human/run/tune/results" ] && [ ! -e "$ROOT/gate_U1" ] || {
+    echo "the two jobs are not submitted twice" >&2; exit 2; }
+  u1_chromosomes
+  local windows; windows=$(submit U1_meltron 8 "" "$HERE/v31_human.sh" u1-resume-job)
+  submit U1_gate $GATE_CPUS "$(ok "$windows")" "$HERE/v31_human.sh" U1 > /dev/null
+}
+
+u1_resume_job() {
+  compute_only
+  source "$ROOT/driver/env.sh"
+  local step=$ROOT/code/scripts/benchmark/v31_human.py common=(U1 --root "$ROOT" --archive "$ARCHIVE")
+  [ ! -e "$ROOT/gate_b_human/run/tune/results" ] || { echo "the run folder of tune exists already" >&2; exit 2; }
+  PATH=$SNAPENV/bin:$PATH python "$step" u1-resume-seal "${common[@]}" --workers 8
+  bash "$ROOT/driver/run.sh" SNAPENV human_rundir.py tune
+  export GATE=gate_b_human MAXJOBS=8
+  bash "$ROOT/driver/snap.sh" tune t_u1.txt --dry-run
+  PATH=$SNAPENV/bin:$PATH python "$step" u1-resume-plan "${common[@]}"
+  exec bash "$ROOT/driver/snap.sh" tune t_u1.txt
+}
+
 case "${1:-}" in
+  u1-resume-freeze) u1_resume_freeze ;;
+  u1-resume-submit) u1_resume_submit "${@:2}" ;;
+  u1-resume-job) u1_resume_job ;;
   freeze) freeze ;;
   R|U1) gate "$1" ;;
   r-submit) r_submit ;;
@@ -143,5 +204,5 @@ case "${1:-}" in
   preflight) preflight ;;
   u1-chain) u1_chain ;;
   u1-manifest) export MAXJOBS=2 GATE=gate_b_human; exec bash "$ROOT/driver/snap.sh" main t_manifest.txt ;;
-  *) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac
