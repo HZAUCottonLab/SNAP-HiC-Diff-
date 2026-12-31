@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.2.2
+  version: 1.2.3
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -51,6 +51,32 @@ contract:
         Every A1_auprc of the v1.1.6 archive, and the numbers quoted from it, follow the earlier formula, so they equal
         A1_auprc_legacy and must not be set beside a new A1_auprc. Gate R computes v2, v3 1d_only and v3.1 anew with both formulas.
         The A1 values and the verdicts of gates A and B that rest on them have not been recomputed.
+    ratification_v1_2_3:
+      date: 2026-12-31
+      approver: owner (event e1308, task_40e4328815ee)
+      state_when_ratified: >-
+        Gates R, U1 and U2 had been submitted once under v1.2.2 (commit 709be1cdd1ccec0b9dbf765b79789acfeff1d79c, folders
+        outputs/v3_1_human_v1_2_1 and outputs/v3_1_u2_mouse_v1_2_1): 80 jobs, 64 succeeded and 16 failed. No
+        null_params.v3_1.json, v3.1 call table or verdict.tsv existed, for human or for mouse.
+      seen_when_ratified: >-
+        Job logs, matrix-level QC, convergence flags, weight growth and the number of background rows per window size.
+      not_opened: >-
+        The run of primary_deep had already written KNN p-value and Meltron tables at w25 to w100 for all five comparisons,
+        call_rep1 and null among them. Nobody opened them; the folder is only kept and nothing in it is read again, except
+        aux_status.json of aux_lowdepth.
+      decisions_verbatim:
+        - "是否批准写入新版评测契约、修复两处代码错误与收敛检查，并保持小鼠低深度辅助臂为质控拦截状态不重跑? → 批准写入新契约并修复代码，小鼠低深度辅助臂保持拦截不重跑"
+        - "人类外部零对照中两株细胞系在 9 号与 22 号染色体单染色体平衡未在 500 次内收敛，解盲前采用哪种预设规则? → 先把最大迭代数提至 5000，若预检仍不收敛则全部样本统一排除 9 号和 22 号染色体"
+        - "验证与两项小预检通过后，三个门如何在新冻结目录提交集群作业? → 先跑全量测试与两项小预检，通过后在新目录全量重算三个门"
+      changes:
+        pair_names: pair_id "null" is a literal name; a table reader may not turn it, or any sample or pair name, into a missing value
+        gate_U1_ice: 5000 ICE iterations, a preflight, and one chromosome list for all ten samples; see gate_U1.ice
+        background_floor: the floor of 1000 rows belongs to the knn mode; a global-null background needs at least one valid row
+        aux_lowdepth: NAN_WEIGHT_GROWTH gives qc_blocked, as a failed pair QC does; the arm keeps that status and is not run again
+        preflights: gates U1 and U2 start only after a matrix-level preflight made by the same commit
+        output_folders: outputs/v3_1_human_v1_2_3 and outputs/v3_1_u2_mouse_v1_2_3; every result of R, U1 and primary_deep comes from one commit
+      thresholds: none changed
+      affected_runs: gates R, U1 and U2 (primary_deep) of v3.1 are computed anew from the start; no table of v2, v3 or another tool outside them changes
   prior_exposure_disclosure: >-
     The boundary-strength direction rule (tau, delta) was derived after inspecting merged HCT116 RAD21,
     mESC CTCF and H1hESC/HFFc6 results. Those merged results are diagnostic, not confirmatory.
@@ -701,7 +727,7 @@ v3_confirmation:
       otherwise: gate_mode 1d_only (psi = 1)
 
 v3_1_validation:
-  status: locked in v1.2.0 and amended in v1.2.1 and v1.2.2, all approved by the owner before any v3.1 threshold or call existed on real data
+  status: locked in v1.2.0 and amended in v1.2.1, v1.2.2 and v1.2.3, all approved by the owner before any v3.1 threshold or call existed on real data
   rule: rules, constants and pass conditions may not change after a v3.1 result has been read
   null_call_rate: {max: 0.010, statistic: point estimate, also_report: exact calls and units with the 95% interval of ata.bootstrap}
   retention:
@@ -715,6 +741,7 @@ v3_1_validation:
       Tuning pairs and null replicate pairs alike, with the same metric and limits, in gates R, U1 and U2. fit-null refuses a
       tuning pair without a pass, and the gate drivers stop before any threshold or call when a pair in pair_qc.tuning.json or
       pair_qc.null.json has not passed.
+    pair_names: pair_id is text. "null" is the name of a pair, not a missing value, in every manifest, report and table
     contact_metric: ice_balanced     # written to every record; a record without it is refused
     decay_formula: >-
       bins = valid in A and in B, valid = finite weight > 0. P(s) = sum of w_i * w_j * count over pixels with both bins valid,
@@ -774,10 +801,26 @@ v3_1_validation:
     cis_contacts: 110000000
     null_parameters_from: the pairs of v3_confirmation.gate_B, thinned to the same depth and fitted separately
     checks: [null_call_rate for each pair, R5 on the default calls, R6]
+    ice:
+      reason: >-
+        Under v1.2.2 the cis ICE of five sample and chromosome pairs did not converge within 500 iterations at 110M contacts.
+        Convergence is a property of the matrix; no score or call had been computed.
+      max_iters: 5000          # 500 before; gates R and U2 keep 500
+      unchanged: "hictk balance ice, one chromosome at a time, --tolerance 1e-5 --mad-max 5 --min-nnz 10 --ignore-diags 2"
+      preflight_cases: [K562_bio1/chr9, K562_bio2/chr9, HAP1_bio2/chr9, HAP1_bio2/chr22, HAP1_bio3/chr22]
+      tier_1: all five cases converge within max_iters; the 21 autosomes of gate_R
+      tier_2: any of the five does not; chr9 and chr22 are left out for ALL ten samples, tuning and null alike, so 19 autosomes remain
+      excludable: [chr9, chr22]
+      depth: the thinning plan stays at 110M genome-wide in both tiers
+      other_chromosomes: a failure outside chr9 and chr22 stops gate U1 with an error; nothing more is excluded
+      weight_growth: a preflight case that loses more than 0.05 of its bins is an error too, and never a reason for tier 2
+      matched_matrices: >-
+        cooler balance --cis-only gets the same max_iters. evaluate stops unless both matrices of a pair converged at 4 kb and at 20 kb.
+      record: u1_preflight.json in the output folder, bound to the frozen commit; the tier and chromosomes are repeated in chromosomes.json and verdict.tsv
     limit: confirms the calibration at 110M only, not t* at 300M
   gate_U2:
     role: unexposed differential confirmation
-    status: matrices and peaks built (job 43880545) and accessions registered; no differential result opened
+    status: matrices and peaks built (job 43880545) and accessions registered; no differential result opened, see amendment_policy.ratification_v1_2_3
     implementation: scripts/benchmark/v31_u2_mouse.py, run by scripts/benchmark/v31_u2_mouse.sh
     data: 4DN mESC CTCF-AID replicates of Nora et al. 2017 (Dilution Hi-C), two biological replicates per condition
     accessions:
@@ -826,8 +869,18 @@ v3_1_validation:
         held_out_ata: mESC_CTCF_UT_bio1 against mESC_CTCF_auxin2d_bio1, both at 4239281; scoring only
         decides_the_gate: false
         role: >-
-          Auxiliary stress test at low depth, with null parameters of its own. A failed pair QC or a matrix that does not
-          converge ends it with aux_status.json, status qc_blocked. Neither its result nor its failure changes primary_deep.
+          Auxiliary stress test at low depth, with null parameters of its own. A failed pair QC, a matrix that does not converge
+          or ERROR[NAN_WEIGHT_GROWTH] (more than 0.05 of the bins lose their weight) ends it with aux_status.json, status
+          qc_blocked. Neither its result nor its failure changes primary_deep.
+        disposition:           # verified failure under v1.2.2; the driver copies it and submits no job of this arm
+          status: qc_blocked
+          rerun: false
+          source: outputs/v3_1_u2_mouse_v1_2_1/aux_lowdepth/gate_U2/aux_status.json
+          sha256: 6d99661434aa74f34b6179eb9a994a33d674afbe9fbc399674d2ff42be829f4f
+          commit: 709be1cdd1ccec0b9dbf765b79789acfeff1d79c
+          contract_version: 1.2.2
+          limit: 0.05
+          nan_weight_growth: {mESC_CTCF_UT_bio1: 0.118, mESC_CTCF_auxin2d_bio2: 0.054}     # chr2 at 4239281 cis contacts
       reason: >-
         mESC_CTCF_auxin2d_bio2 has 54547280 cis contacts genome-wide and 4239281 on chr2, a third of the next shallowest matrix.
         Thinning everything to it would cost the primary test most of its reads. Decided on depth alone.
@@ -846,7 +899,24 @@ v3_1_validation:
       Required. A pair that was not finished, has another source or depth, or whose 20 kb balancing did not converge stops the arm;
       it is an error, not an undecidable check.
     G1_sequence: the UCSC gap table of mm10 alone; no scan of the FASTA for N runs, unlike gate R
+    preflight:
+      when: after the freeze and before any other job of the gate; the full run needs status pass from the same commit
+      judged: [pair_qc of the three tuning pairs and of the null pair, 20 kb ICE convergence of both held-out matrices]
+      report_only: >-
+        The same pair_qc metrics for call_rep1 and call_rep2. pair_qc.applies_to rules out judging treatment against control,
+        so they never block.
+      never: insulation, boundaries, calls or any other differential result
+      record: u2_preflight.json, status pass or qc_blocked with the metrics
     background: chr2 only, three pairs, global-null screen; the Meltron input is labelled exploratory
+    background_check:
+      mode: global_null
+      rule: >-
+        Every window size needs more than 0 valid rows. The floor of 1000 rows is a rule of the knn mode, where k needs that many
+        neighbours; it stays there unchanged. The global null uses all rows.
+      recorded: [background_mode, valid_rows, below_knn_floor, empirical_p_resolution]     # knn_background.json; resolution = 1 / (valid_rows + 1)
+      w125: >-
+        771 valid rows on chr2, so below_knn_floor is true and the smallest empirical p-value at this window size is 1/772 = 0.0013 at best.
+        The report of the gate says so; no threshold changes.
     must_report: paired differences from cooltools_delta_BS in A1_auprc, equal_fpr 0.001 and 0.005 calls and top_200 ATA, with 95% CI
   replaces_v2_when: gate_R, gate_U1 and gate_U2 (arm primary_deep) all pass; until then v2 stays the default. aux_lowdepth never counts
 
@@ -1342,3 +1412,14 @@ changelog:
       pair of gate U2, the order of checking and writing in cis_depth.py with verified held-out matrices, a closed registry of
       waivers, and jobs that ask for the cores and memory they use. No constant of the caller, no pass condition and no call,
       threshold or score of any tool changes. Output folders and the waiver keep their names. v2 stays the default.
+  - version: 1.2.3
+    date: 2026-12-31
+    approved_by: owner, by dispatch of task_40e4328815ee
+    note: >-
+      Amends the evaluation after the first submission of gates R, U1 and U2 had stopped on technical errors, and before any v3.1
+      null parameters, call table or verdict existed; see contract.amendment_policy.ratification_v1_2_3. pair_id "null" is a
+      literal name. Gate U1 balances with up to 5000 iterations; when its preflight still fails, chr9 and chr22 are left out for
+      all ten samples. The floor of 1000 background rows applies to the knn mode only. aux_lowdepth of gate U2 stays qc_blocked
+      (NAN_WEIGHT_GROWTH) and is not run again. Gates U1 and U2 need a preflight. New output folders
+      outputs/v3_1_human_v1_2_3 and outputs/v3_1_u2_mouse_v1_2_3; the earlier ones are kept and only read. No constant of the
+      caller, no pass condition and no QC limit changes. The waiver keeps its name. v2 stays the default.

@@ -173,6 +173,14 @@ def test_a_matched_pair_is_verified_before_use(genome, tmp_path):
             cis_depth.verify_matched(tmp_path, **good, converged_at=20000)
     with pytest.raises(ValueError, match=r"ERROR\[ICE_NOT_CONVERGED\].*B.mcool"):
         cis_depth.verify_matched(tmp_path, **good, converged_at=20000)
+    for bad in (4000, 20000):                  # each resolution is looked at, whichever fails
+        for side in "AB":
+            with h5py.File(tmp_path / f"{side}.mcool", "r+") as handle:
+                for resolution in (4000, 20000):
+                    handle[f"resolutions/{resolution}/bins/weight"].attrs["converged"] = (side, resolution) != ("A", bad)
+        with pytest.raises(ValueError, match=rf"ERROR\[ICE_NOT_CONVERGED\] .*: A.mcool at {bad} bp$"):
+            cis_depth.verify_matched(tmp_path, **good, converged_at=(4000, 20000))
+        cis_depth.verify_matched(tmp_path, **good, converged_at=24000 - bad)
     record = tmp_path / "depth.json"
     record.write_text(json.dumps({**report, "matched_ratio_on_chroms": 1.2}))
     with pytest.raises(ValueError, match="depth ratio 1.2"):

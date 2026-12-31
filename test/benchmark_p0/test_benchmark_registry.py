@@ -80,11 +80,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_2_2():
+def test_the_contract_and_the_specification_are_both_v1_2_3():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.2"
-    assert "- 版本：1.2.2" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.3"
+    assert "- 版本：1.2.3" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -267,6 +267,25 @@ def test_v1_2_2_was_ratified_before_any_v31_result():
     assert "e1125" in record["approver"] and "no null_params.v3_1.json" in record["state_when_ratified"]
     assert "主判据改为无坐标偏倚的同分并列平均精度并保留历史旧列对照" in record["decisions_verbatim"][0]
     assert "v1.2.2" in plan["status"]
+
+
+def test_v1_2_3_was_ratified_before_any_v31_result():
+    record, plan = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_3"], CONTRACT["v3_1_validation"]
+    assert "e1308" in record["approver"] and "No null_params.v3_1.json" in record["state_when_ratified"]
+    assert "先把最大迭代数提至 5000" in record["decisions_verbatim"][1] and record["thresholds"].startswith("none")
+    assert len(record["decisions_verbatim"]) == 3 and plan["gate_U2"]["background_check"]["mode"] == "global_null"
+
+
+def test_v1_2_3_locks_match_the_drivers():
+    from benchmark import v31_human as v31, v31_u2_mouse as u2
+    plan = CONTRACT["v3_1_validation"]
+    ice, aux = plan["gate_U1"]["ice"], plan["gate_U2"]["arms"]["aux_lowdepth"]["disposition"]
+    assert ice["max_iters"] == v31.U1_MAX_ITERS == 5000 and tuple(ice["excludable"]) == v31.U1_EXCLUDABLE
+    assert ice["preflight_cases"] == ["/".join(case) for case in v31.U1_CASES]
+    assert v31.U1_PREFLIGHT in ice["record"] and u2.PREFLIGHT in plan["gate_U2"]["preflight"]["record"]
+    assert (aux["status"], aux["rerun"]) == ("qc_blocked", False) and "NAN_WEIGHT_GROWTH" in u2.QC_ERRORS
+    folders = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_3"]["changes"]["output_folders"]
+    assert all(root.relative_to(u2.PROJECT).as_posix() in folders for root in (v31.DEFAULT_ROOT, u2.DEFAULT_ROOT))
 
 
 def test_the_contract_and_the_code_register_the_same_waiver():

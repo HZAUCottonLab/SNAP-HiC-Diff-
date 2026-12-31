@@ -2,6 +2,8 @@
 """Gate U2 of caller v3_1_1d: mESC CTCF-AID replicates of Nora et al. 2017 on chr2 (contract v3_1_validation.gate_U2).
 
   --dry-run          check files, depths, tables and contract, and print the plan; reads no matrix
+  preflight ARM      primary arm only: matrix QC before the full run, written to u2_preflight.json; no insulation, no caller
+  ready ARM          primary arm only: check that record and write down why the auxiliary arm is not run; reads JSON only
   thin ARM SAMPLE    thin one library to the chr2 depth of the arm and balance it
   prepare ARM        manifests, chromosome sizes and the check of every input
   caller ARM         pair QC of the tuning and the null pairs, fit-null, then the calls of both queries
@@ -10,8 +12,9 @@
   guard ARM NAME -- COMMAND   auxiliary arm only: run COMMAND, record a failure and still end with success
   status ARM         auxiliary arm only: write aux_status.json from what guard has recorded
 
-The arm primary_deep decides the gate. The arm aux_lowdepth repeats the analysis with the shallow second replicate
-in a folder of its own. Nothing that fails there can stop, change or fail primary_deep. v31_u2_mouse.sh runs the steps.
+The arm primary_deep decides the gate. The arm aux_lowdepth was to repeat the analysis with the shallow second replicate.
+It failed its matrix QC under contract v1.2.2 and is not run again: ``ready`` copies that verdict into aux_status.json.
+Nothing of it can stop, change or fail primary_deep. v31_u2_mouse.sh runs the steps.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -32,7 +35,7 @@ from benchmark import v31_human as v31
 
 REPO = Path(__file__).resolve().parents[2]
 PROJECT = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff")
-DEFAULT_ROOT = PROJECT / "outputs/v3_1_u2_mouse_v1_2_1"
+DEFAULT_ROOT = PROJECT / "outputs/v3_1_u2_mouse_v1_2_3"
 DATA = PROJECT / "data/benchmarks/u2_mouse_nora2017_reps"
 ANNOTATION = PROJECT / "data/benchmark_external/mm10"
 CHROM, SEED, TOOL_SEED = "chr2", 20261228, 11
@@ -90,9 +93,7 @@ class Arm:
     def __init__(self, name, root, data=DATA, annotation=ANNOTATION):
         self.name, self.plan, self.root = name, ARMS[name], Path(root).resolve() / name
         self.data, self.annotation = Path(data), Path(annotation)
-        for kept in ("confirm_v1_1_6", "v3_1_human"):
-            if kept in self.root.parts:
-                raise ValueError(f"the output folder lies inside {kept}, which is only read")
+        v31.refuse_kept(self.root)
         self.results = self.root / "gate_b_human/run/tune/results"
         self.thinned = self.root / "gate_b_human/run/main/results"
         self.out = self.root / "gate_U2"
@@ -122,7 +123,7 @@ class Arm:
 
 def chrom_depths(summary, chrom=CHROM):
     """{library: cis contacts of one chromosome}; every resolution has to give the same count."""
-    table = pd.read_csv(summary, sep="\t", dtype=str)
+    table = pd.read_csv(summary, sep="\t", dtype=str, keep_default_na=False)
     table = table[table["chrom"].eq(chrom)]
     result = {}
     for sample in LIBRARIES:
@@ -169,7 +170,7 @@ def check_files(arm):
     absent += [str(arm.annotation / n) for n in MM10 if not (arm.annotation / n).is_file()]
     if absent:
         raise SystemExit(f"{len(absent)} inputs are missing: {', '.join(absent)}")
-    beds = pd.read_csv(arm.data / "BED_SUMMARY.tsv", sep="\t", dtype=str).set_index("file")["sha256"]
+    beds = pd.read_csv(arm.data / "BED_SUMMARY.tsv", sep="\t", dtype=str, keep_default_na=False).set_index("file")["sha256"]
     for name in PEAKS.values():
         if hashlib.sha256((arm.data / name).read_bytes()).hexdigest() != beds[name]:
             raise ValueError(f"{name} is not the file of BED_SUMMARY.tsv")
@@ -195,6 +196,8 @@ def dry_run(arms):
                  **{f"cell_{split}_{group}": cell_command(arm, split, group, "COMMIT") for split in arm.queries for group in ("main", "v2")}}
         for name, command in steps.items():
             print(f"  {name}\t{Path(command[1]).name} -> {next(str(command[i + 1]) for i, p in enumerate(command) if p in OUTPUT_OPTIONS)}")
+    if AUXILIARY not in {arm.name for arm in arms}:
+        print(f"== {AUXILIARY}: not run again, qc_blocked since contract v1.2.2")
     print("dry run passed; no matrix was read and nothing was written")
 
 
@@ -203,10 +206,10 @@ def dry_run(arms):
 OUTPUT_OPTIONS = ("--out", "--out-primary", "--out-dir")
 
 
-def thin_command(arm, sample):
+def thin_command(arm, sample, out=None, threads=8):
     return [sys.executable, REPO / "scripts/thin_cool.py", "thin", "--sample-id", sample, "--input", arm.raw(sample),
             "--expected-chroms", CHROM, "--sample-units", REPO / "config/benchmark_sample_units.tsv",
-            "--target-cis", arm.plan.target, "--seed", SEED, "--out-dir", arm.thinned, "--threads", 8]
+            "--target-cis", arm.plan.target, "--seed", SEED, "--out-dir", out or arm.thinned, "--threads", threads]
 
 
 def manifest_rows(arm):
@@ -281,6 +284,168 @@ def check_holdout(arm):
                           converged_at=20000)
 
 
+def background_audits(arm):
+    return {w: arm.results / f"window_scales/r4000/w{w}/audits/knn_background.json" for w in v31.SCALES}
+
+
+def background_note(arm):
+    """How coarse the global-null p-values of every window size are. Reported, never judged."""
+    result = {}
+    for w, path in background_audits(arm).items():
+        own = json.loads(path.read_text())
+        if own["background_mode"] != "global_null":
+            raise ValueError(f"{path}: the background was checked as {own['background_mode']}, not global_null")
+        result[f"w{w}"] = {key: own[key] for key in ("valid_rows", "below_knn_floor", "empirical_p_resolution")}
+    low = [w for w, own in result.items() if own["below_knn_floor"]]
+    return {"scales": result, "below_knn_floor": low, "note": f"{', '.join(low)}: fewer rows than the floor of the knn mode, so the "
+            "smallest empirical p-value is empirical_p_resolution" if low else None}
+
+
+# ── before the full run ──────────────────────────────────────────────────────
+
+PREFLIGHT = "u2_preflight.json"
+
+
+def preflight_targets():
+    from benchmark.contract import load_contract
+    return {"arm": PRIMARY, "chrom": CHROM, "target_cis": ARMS[PRIMARY].target, "holdout_cis": HOLDOUT_TARGET, "seed": SEED,
+            "limits": load_contract()["v3_1_validation"]["pair_qc"]["limits"]}
+
+
+def qc_lines(log):
+    """The QC errors in one log; an empty list means that the step failed for another reason."""
+    lines = Path(log).read_text(errors="replace").splitlines()
+    return list(dict.fromkeys(line.strip().split(": ", 1)[-1] for line in lines
+                              if any(re.search(rf"^\w+: ERROR\[{name}\]", line.strip()) for name in QC_ERRORS)))
+
+
+def preflight(arm):
+    """Thin the nine libraries and build the held-out pair, then judge only their matrices.
+
+    Tuning and null pairs are judged by pair_qc.py. The two treatment pairs get the same metrics beside the same limits, but the
+    contract never judges treatment against control by them, because a perturbation may change P(s): they cannot block the gate.
+    """
+    from types import SimpleNamespace
+    from benchmark.cis_depth import converged, verify_matched
+    from pair_qc import judge, measure
+    if not arm.plan.gates:
+        raise ValueError(f"{arm.name} is not run again, so it has no preflight")
+    root, commit, targets = arm.root.parent, v31.clean_commit(), preflight_targets()
+    folder, path = root / "preflight", root / PREFLIGHT
+    if path.exists() or folder.exists():
+        raise SystemExit(f"{path} or {folder} exists already; a preflight is never overwritten")
+    check_inputs(arm)
+    folder.mkdir(parents=True)
+    logs, thinned, holdout = folder / "logs", folder / "thinned", folder / "holdout"
+    bench = os.environ["BENCH"]                 # the environment of the step ``cells``, which builds these matrices later
+    commands = {f"thin_{sample}": thin_command(arm, sample, thinned, GATE_CPUS // len(arm.plan.samples)) for sample in arm.plan.samples}
+    commands["holdout"] = ["env", f"PATH={bench}:{os.environ['PATH']}", f"{bench}/python",
+                           *matched_command(holdout_pair(arm), holdout, HOLDOUT_TARGET, arm)[1:]]
+    failed, reasons = v31.run_all(commands, logs, tolerate=True), []
+    for name in failed:
+        found = qc_lines(logs / f"{name}.log")
+        if not found:
+            raise SystemExit(f"{name} failed for a reason that is not QC, see {logs / name}.log")
+        reasons += found
+
+    cool = lambda sample: thinned / f"balanced/{sample}/{sample}__{CHROM}_iced.cool"
+    made = {sample for sample in arm.plan.samples if f"thin_{sample}" not in failed}
+    groups = {"tuning": TUNING, "null": {arm.plan.null: arm.queries[arm.plan.null]}}
+    groups = {which: {name: pair for name, pair in pairs.items() if set(pair) <= made} for which, pairs in groups.items()}
+    own, commands = SimpleNamespace(out=folder), {}
+    for which, pairs in groups.items():
+        if pairs:
+            for suffix, column, uri in (("manifest", "cool", cool), ("totals", "total", lambda sample: arm.raw(sample, 20000))):
+                pd.DataFrame([{"pair_id": name, f"{column}_a": uri(a), f"{column}_b": uri(b)} for name, (a, b) in pairs.items()]
+                             ).to_csv(folder / f"{which}.{suffix}.tsv", sep="\t", index=False)
+            commands[f"qc_{which}"] = qc_command(own, which)
+    if commands:
+        v31.run_all(commands, logs)
+    judged = {}
+    for which, pairs in groups.items():
+        found = json.loads((folder / f"pair_qc.{which}.json").read_text())["pairs"] if pairs else {}
+        judged |= {name: {key: found[name][key] for key in ("status", "reasons", "metrics")} for name in pairs}
+        blocked = [f"ERROR[PAIR_QC] {name}: {'; '.join(found[name]['reasons'])}" for name in pairs if found[name]["status"] != "pass"]
+        reasons += blocked
+        if pairs and not blocked:
+            v31.check_pair_qc(folder, which)          # the very check of the step ``caller``
+
+    ice = {}
+    if "holdout" not in failed:
+        ice = {f"{side}_{resolution}": converged(f"{holdout}/{side}.mcool::resolutions/{resolution}") for side in "AB" for resolution in (4000, 20000)}
+        verify_matched(holdout, target=HOLDOUT_TARGET, chroms=CHROMS, inputs=map(arm.raw, holdout_pair(arm)))
+        reasons += [f"ERROR[ICE_NOT_CONVERGED] holdout {side} at 20000 bp" for side in "AB" if not ice[f"{side}_20000"]]
+
+    treatment, sides = {}, {}
+    if set(arm.queries[arm.plan.call]) <= made:
+        sides[arm.plan.call] = (arm.queries[arm.plan.call], [str(cool(sample)) for sample in arm.queries[arm.plan.call]])
+    if "holdout" not in failed:
+        sides[next(s for s in REPLICATES if s != arm.plan.call)] = (
+            holdout_pair(arm), [f"{holdout}/{side}.mcool::resolutions/4000" for side in "AB"])
+    for name, (pair, uris) in sides.items():
+        metrics = measure([uris[0]], [uris[1]], None, *(arm.raw(sample, 20000) for sample in pair))
+        within, over = judge(metrics, targets["limits"])
+        treatment[name] = {"within_limits": within == "pass", "over": over, "metrics": metrics, "matrices": uris}
+    depths = {sample: json.loads((thinned / f"depth/{sample}.depth.json").read_text()) for sample in sorted(made)}
+    status = "qc_blocked" if reasons else "pass"
+    v31.write_json(path, {
+        "schema": "v31-u2-preflight/1", "commit": commit, "status": status, "reasons": reasons, **targets, "pair_qc": judged,
+        "treatment_pairs_report_only": treatment, "holdout_ice_converged": ice,
+        "thinning": {sample: {key: own[key] for key in ("cis_contacts", "probability", "nan_weight_status", "by_chrom")}
+                     for sample, own in depths.items()}})
+    print(f"{status}: {path}", *reasons, sep="\n")
+
+
+def read_preflight(root):
+    """The preflight record of this output folder; the full run needs a pass that was made by the same code."""
+    path = Path(root) / PREFLIGHT
+    if not path.is_file():
+        raise ValueError(f"ERROR[U2_PREFLIGHT] {path} is missing; run v31_u2_mouse.sh preflight-submit first")
+    record = json.loads(path.read_text())
+    wanted = {**preflight_targets(), "commit": json.loads((Path(root) / "code_provenance.json").read_text()).get("commit")}
+    wrong = [key for key, value in wanted.items() if value is None or record.get(key) != value]
+    if wrong:
+        raise ValueError(f"ERROR[U2_PREFLIGHT] {path} does not fit this run: {', '.join(wrong)}")
+    if record.get("status") != "pass" or record.get("reasons"):
+        raise ValueError(f"ERROR[U2_PREFLIGHT] {path} is {record.get('status')}: {'; '.join(record.get('reasons') or [])}")
+    return record
+
+
+def preserved_status():
+    """aux_status.json of the auxiliary arm, taken from its verified failure under contract v1.2.2."""
+    from benchmark.contract import load_contract
+    rules = load_contract()["v3_1_validation"]["gate_U2"]["arms"][AUXILIARY]["disposition"]
+    source = PROJECT / rules["source"]
+    if hashlib.sha256(source.read_bytes()).hexdigest() != rules["sha256"]:
+        raise ValueError(f"{source} is not the record that the contract names")
+    old = json.loads(source.read_text())
+    lines = [line for own in old["failures"] for line in own["errors"]]
+    growth = {m[1]: float(m[2]) for line in lines
+              if (m := re.search(rf"ERROR\[NAN_WEIGHT_GROWTH\] (\S+) {CHROM}: .* grew by (\d+\.\d+)$", line))}
+    if old["status"] != "qc_blocked" or old["target_cis"] != ARMS[AUXILIARY].target or growth != rules["nan_weight_growth"]:
+        raise ValueError(f"{source} does not show the failure that the contract names")
+    return {"arm": AUXILIARY, "status": "qc_blocked", "reason": "NAN_WEIGHT_GROWTH", "rerun": False,
+            "role": "auxiliary; it never changes the verdict of primary_deep", "target_cis": ARMS[AUXILIARY].target,
+            "nan_weight_growth": growth, "limit": rules["limit"],
+            "provenance": {"source": str(source), "sha256": rules["sha256"], "commit": rules["commit"], "contract_version": rules["contract_version"]}}
+
+
+def ready(arm):
+    """Called before the first job of the full run."""
+    if not arm.plan.gates:
+        raise ValueError(f"{arm.name} is not run again")
+    root = arm.root.parent
+    read_preflight(root)
+    record, path = preserved_status(), root / AUXILIARY / "gate_U2/aux_status.json"
+    if path.is_file():
+        if json.loads(path.read_text()) != record:
+            raise ValueError(f"{path} holds another record")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        v31.write_json(path, record)
+    print(f"preflight passed; {AUXILIARY} stays qc_blocked: {path}")
+
+
 # ── steps ────────────────────────────────────────────────────────────────────
 
 def prepare(arm):
@@ -298,6 +463,7 @@ def prepare(arm):
     for split, samples in arm.queries.items():
         needed += [arm.results / f"multiscale/r4000/{arm.query_name(split)}/candidate_union.tsv", arm.loci(split, V2),
                    *v31.meltron(arm.results, arm.query_name(split)), *(v31.insulation(arm.results, s) for s in samples)]
+    needed += background_audits(arm).values()
     absent = [str(path) for path in needed if not Path(path).is_file()]
     if absent:
         raise SystemExit(f"{len(absent)} inputs are missing, first: {absent[:3]}")
@@ -458,6 +624,7 @@ def evaluate(arm, workers):
         role = ("gate" if plan.gates else "auxiliary") if judged else "report"
         checks.append({"arm": arm.name, "check": check, "role": role, "verdict": verdict, "detail": json.dumps(detail, default=float)})
 
+    note("background", "report", judged=False, **background_note(arm))
     tools = usable_tools(arm)
     if BS not in tools:
         raise ValueError(f"{BS} has no usable table, but its comparison has to be reported")
@@ -608,6 +775,8 @@ def write_status(arm):
               "target_cis": arm.plan.target, "failures": found, "pair_qc": qc,
               "note": None if finished or found else "no failure was recorded and no verdict exists: a job was stopped from outside"}
     path = arm.out / "aux_status.json"
+    if path.is_file() and json.loads(path.read_text()).get("rerun") is False:
+        raise ValueError(f"{path} is the preserved record of an arm that is not run again")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2) + "\n")
     print(f"{status}: {path}")
@@ -617,17 +786,17 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     argv, command = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", nargs="?", choices=["thin", "prepare", "caller", "cells", "evaluate", "guard", "status"])
+    parser.add_argument("step", nargs="?", choices=["preflight", "ready", "thin", "prepare", "caller", "cells", "evaluate", "guard", "status"])
     parser.add_argument("arm", nargs="?", choices=list(ARMS))
     parser.add_argument("name", nargs="?", help="sample of thin, or name of the guarded step")
-    parser.add_argument("--dry-run", action="store_true", help="check inputs and print the plan of both arms; reads no matrix")
+    parser.add_argument("--dry-run", action="store_true", help="check inputs and print the plan of the arm (default: primary_deep); reads no matrix")
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
     parser.add_argument("--data", default=str(DATA))
     parser.add_argument("--annotation", default=str(ANNOTATION))
     parser.add_argument("--workers", type=int, default=16)
     args = parser.parse_args(argv)
     if args.dry_run:
-        dry_run([Arm(name, args.root, args.data, args.annotation) for name in ([args.arm] if args.arm else ARMS)])
+        dry_run([Arm(name, args.root, args.data, args.annotation) for name in [args.arm or PRIMARY]])
         return
     if not args.step or not args.arm:
         parser.error("a step and an arm are needed, or --dry-run")
@@ -637,6 +806,11 @@ def main(argv=None):
             parser.error("guard needs a name and, after --, a command")
         guard(arm, args.name, command) if args.step == "guard" else write_status(arm)
         return
+    if args.step == "ready":               # small JSON files only, so the login node may do it
+        ready(arm)
+        return
+    if not arm.plan.gates:
+        raise SystemExit(f"{arm.name} is qc_blocked since contract v1.2.2 and is not run again")
     if os.uname().nodename.startswith("cli-"):
         raise SystemExit("compute nodes only; submit the steps with v31_u2_mouse.sh")
     print(f"code {v31.clean_commit()}", flush=True)
@@ -645,6 +819,8 @@ def main(argv=None):
             parser.error(f"{args.name} is not a sample of {arm.name}")
         check_inputs(arm)
         subprocess.run([str(part) for part in thin_command(arm, args.name)], check=True)
+    elif args.step == "preflight":
+        preflight(arm)
     elif args.step == "evaluate":
         evaluate(arm, args.workers)
     else:

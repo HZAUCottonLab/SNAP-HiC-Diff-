@@ -16,6 +16,25 @@ sys.path.insert(0, str(REPO / "scripts"))
 from benchmark import run_pilot, v31_human as v31  # noqa: E402
 
 SIZES = {"chr1": 60_000_000}
+ARCHIVE = v31.OUTPUTS / "confirm_v1_1_6"
+COMMIT = "c" * 40
+AUTOSOMES_19 = [c for c in v31.CHROMS if c not in ("chr9", "chr22")]
+
+
+def u1_cases(lost=()):
+    return [{"sample": s, "chrom": c, "converged": f"{s}/{c}" not in lost, "nan_weight_status": "PASS"} for s, c in v31.U1_CASES]
+
+
+def u1_root(root, lost=(), **changes):
+    """An output folder of gate U1 with the preflight record of the given cases; ``changes`` tamper with it."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "code_provenance.json").write_text(json.dumps({"commit": COMMIT, "uncommitted_changes": False}))
+    cases = u1_cases(lost)
+    tier, chroms = v31.decide_tier(cases)
+    v31.write_json(root / v31.U1_PREFLIGHT, {
+        "commit": COMMIT, "tier": tier, "chromosomes": chroms, "excluded": [c for c in v31.CHROMS if c not in chroms],
+        "max_iters": 5000, "target_cis": 110_000_000, "seed": v31.U1_SEED, "cases": cases, **changes})
+    return root
 
 
 def peaks(z, start=0, **extra):
@@ -187,16 +206,17 @@ def test_two_fold_difference_of_equal_and_shifted_arms():
     assert np.isclose(shifted["value"], .15) and np.isclose(shifted["ci_low"], .15)
 
 
-def test_the_default_output_is_new_and_the_stopped_run_is_refused(tmp_path):
-    assert v31.DEFAULT_ROOT == v31.OUTPUTS / "v3_1_human_v1_2_1" != v31.STOPPED_ROOT == v31.OUTPUTS / "v3_1_human"
+@pytest.mark.parametrize("kept", ["confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1"])
+def test_the_default_output_is_new_and_the_kept_folders_are_refused(tmp_path, kept):
+    assert v31.DEFAULT_ROOT == v31.OUTPUTS / "v3_1_human_v1_2_3" and kept in v31.KEPT_FOLDERS
     shell = (REPO / "scripts/benchmark/v31_human.sh").read_text()
-    assert "ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_1}" in shell
-    for root in (v31.STOPPED_ROOT, v31.STOPPED_ROOT / "again"):
-        with pytest.raises(ValueError, match="stopped v1.2.0 run"):
+    assert "ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_3}" in shell
+    for root in (v31.OUTPUTS / kept, v31.OUTPUTS / kept / "again"):
+        with pytest.raises(ValueError, match="only read"):
             v31.Gate("R", root, tmp_path / "archive")
 
 
-def qc_report(folder, which, status="pass", decay=0.1, **changes):
+def qc_report(folder, which, status="pass", decay=0.1, pair="P", **changes):
     """A QC report of one pair and its manifest, on real files."""
     import pair_qc
     from benchmark.contract import load_contract
@@ -204,11 +224,11 @@ def qc_report(folder, which, status="pass", decay=0.1, **changes):
     folder.mkdir(parents=True, exist_ok=True)
     for side in "ab":
         (folder / f"{which}_{side}.cool").write_text(f"{which}{side}")
-    pd.DataFrame([{"pair_id": "P", **{f"cool_{side}": folder / f"{which}_{side}.cool" for side in "ab"}}]
+    pd.DataFrame([{"pair_id": pair, **{f"cool_{side}": folder / f"{which}_{side}.cool" for side in "ab"}}]
                  ).to_csv(folder / f"{which}.manifest.tsv", sep="\t", index=False)
     record = {"schema": pair_qc.SCHEMA, "contact_metric": pair_qc.CONTACT_METRIC,
               "limits": load_contract()["v3_1_validation"]["pair_qc"]["limits"],
-              "pairs": {"P": {"status": status, "reasons": [] if status == "pass" else [f"decay_log2 = {decay} exceeds 0.65"],
+              "pairs": {pair: {"status": status, "reasons": [] if status == "pass" else [f"decay_log2 = {decay} exceeds 0.65"],
                               "metrics": {"decay_log2": decay},
                               "matrices": {side: [sha256(folder / f"{which}_{side}.cool")] for side in "ab"}}}, **changes}
     (folder / f"pair_qc.{which}.json").write_text(json.dumps(record))
@@ -242,6 +262,15 @@ def test_a_null_report_with_other_limits_or_raw_counts_is_refused(tmp_path):
         v31.check_pair_qc(tmp_path, "null")
 
 
+@pytest.mark.parametrize("name", ["null", "NA", "nan"])
+def test_a_pair_called_null_is_a_name(tmp_path, name):
+    qc_report(tmp_path, "null", pair=name)
+    v31.check_pair_qc(tmp_path, "null")
+    qc_report(tmp_path, "null", "fail", 0.7, pair=name)
+    with pytest.raises(ValueError, match=rf"ERROR\[PAIR_QC\] {name}: fail \(decay_log2 = 0.7"):
+        v31.check_pair_qc(tmp_path, "null")
+
+
 def test_run_all_names_the_logs_of_failed_commands(tmp_path):
     commands = {"good": ["true"], "bad": ["false"]}
     assert v31.run_all(commands, tmp_path, tolerate=True) == ["bad"]
@@ -255,25 +284,30 @@ def test_output_may_not_lie_in_the_archive(tmp_path):
             v31.Gate("R", tmp_path / inside, tmp_path / "archive")
 
 
-@pytest.mark.parametrize("name", ["R", "U1"])
-def test_commands_match_the_command_lines_they_call(name, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name, lost, chroms", [("R", (), v31.CHROMS), ("R", ("HAP1_bio3/chr22",), v31.CHROMS),
+                                               ("U1", (), v31.CHROMS), ("U1", ("HAP1_bio3/chr22",), AUTOSOMES_19)])
+def test_commands_match_the_command_lines_they_call(name, lost, chroms, tmp_path, monkeypatch):
     import call_is_change_loci as call
-    gate = v31.Gate(name, tmp_path / "p/outputs/new", tmp_path / "p/outputs/archive")
+    gate = v31.Gate(name, u1_root(tmp_path / "p/outputs/new", lost), tmp_path / "p/outputs/archive")
+    tuning, null = v31.manifest_rows(gate)          # every sample of the gate has the same chromosomes
+    listed = [[Path(path).name.split("__")[1].removesuffix("_iced.cool") for path in row[side].split(",")]
+              for row in tuning + null for side in ("cool_a", "cool_b")]
+    assert listed == [chroms] * len(listed) and len(listed) == 2 * (3 + (1 if name == "R" else 2))
     for split in gate.queries:
         for arm in (v31.V31, v31.V3):
             command = [str(part) for part in v31.call_command(gate, split, arm)]
             monkeypatch.setattr(sys, "argv", command[1:])
             args = call.parse_args()
-            assert (args.target_cis == v31.TARGETS[name]) == (arm == v31.V31) and len(args.cool_a) == len(v31.CHROMS) == 21
+            assert (args.target_cis == v31.TARGETS[name]) == (arm == v31.V31) and len(args.cool_a) == len(args.cool_b) == len(chroms)
         args = run_pilot.parse_args([str(part) for part in v31.cell_command(gate, split, "abc")[2:]])
-        assert args.target_depth == v31.TARGETS[name] and args.chrom == v31.CHROMS and args.tools == ["SNAP-HiC-Diff"]
+        assert args.target_depth == v31.TARGETS[name] and args.chrom == chroms and args.balance_max_iters == (5000 if name == "U1" else None) and args.tools == ["SNAP-HiC-Diff"]
     outputs = [str(part) for split in gate.queries for part in v31.call_command(gate, split) if "is_change_loci.tsv" in str(part)]
     assert outputs and all(path.startswith(str(gate.out)) for path in outputs)
 
 
 @pytest.mark.parametrize("name", ["R", "U1"])
 def test_evaluation_stops_without_finished_matched_matrices(name, tmp_path):
-    gate = v31.Gate(name, tmp_path / "p/outputs/new", tmp_path / "p/outputs/archive")
+    gate = v31.Gate(name, u1_root(tmp_path / "p/outputs/new"), tmp_path / "p/outputs/archive")
     with pytest.raises(ValueError, match=r"ERROR\[MATCHED_DEPTH\]"):
         v31.evaluate(gate, 1)
     assert not (gate.out / "evaluation").exists()
@@ -291,3 +325,159 @@ def test_the_driver_uses_the_pairs_of_the_contract():
     assert joined == gate["pairs"] and v31.TARGETS["U1"] == gate["cis_contacts"]
     pairs = pd.read_csv(REPO / "config/human_tuning_null_pairs.tsv", sep="\t")
     assert {row.pair_id: (row.sample_a, row.sample_b) for row in pairs.itertuples()} == v31.TUNING
+
+
+# ── chromosomes and convergence of gate U1 ───────────────────────────────────
+
+def test_the_tier_follows_from_the_five_cases_alone():
+    assert v31.decide_tier(u1_cases()) == (1, v31.CHROMS) and len(v31.CHROMS) == 21 and len(AUTOSOMES_19) == 19
+    for case in ("/".join(own) for own in v31.U1_CASES):          # one case is enough, whichever it is
+        assert v31.decide_tier(u1_cases([case])) == (2, AUTOSOMES_19) == v31.decide_tier(u1_cases([case])[::-1])
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda cases: cases[1:], "U1_PREFLIGHT"), (lambda cases: [*cases, cases[0]], "U1_PREFLIGHT"),
+    (lambda cases: [*cases[1:], {**cases[0], "chrom": "chr1"}], "U1_PREFLIGHT"),
+    (lambda cases: [*cases[1:], {**cases[0], "converged": None}], "U1_PREFLIGHT"),
+    (lambda cases: [*cases[1:], {**cases[0], "nan_weight_status": "FAIL"}], "NAN_WEIGHT_GROWTH.*K562_bio1/chr9")])
+def test_an_incomplete_preflight_or_lost_bins_give_no_tier(change, message):
+    with pytest.raises(ValueError, match=message):
+        v31.decide_tier(change(u1_cases()))
+
+
+@pytest.mark.parametrize("changes", [{"tier": 2}, {"chromosomes": AUTOSOMES_19}, {"max_iters": 500}, {"target_cis": 1}, {"seed": 1},
+                                     {"commit": "d" * 40}, {"commit": None}])
+def test_a_preflight_that_does_not_fit_the_run_is_refused(tmp_path, changes):
+    assert v31.read_preflight(u1_root(tmp_path))["tier"] == 1
+    with pytest.raises(ValueError, match=f"does not fit this run: {next(iter(changes))}"):
+        v31.read_preflight(u1_root(tmp_path, **changes))
+
+
+def test_gate_u1_has_no_chromosomes_before_its_preflight(tmp_path):
+    root, archive = tmp_path / "p/outputs/new", tmp_path / "p/outputs/archive"
+    with pytest.raises(ValueError, match=r"ERROR\[U1_PREFLIGHT\].*is missing"):
+        v31.Gate("U1", root, archive).chroms
+    assert v31.Gate("R", root, archive).chroms == v31.CHROMS
+    record = v31.chromosome_record(v31.Gate("U1", u1_root(root, ["K562_bio2/chr9"]), archive))
+    assert (record["tier"], record["excluded"], record["chromosomes"]) == (2, ["chr9", "chr22"], AUTOSOMES_19)
+
+
+@pytest.mark.parametrize("resolution", [4000, 20000])
+@pytest.mark.parametrize("side", ["A", "B"])
+def test_evaluation_of_u1_stops_when_a_matched_matrix_did_not_converge(tmp_path, monkeypatch, side, resolution):
+    from benchmark import cis_depth
+    gate = v31.Gate("U1", u1_root(tmp_path / "p/outputs/new", ["K562_bio1/chr9"]), tmp_path / "p/outputs/archive")
+    for split, samples in gate.queries.items():
+        folder = v31.matched_folder(gate, split)
+        folder.mkdir(parents=True)
+        for name in "AB":
+            (folder / f"{name}.mcool").touch()
+        (folder / "depth.json").write_text(json.dumps({
+            "target": 110_000_000, "chroms": gate.chroms, "inputs": dict(zip("AB", map(gate.raw, samples))),
+            "output": {"A": {}, "B": {}}, "depth_match_scope": "genome_wide"}))
+    last, bad = list(gate.queries)[-1], f"{side}.mcool::resolutions/{resolution}"
+    monkeypatch.setattr(cis_depth, "converged", lambda uri: not (f"/{last}/" in uri and uri.endswith(bad)))
+    with pytest.raises(ValueError, match=rf"ERROR\[ICE_NOT_CONVERGED\].*{last}.*: {side}.mcool at {resolution} bp$"):
+        v31.evaluate(gate, 1)
+    assert not (gate.out / "evaluation").exists()
+    monkeypatch.setattr(cis_depth, "converged", lambda uri: True)
+    with pytest.raises(FileNotFoundError, match="chrom.sizes"):      # past the check, and no further in this test
+        v31.evaluate(gate, 1)
+
+
+@pytest.mark.parametrize("stuck, tier", [((), 1), (("HAP1_bio2__chr22",), 2)])
+def test_the_preflight_balances_the_five_cases_and_writes_the_tier(tmp_path, monkeypatch, stuck, tier):
+    """The whole step on tiny libraries; only the balancing program is replaced."""
+    import cooler
+    import h5py
+    import thin_cool
+    root, external = u1_root(tmp_path / "p/outputs/new"), tmp_path / "hg38"
+    (root / v31.U1_PREFLIGHT).unlink()
+    external.mkdir()
+    gate = v31.Gate("U1", root, tmp_path / "p/outputs/archive", external)
+    bins = cooler.binnify(pd.Series({f"chr{c}": 80_000 for c in (*range(1, 23), "X", "Y")}), 4000)
+    first = np.repeat(np.arange(24) * 20, 210)
+    i, j = np.triu_indices(20)
+    pixels = pd.DataFrame({"bin1_id": first + np.tile(i, 24), "bin2_id": first + np.tile(j, 24), "count": 40})
+    for sample in {sample for sample, _ in v31.U1_CASES}:
+        cooler.create_cooler(gate.raw(sample), bins, pixels, ordered=True, dtypes={"count": "int32"})
+    calls = tmp_path / "calls"
+    calls.mkdir()
+
+    def balance(path, threads, tmpdir, max_iters=500):
+        with h5py.File(path, "r+") as handle:
+            handle["bins"].create_dataset("weight", data=np.ones(20))
+            handle["bins/weight"].attrs["converged"] = not any(name in str(path) for name in stuck)
+        (calls / Path(path).name).write_text(str(max_iters))
+    monkeypatch.setattr(thin_cool, "run_balance", balance)
+    monkeypatch.setitem(v31.TARGETS, "U1", 100_000)
+    monkeypatch.setattr(v31, "clean_commit", lambda: COMMIT)
+    v31.preflight(gate, 2)
+    record = v31.read_preflight(root)
+    assert record["tier"] == tier and gate.chroms == (v31.CHROMS if tier == 1 else AUTOSOMES_19)
+    assert set(record["raw_cis_contacts"].values()) == {24 * 210 * 40}
+    assert {path.name: path.read_text() for path in calls.iterdir()} == {f"{s}__{c}_iced.cool": "5000" for s, c in v31.U1_CASES}
+    assert all(abs(own["cis_contacts"] / (100_000 / 24) - 1) < .1 for own in record["cases"])
+    assert not list(root.glob(".u1_preflight-*"))
+    with pytest.raises(SystemExit, match="never overwritten"):
+        v31.preflight(gate, 2)
+    with pytest.raises(SystemExit, match="only gate U1"):
+        v31.preflight(v31.Gate("R", root, tmp_path / "p/outputs/archive"), 2)
+
+
+def test_the_preflight_is_one_job_of_16_cores_and_refuses_the_login_node(frozen, tmp_path):
+    root, run = frozen
+    result = run("preflight")
+    assert result.returncode == 2 and "compute nodes only" in result.stderr
+    result = run("preflight-submit")
+    assert result.returncode == 0, result.stderr
+    sent = (tmp_path / "dsub.args").read_text().split("\n")[:-1]
+    assert sent[-3:] == ["bash", f"{root}/code/scripts/benchmark/v31_human.sh", "preflight"] and "cpu=16,mem=80000MB" in sent
+    assert (root / "u1_preflight.job.tsv").read_text() == "U1_preflight\t4242\n" and not (root / "chain.tsv").exists()
+    assert run("preflight-submit").returncode == 2
+
+
+def test_the_u1_chain_needs_a_valid_preflight(frozen, tmp_path):
+    root, run = frozen
+    python = tmp_path / "env/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/bash\nexec {sys.executable} "$@"\n')
+    python.chmod(0o755)
+    (root / "driver/env.sh").write_text(f"export SNAPENV={tmp_path}/env\n")
+    (root / "driver/human.py").write_text(
+        f"import sys\nsys.path.insert(0, {str(REPO / 'scripts')!r})\nfrom benchmark import v31_human as v31\n"
+        f"CHROMS = v31.read_preflight({str(root)!r})['chromosomes']\n")
+    result = run("u1-chain")
+    assert result.returncode == 2 and "needs a valid u1_preflight.json" in result.stderr
+    u1_root(root, max_iters=500)
+    assert run("u1-chain").returncode == 2 and not (tmp_path / "dsub.args").exists() and not (root / "chain.tsv").exists()
+    u1_root(root, ["K562_bio1/chr9"])
+    result = run("u1-chain")
+    assert result.returncode == 0 and "U1 uses 19 chromosomes" in result.stderr, result.stderr
+    names = [line.split("\t")[0] for line in (root / "chain.tsv").read_text().splitlines()]
+    assert len(names) == 27 and names[-1] == "U1_gate" and sum(name.startswith("U1_thin_") for name in names) == 10
+
+
+@pytest.mark.skipif(not (ARCHIVE / "driver/env.sh").is_file(), reason="the archived drivers are not on this machine")
+def test_freeze_gives_the_u1_drivers_the_iterations_and_chromosomes_of_the_preflight(tmp_path):
+    root, repo, tools = tmp_path / "frozen", tmp_path / "repo", tmp_path / "bin"
+    for folder in (repo / "scripts/benchmark", tools):
+        folder.mkdir(parents=True)
+    script = shutil.copy(REPO / "scripts/benchmark/v31_human.sh", repo / "scripts/benchmark")
+    (tools / "git").write_text(f'#!/bin/bash\ncase "$3" in archive) tar -C {REPO} -c scripts config docs ;; '
+                               f'rev-parse) echo {COMMIT} ;; status) ;; *) exit 9 ;; esac\n')       # compute nodes have no git
+    (tools / "git").chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "ROOT": str(root), "ARCHIVE": str(ARCHIVE),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(["bash", str(script), "freeze"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    code = "import human_thin as t; print(len(t.CHROMS), t.MAX_ITERS)"
+    imported = lambda: subprocess.run([sys.executable, "-c", code, "K562_bio1", "1"], cwd=root / "driver", env=env, capture_output=True, text=True)
+    assert "is missing" in imported().stderr
+    for lost, shown in (((), "21 5000"), (("HAP1_bio2/chr9",), "19 5000")):
+        u1_root(root, lost)
+        result = imported()
+        assert result.stdout.strip() == shown, result.stderr
+    text = (root / "driver/human_thin.py").read_text()
+    assert "t.run_balance(iced, 1, work, max_iters=MAX_ITERS)" in text and text.count("run_balance(") == 1
+    assert not (root / "gate_U1").exists()

@@ -1,6 +1,6 @@
 # SNAP-HiC-Diff v3.1 设计规格：纯 1D 打分、近端缺口屏蔽、零对照定标门槛
 
-- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1 和 1.2.2 修订（均为 2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 5.1、5.3、6.2、8.2、8.4 和 8.7 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
+- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1、1.2.2 和 1.2.3 修订（均为 2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 5.1、5.3、6.2、8.2、8.3、8.4、8.7 和 8.8 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
 - 前一版：`docs/benchmark/ebmg_gls_peak_caller_spec.md`（v3）。本文没有写到的部分沿用 v3。
 - 标记：**[规定]** 实现必须照做；**[推导]** 由几何或现有常数得出；**[已曝光]** 来自 v1.1.6 确认归档，只能解释原因，不能当作确认证据；**[暂定]** 可以在写明的时间点设定一次。
 
@@ -349,7 +349,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 - **`locus_fdr.py`**：**不改动**。`load_pair` 读取 20 kb 表的全部行，从不读取 `called_default`；这一隔离写入契约并由单元测试锁定。v3 与 v3.1 的零参数文件不同，现有的 `null_params_sha256` 身份检查已经拒绝混用，这一点也由测试锁定。`dense-ebmg` 读不了 v3.1 的参数文件；v3.1 的 S6 支持属于 v3.2。
 - **`metrics_evaluator.py`**：**不改动**（5.1 节）。
 
-## 8. 预注册验证方案（契约 1.2.2）
+## 8. 预注册验证方案（契约 1.2.3）
 
 ### 8.1 曝光账目
 
@@ -392,7 +392,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 
 R5 只判定五个主层：`G1_sequence`、`G2_mappability`、`G3_raw_zero`、`G4_ice_nan` 和 `G1_4_union`。`A_only`、`B_only`、`both` 子层只列在表中供诊断，不参与判定。观察数为 0 时记为 `pass_zero_hits`，算通过，与期望数大小无关。观察数大于 0 而期望数小于 5 时无法计算比值，记为"不可判定"，不算通过。表中同时列出观察数和期望数。
 
-E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，默认写入 `outputs/v3_1_human_v1_2_1/`；`outputs/v3_1_human/` 是 1.2.0 中止作业的记录，不得写入。脚本不生成拷贝数变化区的分列，U1 的这一项须另行完成。
+E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，默认写入 `outputs/v3_1_human_v1_2_3/`；`outputs/v3_1_human/` 和 `outputs/v3_1_human_v1_2_1/` 是此前中止作业的记录，不得写入。脚本不生成拷贝数变化区的分列，U1 的这一项须另行完成。
 
 任何一项失败都不得在同一数据上改常数再试。需要改规则时，升版本并重新登记。
 
@@ -400,6 +400,12 @@ E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定�
 
 - 数据：K562_bio1/2 和 HAP1_bio2/3。
 - 深度：契约登记的 cis 接触数为 548.4M/154.1M 和 112.9M/114.1M，都有样本低于人类 D* 300M。所以 U1 要在共同深度 110M 下进行，三个 tuning 对也抽稀到 110M，并另行拟合一份零参数和 $t^*$。
+- **ICE 与染色体 [规定，1.2.3]**：逐染色体 cis ICE 的上限由 500 次提高到 5,000 次，其余参数不变（`--tolerance 1e-5 --mad-max 5 --min-nnz 10 --ignore-diags 2`）。正式作业之前先跑预检，只重做上次未收敛的五例：K562_bio1 和 K562_bio2 的 chr9，HAP1_bio2 的 chr9 和 chr22，HAP1_bio3 的 chr22。
+  - 第 1 档：五例全部收敛，用门 R 的 21 条常染色体。
+  - 第 2 档：任何一例仍不收敛，全部 10 个样本（tuning 和 null）统一排除 chr9 和 chr22，剩 19 条。110M 抽稀方案不变。
+  - chr9 和 chr22 以外的染色体不收敛时，U1 报错停止，不再排除。预检中缺失权重增长超过 0.05 也报错，不进入第 2 档。
+  - 档位和染色体清单由 `u1_preflight.json` 决定，并写入 `chromosomes.json` 和 `verdict.tsv`。预检记录与冻结 commit 绑定，不符时拒绝运行。
+  - 匹配矩阵的 `cooler balance --cis-only` 用同样的上限；`evaluate` 核对 4 kb 和 20 kb 都已收敛，否则立即停止。
 - 通过条件：两对各自的默认调用率点估计 ≤ 0.010，同时报告精确点估计与 95% CI；E4 同 R5（只看默认调用）；`eligible_over_evaluable_20kb` ≥ 0.85，并报告两个 4 kb 比例。
 - CI 上限超过 0.010 时，必须写明“点估计达标，但区间不排除超标”。
 - 限制：U1 只确认 110M 下的定标方法，**不能**证明 300M 的 $t^*$ 正确。两个细胞系都有明显的核型异常，结果中要单列拷贝数变化区。
@@ -421,7 +427,10 @@ E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定�
 | 作用 | **决定门 U2** | 低深度压力测试，不参与判定 |
 
 - **深度口径**：`per_chrom`，只计 chr2 的顺式接触。抽稀后只用顺式接触重新做 ICE。
-- **辅助臂隔离 [规定]**：两臂的目录、作业链和零参数都分开。辅助臂的样本对 QC 未通过或 ICE 不收敛时，写 `aux_status.json`，`status` 为 `qc_blocked`，并附原始报错和 QC 数值。它不得中止、改变或作废主臂的 `verdict.tsv`。
+- **辅助臂隔离 [规定]**：两臂的目录、作业链和零参数都分开。辅助臂的样本对 QC 未通过、ICE 不收敛或报 `ERROR[NAN_WEIGHT_GROWTH]`（失去权重的 bin 增加超过 0.05）时，写 `aux_status.json`，`status` 为 `qc_blocked`，并附原始报错和 QC 数值。它不得中止、改变或作废主臂的 `verdict.tsv`。
+- **辅助臂不重跑 [规定，1.2.3]**：在 chr2 的 4,239,281 个接触下，`mESC_CTCF_UT_bio1` 的缺失权重比例增加 0.118，`mESC_CTCF_auxin2d_bio2` 增加 0.054，都超过 0.05。该臂维持 `qc_blocked`。驱动脚本核对原记录的 sha256 后写出带出处的 `aux_status.json`，不提交该臂的作业。
+- **预检 [规定，1.2.3]**：提交全部作业前，先在计算节点上抽稀 `primary_deep` 的 9 个文库并构建留出矩阵。3 个 tuning 对和 null 对按 0.65/0.20/0.05 判定，留出矩阵须在 20 kb 上收敛。`call_rep1` 和 `call_rep2` 用同一组指标测量，但只报告：处理与对照的 $P(s)$ 可以真实不同，6.2 节不允许据此判定。预检不算 IS、边界或调用。结果写入 `u2_preflight.json`，只有 `pass` 且 commit 相同时才能提交。
+- **背景行数 [规定，1.2.3]**：`global_null` 模式要求每个窗口尺度的有效行数大于 0；1,000 行的下限只属于 `knn` 模式，保持不变。`knn_background.json` 记录 `valid_rows`、`below_knn_floor` 和经验 p 值分辨率 $1/(n+1)$。chr2 的 w125 只有 771 个有效行，最小经验 p 值为 1/772（约 0.0013），门 U2 的报告须写明。
 - **跨方法豁免 [规定]**：编号 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，允许用 in situ Hi-C 的 tuning 对给 Dilution Hi-C 的查询定标，只用于门 U2。豁免是否成立由数据检验：UT 两个重复与查询同方法，它们的默认调用率超过 0.010 时门 U2 不通过。CHESS 的参考对（`G1E-ER4_midG1`）同样是 in situ，也在豁免范围内。
 - **留出矩阵 [规定，1.2.2]**：抽稀或均衡失败、来源或深度不符、20 kb 上 ICE 不收敛时，本臂报错停止，不记为“不可判定”。使用前用 `cis_depth.verify_matched` 核对。
 - **tuning 单元**：`fit-null` 要求每个 `exclusion_unit` 只用一次，所以三对分别登记为 `G1E-ER4_earlyG1`、`G1E-ER4_midG1` 和 `G1E-ER4_lateG1`。这偏离了“细胞系加基因型”的单元定义：三对的文库不同，但来自同一细胞系和同一研究，不是独立细胞系。因此 $t_j$ 之间的差异可能低估无关样本之间的差异。
@@ -445,7 +454,7 @@ R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把�
 
 ### 8.6 契约条目
 
-正式条目（当前为 1.2.2）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
+正式条目（当前为 1.2.3）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
 
 果蝇的回归检查只报告结果，不设通过条件，因为目前没有同方法、已拟合的果蝇零参数。
 
@@ -463,6 +472,21 @@ R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把�
 
 v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较。门 A 和门 B 依据这些值得出的判定没有重算。输出目录名和豁免编号不变，仍带 `v1_2_1`。
 
+### 8.8 契约 1.2.3：首次提交中止后的修订
+
+三个门按 1.2.2（commit `709be1c`）提交过一次：80 个作业，64 个成功，16 个失败。批准本次修订时没有任何 v3.1 零参数、调用表或 `verdict.tsv`。当时看过的只有作业日志、矩阵层面的 QC、收敛标记和背景行数。门 U2 主臂已写出 5 个比较（含 `call_rep1` 和 `null`）在 w25 到 w100 的 KNN p 值表和 Meltron 表，没有人打开过。
+
+| 项目 | 修订 |
+|---|---|
+| 样本对名称 | `pair_id` 为 `null` 时是名称，不是缺失值；读表时不得转成 NaN |
+| 门 U1 的 ICE | 上限 5,000 次，预检决定 21 条或 19 条染色体（8.3 节） |
+| 背景检查 | 1,000 行下限只用于 `knn` 模式（8.4 节） |
+| `aux_lowdepth` | `NAN_WEIGHT_GROWTH` 记为 `qc_blocked`，不重跑（8.4 节） |
+| 预检 | 门 U1 和 U2 都要先通过同一 commit 的矩阵预检 |
+| 输出目录 | `outputs/v3_1_human_v1_2_3/` 和 `outputs/v3_1_u2_mouse_v1_2_3/`；三个门全部从头计算，不沿用旧目录的结果 |
+
+找峰器常数、通过条件和 QC 上限都没有改变。豁免编号仍带 `V1_2_1`。
+
 ## 9. 实现与测试计划
 
 ### 9.1 文件
@@ -473,11 +497,13 @@ v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较
 | `scripts/pair_qc.py`（新） | 6.2 节的指标、上限与排除表接口；不导入任何找峰器 |
 | `scripts/call_is_change_loci.py` | 增加 `v3_1_1d` 分支与新列；v2 和 v3 分支不动 |
 | `scripts/benchmark/adapters/snap_adapter.py` | 读取 v3.1 列、`called_default` 和合格单位 |
-| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.2 |
+| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.3 |
 | `scripts/benchmark/metrics_evaluator.py` | 1.2.2：`average_precision` 合并全部同分组，旧公式留作 `average_precision_legacy`；`operating_sets()` 不动 |
-| `scripts/benchmark/cis_depth.py` | 1.2.2：先查深度比再均衡，新增 `verify_matched` |
-| `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_1/` |
-| `scripts/benchmark/v31_u2_mouse.py`、`v31_u2_mouse.sh`（新） | 门 U2 的两臂，写入 `outputs/v3_1_u2_mouse_v1_2_1/`；`--dry-run` 只检查元数据 |
+| `scripts/benchmark/cis_depth.py` | 1.2.2：先查深度比再均衡，新增 `verify_matched`；1.2.3：可同时核对多个分辨率的收敛 |
+| `scripts/thin_cool.py`、`scripts/benchmark/run_pilot.py` | 1.2.3：ICE 迭代上限可设，默认不变 |
+| `scripts/validate_knn_background.py`、`rules/knn_empirical_pvalue.smk` | 1.2.3：`--background-mode` 区分 `knn` 与 `global_null` |
+| `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_3/`；1.2.3 增加 `preflight` |
+| `scripts/benchmark/v31_u2_mouse.py`、`v31_u2_mouse.sh`（新） | 门 U2，写入 `outputs/v3_1_u2_mouse_v1_2_3/`；`--dry-run` 只检查元数据；1.2.3 增加 `preflight` 和 `ready`，只提交 `primary_deep` |
 | `config/mouse_u2_tuning_null_pairs.tsv`（新）、`config/benchmark_sample_units.tsv` | G1E-ER4 的 3 个 tuning 对和 8 个新文库 |
 
 不改：`scripts/ebmg_gls_caller.py`、`scripts/boundary_strength_state.py`、`scripts/is_change_detection.py`、`scripts/locus_fdr.py`。

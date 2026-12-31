@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Gates R and U1 of caller v3_1_1d on human replicates (contract v3_1_validation).
 
+  preflight U1   does ICE converge where it failed before? Sets the chromosomes of the whole gate, in u1_preflight.json
   prepare GATE   manifests, chromosome sizes and commands
   caller GATE    pair QC, fit-null, then the calls of every query (R also remakes v3 1d_only for check R1)
   cells GATE     one harness cell per query
   evaluate GATE  the checks of the gate, written to verdict.tsv
 
-v31_human.sh runs these steps in their environments. The v1.1.6 archive is only read. Gate R uses its
+Gate R always uses 21 autosomes. Gate U1 uses the same 21 (tier 1) or, when the preflight finds that chr9 or chr22 does
+not converge, 19 for all ten samples (tier 2). v31_human.sh runs these steps in their environments. The v1.1.6 archive is only read. Gate R uses its
 matrices, insulation, candidate regions and v2/v3 cells. Gate U1 needs the upstream results made by
 ``v31_human.sh u1-chain``. Every output goes to a new folder, and existing outputs are refused.
 """
@@ -25,8 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUTS = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs")
-DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_1"
-STOPPED_ROOT = OUTPUTS / "v3_1_human"       # job 43881009 under contract v1.2.0; kept as it is
+DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_3"
+# Evidence of earlier runs of gates R, U1 and U2 and the archive: no driver writes there.
+KEPT_FOLDERS = ("confirm_v1_1_6", "v3_1_human", "v3_1_human_v1_2_1", "v3_1_u2_mouse_v1_2_1")
 CHROMS = [f"chr{n}" for n in range(1, 23) if n != 19]          # contract v3_confirmation.gate_B
 GATE_CPUS = 48                              # cores of the gate job; up to three cells of TOOL_CPUS run side by side
 SCALES, TOOL_SEED, TOOL_CPUS = (25, 50, 75, 100, 125), 11, 16
@@ -40,6 +43,10 @@ QUERIES = {"R": {"call_rep1": (UT + "1", IAA + "1"), "call_rep2": (UT + "2", IAA
            "U1": {"K562": ("K562_bio1", "K562_bio2"), "HAP1": ("HAP1_bio2", "HAP1_bio3")}}
 NAMES = {"R": "HCT116_RAD21_UT_vs_IAA6h", "U1": "U1_null"}
 TARGETS = {"R": 300_000_000, "U1": 110_000_000}
+# Contract gate_U1.ice: cis ICE of one chromosome with more iterations; the preflight decides the tier for all samples.
+U1_MAX_ITERS, U1_SEED, U1_PREFLIGHT = 5000, 20261228, "u1_preflight.json"
+U1_EXCLUDABLE = ("chr9", "chr22")
+U1_CASES = (("K562_bio1", "chr9"), ("K562_bio2", "chr9"), ("HAP1_bio2", "chr9"), ("HAP1_bio2", "chr22"), ("HAP1_bio3", "chr22"))
 FOLDS = {"call_rep1": "call_rep2", "call_rep2": "call_rep1"}
 V31, V3, V2 = "v3_1_1d", "v3_1d", "v2"
 PEAK = ["chrom", "summit", "refinement_direction"]
@@ -47,13 +54,18 @@ PRIMARY_TIERS = ("G1_sequence", "G2_mappability", "G3_raw_zero", "G4_ice_nan", "
 ANNOTATION = ("gap.txt.gz", "cytoBand.txt.gz", "hg38-blacklist.v2.bed.gz")
 
 
+def refuse_kept(root):
+    kept = [name for name in KEPT_FOLDERS if name in Path(root).parts]
+    if kept:
+        raise ValueError(f"the output folder lies inside {kept[0]}, which is only read; use another output folder")
+
+
 class Gate:
     def __init__(self, name, root, archive, external=None):
         self.name, self.root, self.archive = name, Path(root).resolve(), Path(archive).resolve()
         if self.root == self.archive or self.archive in self.root.parents:
             raise ValueError("the output folder lies inside the archive")
-        if self.root == STOPPED_ROOT or STOPPED_ROOT in self.root.parents:
-            raise ValueError(f"{STOPPED_ROOT} is the record of the stopped v1.2.0 run; use another output folder")
+        refuse_kept(self.root)
         # The archive is outputs/<name> of the project; the new root may lie anywhere.
         self.external = Path(external or self.archive.parents[1] / "data/benchmark_external/hg38").resolve()
         self.out = self.root / f"gate_{name}"
@@ -63,6 +75,13 @@ class Gate:
             self.tuning_results, self.results = self.old / "run/tune/results", self.old / "run/gn_v3/results"
         else:
             self.tuning_results = self.results = self.root / "gate_b_human/run/tune/results"
+
+    @property
+    def chroms(self):
+        return CHROMS if self.name == "R" else read_preflight(self.root)["chromosomes"]
+
+    def cools(self, results, sample):
+        return cools(results, sample, self.chroms)
 
     def query_name(self, split):
         return f"{NAMES[self.name]}.{split}"
@@ -85,8 +104,8 @@ class Gate:
             raise SystemExit(f"{self.external} lacks {', '.join(absent)}; see --external")
 
 
-def cools(results, sample):
-    return [str(results / f"balanced/{sample}/{sample}__{chrom}_iced.cool") for chrom in CHROMS]
+def cools(results, sample, chroms):
+    return [str(results / f"balanced/{sample}/{sample}__{chrom}_iced.cool") for chrom in chroms]
 
 
 def meltron(results, name):
@@ -97,14 +116,112 @@ def insulation(results, sample):
     return str(results / f"IS/{sample}/{sample}_IS.tsv")
 
 
+# ── chromosomes of gate U1 ───────────────────────────────────────────────────
+
+def write_json(path, record):
+    """Written in one step, so a reader never sees half a file."""
+    partial = path.with_name(f".{path.name}.partial")
+    partial.write_text(json.dumps(record, indent=2) + "\n")
+    partial.replace(path)
+
+
+def decide_tier(cases):
+    """(tier, chromosomes) of gate U1 from the five cases that did not converge in 500 iterations."""
+    found = {(own.get("sample"), own.get("chrom")): own for own in cases}
+    if len(cases) != len(U1_CASES) or set(found) != set(U1_CASES) or any(type(own.get("converged")) is not bool for own in cases):
+        raise ValueError(f"ERROR[U1_PREFLIGHT] one result is needed for each of {', '.join('/'.join(case) for case in U1_CASES)}")
+    lost = ["/".join(case) for case, own in found.items() if own.get("nan_weight_status") == "FAIL"]
+    if lost:       # not a question of iterations, so no tier covers it
+        raise ValueError(f"ERROR[NAN_WEIGHT_GROWTH] {', '.join(lost)}: too many bins lost their weight")
+    if all(own["converged"] for own in cases):
+        return 1, list(CHROMS)
+    return 2, [chrom for chrom in CHROMS if chrom not in U1_EXCLUDABLE]
+
+
+def read_preflight(root):
+    """The preflight record of this output folder; it is refused unless it follows from its own cases and this code."""
+    path = Path(root) / U1_PREFLIGHT
+    if not path.is_file():
+        raise ValueError(f"ERROR[U1_PREFLIGHT] {path} is missing; run v31_human.sh preflight-submit first")
+    record = json.loads(path.read_text())
+    tier, chroms = decide_tier(record.get("cases", []))
+    wanted = {"tier": tier, "chromosomes": chroms, "max_iters": U1_MAX_ITERS, "target_cis": TARGETS["U1"], "seed": U1_SEED,
+              "commit": json.loads((Path(root) / "code_provenance.json").read_text()).get("commit")}
+    wrong = [key for key, value in wanted.items() if value is None or record.get(key) != value]
+    if wrong:
+        raise ValueError(f"ERROR[U1_PREFLIGHT] {path} does not fit this run: {', '.join(wrong)}")
+    return record
+
+
+def chromosome_record(gate):
+    from knn_background import sha256
+    record = read_preflight(gate.root)
+    return {"tier": record["tier"], "chromosomes": record["chromosomes"], "excluded": record["excluded"],
+            "max_iters": record["max_iters"], "preflight_sha256": sha256(gate.root / U1_PREFLIGHT)}
+
+
+def _raw_contacts(job):
+    import thin_cool
+    return thin_cool.cis_contacts(job[0], [job[1]])
+
+
+def preflight_case(job):
+    """Thin and balance one chromosome exactly as driver/human_thin.py does in the full run."""
+    import cooler
+    import thin_cool as t
+    uri, sample, chrom, p, work = job
+    bins = cooler.Cooler(uri).bins()[["chrom", "start", "end"]].fetch(chrom).reset_index(drop=True)
+    bins["chrom"] = bins["chrom"].astype(str)
+    path, rng = work / f"{sample}__{chrom}_iced.cool", np.random.default_rng(t.chrom_seed(sample, TARGETS["U1"], U1_SEED, chrom))
+    cooler.create_cooler(str(path), bins, t.thin_pixels(uri, chrom, p, rng), ordered=True, dtypes={"count": "int32"})
+    contacts = t.cis_contacts(path, [chrom])
+    t.run_balance(path, 1, work, max_iters=U1_MAX_ITERS)
+    audit = t.balance_audit(uri if t._weights(uri, chrom)[0] is not None else None, path, chrom)
+    return {"sample": sample, "chrom": chrom, "probability": p, "cis_contacts": contacts, **audit}
+
+
+def preflight(gate, workers):
+    """Balance the five known cases with more iterations and write the tier. Nothing of the caller is run."""
+    import shutil
+    import tempfile
+    import cooler
+    import thin_cool as t
+    if gate.name != "U1":
+        raise SystemExit("only gate U1 has a preflight; gate R keeps its 21 chromosomes")
+    path = gate.root / U1_PREFLIGHT
+    if path.exists():
+        raise SystemExit(f"{path} exists already; it is never overwritten")
+    commit, samples = clean_commit(), list(dict.fromkeys(sample for sample, _ in U1_CASES))
+    names = {sample: cooler.Cooler(gate.raw(sample)).chromnames for sample in samples}
+    if any(len(own) != 24 for own in names.values()):
+        raise ValueError("ERROR[U1_PREFLIGHT] every library needs its 24 chromosomes")
+    work = Path(tempfile.mkdtemp(dir=gate.root, prefix=".u1_preflight-"))
+    try:
+        with ProcessPoolExecutor(workers) as pool:
+            jobs = [(gate.raw(sample), chrom) for sample in samples for chrom in names[sample]]
+            depth = dict.fromkeys(samples, 0)
+            for (sample, _), own in zip([(s, c) for s in samples for c in names[s]], pool.map(_raw_contacts, jobs)):
+                depth[sample] += own
+            p = {sample: t.thin_probability(own, TARGETS["U1"]) for sample, own in depth.items()}
+            cases = list(pool.map(preflight_case, [(gate.raw(s), s, c, p[s], work) for s, c in U1_CASES]))
+    finally:
+        shutil.rmtree(work)          # this call made it
+    print(pd.DataFrame(cases).to_string(index=False), flush=True)
+    tier, chroms = decide_tier(cases)
+    write_json(path, {"schema": "v31-u1-preflight/1", "commit": commit, "tier": tier, "chromosomes": chroms,
+                      "excluded": [c for c in CHROMS if c not in chroms], "max_iters": U1_MAX_ITERS, "target_cis": TARGETS["U1"],
+                      "seed": U1_SEED, "raw_cis_contacts": depth, "versions": t._versions(), "cases": cases})
+    print(f"tier {tier}: {len(chroms)} chromosomes for all samples of U1; {path}")
+
+
 # ── commands ─────────────────────────────────────────────────────────────────
 
 def manifest_rows(gate):
     """The tuning pairs with everything fit-null reads, and the null queries for a QC report of their own."""
     tuning = [{"pair_id": pair, "is_a": insulation(gate.tuning_results, a), "is_b": insulation(gate.tuning_results, b),
-               "cool_a": ",".join(cools(gate.tuning_results, a)), "cool_b": ",".join(cools(gate.tuning_results, b)),
+               "cool_a": ",".join(gate.cools(gate.tuning_results, a)), "cool_b": ",".join(gate.cools(gate.tuning_results, b)),
                "meltron_tables": ",".join(meltron(gate.tuning_results, f"{a}_vs_{b}"))} for pair, (a, b) in TUNING.items()]
-    null = [{"pair_id": split, "cool_a": ",".join(cools(gate.results, a)), "cool_b": ",".join(cools(gate.results, b))}
+    null = [{"pair_id": split, "cool_a": ",".join(gate.cools(gate.results, a)), "cool_b": ",".join(gate.cools(gate.results, b))}
             for split, (a, b) in gate.queries.items() if split not in FOLDS]
     return tuning, null
 
@@ -126,7 +243,7 @@ def call_command(gate, split, caller=V31):
     command = [sys.executable, REPO / "scripts/call_is_change_loci.py",
                "--candidate-regions", gate.results / f"multiscale/r4000/{name}/candidate_union.tsv",
                "--is-a", insulation(gate.results, a), "--is-b", insulation(gate.results, b),
-               "--cool-a", *cools(gate.results, a), "--cool-b", *cools(gate.results, b), "--config", REPO / "config/config.yaml",
+               "--cool-a", *gate.cools(gate.results, a), "--cool-b", *gate.cools(gate.results, b), "--config", REPO / "config/config.yaml",
                "--out-primary", table, "--out-preliminary", table.with_name("preliminary.tsv"),
                "--out-masked", table.with_name("masked.bed"), "--log", table.with_name("caller.log"),
                "--meltron-tables", *meltron(gate.results, name), "--samples", a, b,
@@ -146,7 +263,9 @@ def cell_command(gate, split, commit):
                "--out-dir", gate.out / "runs" / split, "--target-depth", TARGETS[gate.name], "--depth-match-scope", "genome_wide",
                "--seed", TOOL_SEED, "--cpus", TOOL_CPUS, "--tools", "SNAP-HiC-Diff", "--snap-loci", gate.loci(split),
                "--snap-is-a", insulation(gate.results, a), "--snap-is-b", insulation(gate.results, b), "--snap-commit", commit]
-    for chrom in CHROMS:
+    if gate.name == "U1":
+        command += ["--balance-max-iters", U1_MAX_ITERS]
+    for chrom in gate.chroms:
         command += ["--chrom", chrom]
     return command
 
@@ -191,8 +310,10 @@ def prepare(gate):
     if absent:
         raise SystemExit(f"{len(absent)} inputs are missing, first: {absent[:3]}")
     first = next(iter(TUNING.values()))[0]
-    sizes = {c: int(cooler.Cooler(path).chromsizes[c]) for c, path in zip(CHROMS, cools(gate.tuning_results, first))}
+    sizes = {c: int(cooler.Cooler(path).chromsizes[c]) for c, path in zip(gate.chroms, gate.cools(gate.tuning_results, first))}
     (gate.out / "chrom.sizes").write_text("".join(f"{c}\t{n}\n" for c, n in sizes.items()))
+    if gate.name == "U1":
+        write_json(gate.out / "chromosomes.json", chromosome_record(gate))
 
 
 def check_pair_qc(folder, which):
@@ -204,7 +325,7 @@ def check_pair_qc(folder, which):
     limits = load_contract()["v3_1_validation"]["pair_qc"]["limits"]
     if record.get("limits") != limits:
         raise ValueError(f"ERROR[PAIR_QC] pair_qc.{which}.json was judged by other limits than the contract")
-    manifest = pd.read_csv(folder / f"{which}.manifest.tsv", sep="\t", dtype=str)
+    manifest = pd.read_csv(folder / f"{which}.manifest.tsv", sep="\t", dtype=str, keep_default_na=False)      # "null" is a pair
     admit(record, {row.pair_id: {side: [sha256(path) for path in getattr(row, f"cool_{side}").split(",")] for side in "ab"}
                    for row in manifest.itertuples()})
 
@@ -342,7 +463,7 @@ def gap_job(job):
     gate, split, track, sizes, points, domains = job
     external = gate.external
     own = lambda table: table[table["chrom"].isin(sizes)]
-    sequence = pd.concat([pd.read_csv(gate.old / "evaluation_gn/fasta_N_runs.tsv", sep="\t"), own(gap.ucsc_gap(external / "gap.txt.gz")),
+    sequence = pd.concat([own(pd.read_csv(gate.old / "evaluation_gn/fasta_N_runs.tsv", sep="\t")), own(gap.ucsc_gap(external / "gap.txt.gz")),
                           own(gap.ucsc_centromeres(external / "cytoBand.txt.gz"))])
     tiers = gap.gap_tiers(sizes, track, sequence=sequence, mappability=own(schema.read_bed(external / "hg38-blacklist.v2.bed.gz")),
                           uri_a=matrix(gate, split, "A", 4000), uri_b=matrix(gate, split, "B", 4000))
@@ -386,17 +507,21 @@ def evaluate(gate, workers):
     from benchmark.contract import load_contract
     folder, rules = gate.out / "evaluation", load_contract()["v3_1_validation"]
     for split, samples in gate.queries.items():        # held-out ATA and gap tiers read these; a failed preparation stops here
-        verify_matched(matched_folder(gate, split), target=TARGETS[gate.name], chroms=CHROMS, inputs=map(gate.raw, samples))
+        verify_matched(matched_folder(gate, split), target=TARGETS[gate.name], chroms=gate.chroms, inputs=map(gate.raw, samples),
+                       converged_at=(4000, 20000) if gate.name == "U1" else None)
     folder.mkdir()
     limit, checks = rules["null_call_rate"]["max"], []
     sizes = {c: int(n) for c, n in pd.read_csv(gate.out / "chrom.sizes", sep="\t", header=None).itertuples(index=False)}
-    if set(sizes) != set(CHROMS):
+    if set(sizes) != set(gate.chroms):
         raise ValueError("chrom.sizes does not hold the chromosomes of the gate")
     boundary = lambda split, tool, track="unified_20kb": schema.read_table(cell_path(gate, split, tool, "boundary.tsv", track), "boundary")
     units = lambda split, tool, track="unified_20kb": schema.read_bed(cell_path(gate, split, tool, "evaluable.bed", track))
     note = lambda check, split, verdict, **detail: checks.append(
         {"check": check, "split": split, "verdict": verdict, "detail": json.dumps(detail, default=float)})
     word = lambda passed: "pass" if passed else "fail"
+
+    if gate.name == "U1":
+        note("chromosomes", "all", "report", **chromosome_record(gate))
 
     # Null call rate and coverage
     for split in gate.queries:
@@ -462,7 +587,7 @@ def evaluate(gate, workers):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["prepare", "caller", "cells", "evaluate"])
+    parser.add_argument("step", choices=["preflight", "prepare", "caller", "cells", "evaluate"])
     parser.add_argument("gate", choices=list(QUERIES))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
     parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
@@ -472,7 +597,9 @@ def main(argv=None):
     gate = Gate(args.gate, args.root, args.archive, args.external)
     gate.check_external()
     print(f"code {clean_commit()}", flush=True)
-    if args.step == "evaluate":
+    if args.step == "preflight":
+        preflight(gate, args.workers)
+    elif args.step == "evaluate":
         evaluate(gate, args.workers)
     else:
         {"prepare": prepare, "caller": caller, "cells": cells}[args.step](gate)

@@ -202,7 +202,7 @@ def test_pilot_fills_every_cell_and_keeps_provenance(runs):
     assert outcomes.loc[("CHESS", "unified_20kb"), "reason"].startswith("the 8000000 bp window")
     assert not list((folder / "calls").glob("CHESS*boundary.tsv"))  # a failure is not zero calls
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["provenance"]["contract_version"] == "1.2.2" and len(manifest["provenance"]["commit"]) == 40
+    assert manifest["provenance"]["contract_version"] == "1.2.3" and len(manifest["provenance"]["commit"]) == 40
     assert manifest["matched_depth"]["depth_unit"] == "cis contacts"
     assert manifest["matched_depth"]["matched_ratio_on_chroms"] <= 1.10
     assert manifest["started"] < manifest["finished"]
@@ -222,6 +222,9 @@ def test_dry_run_prints_the_plan_and_writes_nothing(raw_pair, tmp_path, capsys):
     assert {cell[0] for cell in plan["expected_cells"]} == set(TOOLS)
     assert plan["depth"]["target_cis_contacts"] == 1000
     assert [text.split()[0] for text in plan["will_be_recorded_as_error"]] == ["CHESS:", "SNAP-HiC-Diff", "SNAP-HiC-Diff_1D"]
+    assert plan["depth"]["balance_max_iters"] is None
+    assert main(pilot_arguments(raw_pair, tmp_path / "x", "--dry-run", "--balance-max-iters", "5000")) == 0
+    assert json.loads(capsys.readouterr().out)["depth"]["balance_max_iters"] == 5000
     assert plan["depth"]["depth_match_scope"] == "genome_wide"  # the synthetic genome has one chromosome
     assert not list(tmp_path.iterdir())
 

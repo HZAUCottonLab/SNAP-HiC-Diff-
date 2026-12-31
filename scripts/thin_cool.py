@@ -35,8 +35,9 @@ METHOD = "snap-thin-v1"
 MAX_RELATIVE_ERROR = 0.01
 FIRST_BALANCED_DIAGONAL = 2          # ICE ignores the two diagonals before it
 NAN_GROWTH_CONDITIONAL, NAN_GROWTH_FAIL = 0.02, 0.05
+MAX_ITERS = 500                      # every pipeline but gate U1 of v3.1, which asks for more (contract v1.2.3)
 BALANCE_OPTIONS = ("--mode gw --ignore-diags 2 --mad-max 5 --min-nnz 10 --min-count 0 --tolerance 1e-5 "
-                   "--max-iters 500 --name weight --no-create-weight-link").split()
+                   "--name weight --no-create-weight-link").split()
 
 
 def chrom_seed(sample_id, target_cis, seed, chrom):
@@ -113,13 +114,13 @@ def thin_pixels(uri, chrom, probability, rng, chunk=CHUNK_PIXELS):
                             "count": count[keep].astype("int32")})
 
 
-def balance_command(path, threads, tmpdir):
-    return ["hictk", "balance", "ice", str(path), *BALANCE_OPTIONS, "--threads", str(threads), "--tmpdir", str(tmpdir)]
+def balance_command(path, threads, tmpdir, max_iters=MAX_ITERS):
+    return ["hictk", "balance", "ice", str(path), *BALANCE_OPTIONS, "--max-iters", str(max_iters), "--threads", str(threads), "--tmpdir", str(tmpdir)]
 
 
-def run_balance(path, threads, tmpdir):
+def run_balance(path, threads, tmpdir, max_iters=MAX_ITERS):
     """The balancing of the pipeline and of the background pool, every option spelled out."""
-    done = subprocess.run(balance_command(path, threads, tmpdir), capture_output=True, text=True)
+    done = subprocess.run(balance_command(path, threads, tmpdir, max_iters), capture_output=True, text=True)
     if done.returncode:
         raise RuntimeError(f"hictk balance failed on {Path(path).name}: {done.stderr.strip()[-500:]}")
 

@@ -190,10 +190,17 @@ def prepare_pair(uri_a, uri_b, out_dir, *, chroms=None, target=None, seed=11, re
     return report
 
 
+def converged(uri):
+    """Whether ICE converged on every chromosome of one balanced matrix; a matrix without weights has not."""
+    with cooler.Cooler(str(uri)).open("r") as group:
+        return bool(np.all(group["bins"]["weight"].attrs["converged"])) if "weight" in group["bins"] else False
+
+
 def verify_matched(folder, *, target, chroms, inputs=None, converged_at=None):
     """The record of a finished ``prepare_pair``, or an error. Whoever reads matched matrices later calls this first.
 
-    ``inputs``: the two source URIs. ``converged_at``: a resolution at which ICE must have converged in both matrices.
+    ``inputs``: the two source URIs. ``converged_at``: the resolution, or several, at which ICE must have converged on every
+    chromosome of both matrices.
     """
     folder = Path(folder)
     absent = [name for name in (RECORD, "A.mcool", "B.mcool") if not (folder / name).is_file()]
@@ -211,11 +218,11 @@ def verify_matched(folder, *, target, chroms, inputs=None, converged_at=None):
         wrong.append(f"depth ratio {record['matched_ratio_on_chroms']}")
     if wrong:
         raise ValueError(f"ERROR[MATCHED_DEPTH] {folder}: {'; '.join(wrong)}")
-    for label in "AB" if converged_at else "":
-        with cooler.Cooler(f"{folder}/{label}.mcool::resolutions/{converged_at}").open("r") as group:
-            state = group["bins"]["weight"].attrs["converged"] if "weight" in group["bins"] else False
-        if not np.all(state):
-            raise ValueError(f"ERROR[ICE_NOT_CONVERGED] {folder}/{label}.mcool at {converged_at} bp")
+    failed = [f"{label}.mcool at {resolution} bp"
+              for resolution in ([] if converged_at is None else np.atleast_1d(converged_at)) for label in "AB"
+              if not converged(f"{folder}/{label}.mcool::resolutions/{resolution}")]
+    if failed:
+        raise ValueError(f"ERROR[ICE_NOT_CONVERGED] {folder}: {', '.join(failed)}")
     return record
 
 

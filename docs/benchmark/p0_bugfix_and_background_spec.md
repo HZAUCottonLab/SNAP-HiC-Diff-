@@ -1,6 +1,6 @@
 # P0 修复与背景池规格
 
-- 版本：1.2.2。1.1.0 关闭 Gate 0 审计的 B1–B8（第 11 节）；1.1.1 加入 Meltron 修复、KNN 初筛、顺式深度口径和外部样本登记（第 12 节）。1.1.2 锁定试点前的五项修订（第 13 节）。1.1.3 锁定试点启动设置（第 14 节）。1.1.4 合入 S5 扩展、S6、S7，并绕开两个上游缺陷（第 15 节）。1.1.5 登记找峰器 v3 及其消融（第 16 节）。1.1.6 锁定 v3 的确认方案并修复四个缺陷（第 17 节）。1.1.7 锁定双折合并方式（第 18 节）。1.2.0 登记找峰器 v3.1 及其验证方案（第 19 节）。1.2.1 修订样本对 QC 和门 U2（第 20 节）。1.2.2 修订 A1_auprc 的同分规则并修复四处代码偏差（第 21 节）。前文与后面的章节不一致时，以后面的章节为准。
+- 版本：1.2.3。1.1.0 关闭 Gate 0 审计的 B1–B8（第 11 节）；1.1.1 加入 Meltron 修复、KNN 初筛、顺式深度口径和外部样本登记（第 12 节）。1.1.2 锁定试点前的五项修订（第 13 节）。1.1.3 锁定试点启动设置（第 14 节）。1.1.4 合入 S5 扩展、S6、S7，并绕开两个上游缺陷（第 15 节）。1.1.5 登记找峰器 v3 及其消融（第 16 节）。1.1.6 锁定 v3 的确认方案并修复四个缺陷（第 17 节）。1.1.7 锁定双折合并方式（第 18 节）。1.2.0 登记找峰器 v3.1 及其验证方案（第 19 节）。1.2.1 修订样本对 QC 和门 U2（第 20 节）。1.2.2 修订 A1_auprc 的同分规则并修复四处代码偏差（第 21 节）。1.2.3 规定门 U1 的 ICE 分档、`global_null` 的行数检查和两项预检（第 22 节）。前文与后面的章节不一致时，以后面的章节为准。
 - 基准提交：`a09cc62`；行号均以此为准。
 - 配套契约：`docs/benchmark/benchmark_contract.yaml`。两份文件冲突时以契约为准，并上报天枢。
 - 分工：Codex 按 TDD 实现（先提交失败测试），Antigravity 用自己的脚本审计。
@@ -672,7 +672,7 @@ shell:   ... --sample-units "{input.units}" --exclude-accessions "{params.exclud
 - `NUMERIC_COLUMNS`（`:14`）加入 `tw_statistic`，`REQUIRED_COLUMNS` 随之包含它。
 - 动态 k 只写一处：新建 `scripts/knn_background.py`，函数 `dynamic_k(n, cap=10000)` 返回 `min(cap, max(1000, floor(0.02*n)))`，校验脚本与 `compute_knn_empirical_pvalue.py`（`:235`）共用。整数算法写 `n // 50`，避免浮点误差。
 - `--knn-k`（`:129`）改名 `--knn-k-cap`，值仍取 `config.yaml:88` 的 10000，只作上限。规则文件 `:15`、`:28` 同步改名。
-- `:91` 的检查改为 `valid_knn_rows < dynamic_k(valid_knn_rows, cap)` 时报错，即有效行少于 1,000。N 在 1,000 与 50,000 之间不报错，在审计 JSON 写 `meets_window_minimum: false`。
+- `:91` 的检查改为 `valid_knn_rows < dynamic_k(valid_knn_rows, cap)` 时报错，即有效行少于 1,000。这一下限只用于 `knn` 模式；`global_null` 只要求有效行大于 0（第 22 节）。N 在 1,000 与 50,000 之间不报错，在审计 JSON 写 `meets_window_minimum: false`。
 - 这一步每尺度跑一次，查的是**剔除前**的整个池。剔除后的 N、k 和等级由计算脚本决定，写入 `*.background.json`，以它为准。
 
 **低于下限时**：新增配置 `knn_empirical_pvalue.background_mode`，取 `knn`（默认）或 `global_null`。`knn` 模式下等级为 FAIL 时报 `ERROR[BACKGROUND_FAIL]` 并停止，不写 p 值。`global_null` 时 k 等于全部背景窗口，结果标 `exploratory`，仅供果蝇这类情形。
@@ -1099,3 +1099,13 @@ v2 和其他工具的默认设置、检出、阈值与分数都没有改变。�
 - `cis_depth.py` 先查深度比再均衡，`depth.json` 最后写入，失败时不留矩阵；留出矩阵使用前必须通过核对。
 - 跨方法豁免只接受已登记的编号、物种和方向。
 - 门作业的并行进程数与线程数之积不超过申请核数；两个 shell 驱动脚本提交的作业都按每核 5000 MB 申请内存。
+
+## 22. 1.2.3 的变更
+
+三个门按 1.2.2 首次提交后因技术错误中止，本次修订在任何 v3.1 的零参数、差异调用表或 `verdict.tsv` 出现之前批准。找峰器的常数、通过条件和 QC 上限都没有改变，默认仍为 v2。
+
+- `pair_id` 为 `null` 时是样本对名称；读取样本名或样本对名时不得把 `null`、`NA` 转成缺失值。
+- `validate_knn_background.py` 增加 `--background-mode`。`knn` 模式仍要求有效行不少于 1,000；`global_null` 模式要求有效行大于 0。审计 JSON 增加 `background_mode`、`valid_rows`、`below_knn_floor` 和 `empirical_p_resolution`。
+- 门 U1 的 ICE 上限为 5,000 次；预检仍不收敛时，全部 10 个样本统一排除 chr9 和 chr22。
+- 门 U2 只运行 `primary_deep`；`aux_lowdepth` 因 `NAN_WEIGHT_GROWTH` 维持 `qc_blocked`，不重跑。
+- 门 U1 和 U2 提交前要有同一 commit 的预检记录。新输出目录为 `outputs/v3_1_human_v1_2_3/` 和 `outputs/v3_1_u2_mouse_v1_2_3/`。

@@ -9,7 +9,7 @@ v3.1 only removes peaks of v3: a kept one has the same position, direction and z
 blanked before the smoothing, because that moves the artificial edge instead of removing it. The mask
 reads the weights and insulation of the query alone, never a blacklist or any other evaluation track.
 
-Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.2.
+Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.3.
 """
 import argparse
 from dataclasses import asdict, dataclass, replace
