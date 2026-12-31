@@ -357,11 +357,16 @@ def read_pair(path, pair):
     return frame
 
 
-def final(settings, pairs, rows):
+def write_pools(settings, pairs):
     out = Path(settings["outdir"])
     for scale in SCALES:
         write_table(pd.concat([read_pair(pair_file(out, scale, p), p) for p in pairs], ignore_index=True),
                     pool_file(out, scale))
+
+
+def final(settings, pairs, rows):
+    out = Path(settings["outdir"])
+    write_pools(settings, pairs)
     snakemake(settings, "final", "final", [union_file(out, pair) for pair in pairs])
     from summarize_hc04_a01 import summarize
     summarize(settings, pairs)

@@ -1,0 +1,19 @@
+# Repeats of stage C of the HC04_A01 calibration without some accessions; see docs/hc04_a01_clean_pool.md.
+# The finished run named in config/hc04_a01_d300m.yaml is the source of every upstream file and is only read.
+# `exclusions` lists tables with the columns accession, reason, evidence and decision_date.
+runs:
+  positive_control:            # nothing excluded: must give the files of the finished run again
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_clean_pool_positive_control
+    exclusions: []
+  drop10:
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10
+    exclusions: [config/hc04_a01_excluded_pairs.tsv]
+  drop10_h1410:
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10_h1410
+    exclusions: [config/hc04_a01_excluded_pairs.tsv, config/hc04_a01_excluded_h1410.tsv]
+  size_control:                # scores the pairs of drop10 against pools without 10 random accessions
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10_size_control
+    exclusions: [config/hc04_a01_excluded_pairs.tsv]
+# One draw per seed, taken in this order. A draw removes as many accessions as drop10 does.
+size_control_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+size_control_scales: [w25, w50]
