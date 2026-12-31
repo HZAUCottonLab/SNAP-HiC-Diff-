@@ -1,6 +1,6 @@
 # 新数据：打开全部快速版
 
-默认仍是原程序（`reference`），不改配置就不会用到快速版。新数据要用快速版，在运行所用的配置（`config/config.yaml`，或覆盖它的那份配置）中设置下面四处：
+默认仍是原程序（`reference`），不改配置就不会用到快速版。新数据要用快速版，在 `config/config.yaml` 中逐行修改下面四处。不要把整段粘贴到文件末尾：`meltron:` 会重复出现，后一个会顶掉前一个，这一节的其他设置就丢了，而且不报错。
 
 ```yaml
 outdir: "新的输出目录"          # 必须是新目录，不能沿用原程序或旧版本写过的目录
@@ -13,11 +13,39 @@ meltron:
     backend: banded              # 去掉行首的 # 即可；这一节的其他行保持不变
 ```
 
+也可以不动 `config/config.yaml`，把上面这段单独存成一个文件（例如 `fast.yaml`），启动时用 `--configfile fast.yaml`。Snakemake 会先读 `config/config.yaml`，再只替换这几项。
+
+启动命令与原来相同，必须带 `--use-conda`，因为绝缘分数和其他步骤用的是两个不同的环境：
+
+```bash
+CONDA_OFFLINE=true snakemake --use-conda --conda-prefix "$PWD/.snakemake/conda" --configfile config/config.yaml --cores 4 -- 目标文件
+```
+
 启动之前：
 
 1. 确认没有别的流程在用这个输出目录。一个输出目录只给一个流程用。
 2. 加 `-n` 试运行。目标包含这些步骤时，计划里应当出现规则 `compute_gap_qc_fast`，滑动窗口的命令应当调用 `sliding_window_fast.py`，绝缘分数的命令应当调用 `compute_is_banded.py`。看到 `compute_gap_qc.py`、`sliding_window.py` 或 CWorld 的 Perl 程序作为主程序，说明开关没有生效。
-3. 新的染色体、分辨率或物种，先拿少量样本用两种后端各跑一遍，在计算节点上用 `scripts/compare_numeric_outputs.py` 比较，再全量运行。
+3. 新的染色体、分辨率或物种，先拿少量样本用两种后端各跑一遍，写到两个目录，在计算节点上比较，一致后再全量运行。比较方法见下。
+
+比较缺口质控和滑动窗口：`scripts/compare_numeric_outputs.py` 只提供函数，不能当命令运行。在 `scripts/` 目录里，用 `SNAP-HiC-Diff` 环境的 Python 执行下面这段，应当输出 `0 different {}`，并且文件数通常等于“样本数 × 染色体数 × 尺度数 × 6”（没有窗口的染色体不写 4 个 HDF5 文件，会少一些）：
+
+```bash
+python - 原程序的输出目录 快速版的输出目录 <<'PY'
+import sys
+from pathlib import Path
+from compare_numeric_outputs import compare_files
+old, new = map(Path, sys.argv[1:])
+files = sorted(str(p.relative_to(old)) for p in old.glob("window_scales/*/*/windows/*/*"))
+count, differences = compare_files(old, new, files, sorted({str(Path(f).parent) for f in files}))
+print(count, "files compared,", len(differences), "different", differences)
+PY
+```
+
+比较绝缘分数：
+
+```bash
+python compare_is_backends.py --reference 原程序的输出目录 --candidate 快速版的输出目录 --samples 样本1 样本2
+```
 
 三个开关互不依赖，分别验证过：绝缘分数在第一轮，缺口质控和滑动窗口在第二轮。三个同时打开的完整流程还没有跑过；第一次使用时请留意日志。实际比较过的数据只有 HC04_A01（4 kb）。
 
