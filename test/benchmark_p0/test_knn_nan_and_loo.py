@@ -321,6 +321,57 @@ def test_missing_background_rows_are_counted_and_capped(cli):
     assert done.returncode == 0 and audit["dropped_fraction"] > 0.2 and len(output) == 200
 
 
+def small_background(cli, name, n_rows, n_dropped):
+    """Three pairs of other units with n_dropped incomplete rows. Returns the names of the full and the complete table."""
+    pairs = [("yw1", "yw2"), ("L13_rep1", "L13_rep2"), ("L134_rep1", "L134_rep2")]
+    sizes = [len(own) for own in np.array_split(np.arange(n_rows), len(pairs))]
+    table = pd.concat([metric_frame(n, 50 + i, a, b) for i, (n, (a, b)) in enumerate(zip(sizes, pairs))], ignore_index=True)
+    lost = np.random.default_rng(5).choice(n_rows, n_dropped, replace=False)
+    table.loc[lost[::2], ["tw_statistic", "tw_pvalue"]] = np.nan
+    table.loc[lost[1::2], "SSIM"] = np.nan
+    table.to_csv(cli.root / f"{name}.tsv", sep="\t", index=False)
+    table.drop(index=lost).to_csv(cli.root / f"{name}.complete.tsv", sep="\t", index=False)
+    return f"{name}.tsv", f"{name}.complete.tsv"
+
+
+@pytest.mark.parametrize("n_rows, n_dropped, percent", [(38_629, 8_358, "21.6%"), (2_814, 1_667, "59.2%")])
+def test_a_downsampled_background_scores_on_its_complete_rows(cli, n_rows, n_dropped, percent):
+    """The smallest and the largest share of incomplete rows that stopped gate U1 of the benchmark."""
+    full, complete = small_background(cli, f"deep{n_rows}", n_rows, n_dropped)
+    done, output, audit = cli(f"stopped{n_rows}", background=full, config="global.yaml")
+    assert done.returncode != 0 and output is None and f"{percent} of the background rows are incomplete" in done.stderr
+    done, output, audit = cli(f"scored{n_rows}", "--downsampled-background", background=full, config="global.yaml")
+    assert done.returncode == 0, done.stderr
+    assert (audit["n_rows"], audit["n_dropped"]) == (n_rows, n_dropped) and audit["n_valid"] == n_rows - n_dropped >= 1000
+    assert audit["dropped_fraction"] == pytest.approx(n_dropped / n_rows) and audit["remaining_pairs"] == 3
+    done, expected, _ = cli(f"complete{n_rows}", background=complete, config="global.yaml")
+    assert done.returncode == 0, done.stderr
+    pd.testing.assert_frame_equal(output, expected, check_exact=True)
+
+
+@pytest.mark.parametrize("config", ["config.yaml", "global.yaml"])
+def test_the_downsampled_option_changes_nothing_below_the_cap(cli, config):
+    table = cli.background.copy()
+    kept = np.flatnonzero(~table["sample_a"].eq("HIC008"))
+    table.loc[kept[:900], "tw_statistic"] = np.nan
+    table.to_csv(cli.root / "below_cap.tsv", sep="\t", index=False)
+    runs = [f"{config}.{name}" for name in ("plain", "downsampled")]
+    audits = [cli(name, *options, background="below_cap.tsv", config=config)[2]
+              for name, options in zip(runs, ((), ("--downsampled-background",)))]
+    first, second = ((cli.root / f"out_{name}.tsv").read_bytes() for name in runs)
+    assert first == second and audits[0] == audits[1] and 0 < audits[0]["dropped_fraction"] <= 0.2
+
+
+def test_the_downsampled_option_keeps_the_other_limits(cli):
+    full, _ = small_background(cli, "floor", 2_814, 1_667)
+    done, output, audit = cli("floor", "--downsampled-background", background=full)       # knn mode
+    assert done.returncode != 0 and output is None and "is below the minimum" in done.stderr and audit["tier"] == "FAIL"
+    table = pd.read_csv(cli.root / full, sep="\t").assign(MSE=np.nan)
+    table.to_csv(cli.root / "nothing.tsv", sep="\t", index=False)
+    done, output, _ = cli("nothing", "--downsampled-background", background="nothing.tsv", config="global.yaml")
+    assert done.returncode != 0 and output is None and "no complete background rows" in done.stderr
+
+
 def test_shallow_queries_finish_and_do_not_count_as_dropped_background(cli):
     query = cli.query.copy()
     query.loc[:119, ["tw_statistic", "tw_pvalue"]] = np.nan

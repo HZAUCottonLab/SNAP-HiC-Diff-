@@ -135,6 +135,29 @@ def test_benchmark_mode_plans_calls_without_3dnetmod(plan):
     assert "--knn-k-cap 10000" in text and "--background-mode knn" in text
 
 
+@pytest.mark.parametrize("matched, explicit, passed", [
+    (False, None, False), (True, None, True), (True, False, False), (False, True, True)])
+def test_the_knn_rule_knows_a_downsampled_background(plan, matched, explicit, passed):
+    config = benchmark_config()
+    if matched:
+        config["depth_matching"] |= {"enabled": True, "target_cis_contacts": 110_000_000}
+    if explicit is not None:
+        config["knn_empirical_pvalue"]["downsampled_background"] = explicit
+    target = "results/window_scales/r4000/w125/knn_empirical_pvalue/H1398_vs_L134/H1398_vs_L134_knn_enriched.tsv"
+    code, rules, text = plan(config, target)
+    assert code == 0 and "knn_empirical_pvalue" in rules, text
+    command = text[text.index("compute_knn_empirical_pvalue.py \\"):]
+    assert ("--downsampled-background \\\n" in command) is passed
+    assert '--n-jobs' in command and '--out "results/' in command
+
+
+def test_the_downsampled_setting_must_be_boolean(plan):
+    config = benchmark_config()
+    config["knn_empirical_pvalue"]["downsampled_background"] = "no"
+    code, _, text = plan(config, "all")
+    assert code != 0 and "downsampled_background must be true or false" in text
+
+
 def test_default_mode_plans_3dnetmod_at_4_and_20_kb_only(plan):
     config = repository_config()
     config["locus_heatmap"]["enabled"] = False

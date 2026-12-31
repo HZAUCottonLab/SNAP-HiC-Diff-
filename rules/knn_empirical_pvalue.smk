@@ -12,6 +12,25 @@ def exclusion_units(comparison):
     return ",".join(units_for(read_sample_units(SAMPLE_UNITS_FILE), get_pair_samples(comparison)))
 
 
+def downsampled_background():
+    """Is the background made of downsampled maps? It is when the matrices of this run are.
+
+    Thinned maps leave many windows incomplete, the more the larger the window. The script then records their share
+    instead of stopping above 20%. knn_empirical_pvalue.downsampled_background: true or false overrides this,
+    for a background whose depth differs from that of the run.
+    """
+    value = config["knn_empirical_pvalue"].get("downsampled_background")
+    if value is None:
+        value = config.get("depth_matching", {}).get("enabled", False)
+    if type(value) is not bool:
+        raise ValueError(f"knn_empirical_pvalue.downsampled_background must be true or false, not {value!r}")
+    return value
+
+
+# Empty in a standard run, so its command stays the same and finished results are not run again.
+KNN_BACKGROUND_OPTIONS = "--downsampled-background \\\n            " if downsampled_background() else ""
+
+
 rule validate_knn_background:
     input:
         script=SCRIPT_DIR + "/scripts/validate_knn_background.py",
@@ -85,7 +104,7 @@ rule knn_empirical_pvalue:
             --window-bins {params.window_bins} \
             --step-bins {params.step_bins} \
             --n-jobs {threads} \
-            --out "{output.enriched}" \
+            """ + KNN_BACKGROUND_OPTIONS + r"""--out "{output.enriched}" \
             --log "{log}" \
             > "{log}" 2>&1
         """
