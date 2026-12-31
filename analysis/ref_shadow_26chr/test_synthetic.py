@@ -23,6 +23,11 @@ Test 7  round-2 review regressions A1-A8: CI drawing with pt outside [lo, hi] (n
         the 20 % finite rule, exactly tied s_2 == s_3 (Gram defers to SVD, |dR2| < 1e-12), in-chunk projection,
         native-grid universe, all PAF InDels >= 50 bp + raw-union tiers + max-te locus merge, minimap2 options,
         measured 1-core batched CV throughput (printed)
+        + round-3 B1-B6: metadata-wide preflight / duplicate IDs / PASSED.json digest gate, point status vs
+        ci_status (CI-only unestimable chromosome kept for At-vs-Dt), unified gram_tie (k = 2, 3; straddling
+        [1, 1.01e-8, 9.9e-9] and exact ties, |dR2| < 1e-12), native-grid bins inside the primary Ucv, four tier
+        buckets (100 bp te 0.90 and NaN te -> Bucket 4), projected 16-core formal CV < 2400 s (gate)
+Test 5 also: missing cworld IS of a non-screen non-assembly H sample and an EXPECT_META mismatch fail in preflight
 """
 import hashlib
 import json
@@ -327,7 +332,7 @@ def test6():
                         50, 1)
     check(set(SHADOW_KEYS) <= set(ss) and ss["status"] == UNEST and math.isnan(ss["shadow"]), "empty shadow_summary")
     cb = A.cv_bootstrap([], np.zeros(0, np.int64))
-    check(all(v["status"] == UNEST and math.isnan(v["asym_ci"][0]) for v in cb.values()), "empty cv_bootstrap")
+    check(all(v["boot_status"] == UNEST and math.isnan(v["asym_ci"][0]) for v in cb.values()), "empty cv_bootstrap")
     n = 30
     mk = lambda: dict(rL=np.full(n, np.nan), rO=np.full(n, np.nan), nL=np.zeros(n), nO=np.zeros(n))
     dd, vv = mk(), mk()
@@ -446,6 +451,10 @@ def test6():
     RESULTS["test6"] = dict(status="pass", **res)
 
 
+CV_SCALING_16CORE = 12          # conservative speed-up of the 16-core formal CV over 1 core
+CV_FORMAL_MAX_SEC = 2400        # B6: the self-test certifies the formal CV runtime before run_26chr_formal.sh
+
+
 # ============================================================================= Test 7 (round-2 review regressions)
 def test7():
     import inspect
@@ -494,8 +503,55 @@ def test7():
     # ---- A2: stale PASSED.json removed at start; full sample preflight before the PAF scan
     check(not out_path("selftest", "PASSED.json").exists(), "stale PASSED.json survived the self-test start")
     src = inspect.getsource(RP.main)
-    i_pre, i_scan = src.index("preflight_samples(screen252)"), src.index("_scan_worker")
-    check(i_pre < i_scan and src.index("preflight_static()") < i_scan, "sample preflight runs after the PAF scan")
+    i_pre, i_scan = src.index("preflight_samples(all_meta)"), src.index("_scan_worker")
+    check(src.index("meta_sample_list(md, screen252)") < i_pre < i_scan and src.index("preflight_static()") < i_scan,
+          "sample preflight runs after the PAF scan")
+    # ---- B1: cworld preflight over ALL metadata rows (301 formal), duplicate IDs, EXPECT_META, gate digest
+    check(RC.EXPECT_META == 301, f"EXPECT_META {RC.EXPECT_META}")
+    need = sorted(set(SAMPLES29) | {"L128"})
+    mdx = {s_: {} for s_ in need + ["L900", "H900", "H901"]}
+    old_em = RC.EXPECT_META
+    RC.EXPECT_META = len(mdx)
+    try:
+        allm = RP.meta_sample_list(mdx, ["L900"])
+        check(allm == list(mdx) and "H900" in allm, "meta_sample_list must keep non-screen non-assembly H rows")
+        for bad_md, bad_scr in ((dict(list(mdx.items())[:-1]), ["L900"]), (mdx, ["L999"])):
+            try:
+                RP.meta_sample_list(bad_md, bad_scr)
+                raise AssertionError("meta_sample_list accepted a bad metadata table")
+            except RuntimeError:
+                pass
+    finally:
+        RC.EXPECT_META = old_em
+    dup = tmpd / "meta_dup.tsv"
+    dup.write_text("accession\tx\nL001\t1\nL002\t2\nL001\t3\n")
+    old_meta = RC.META
+    RC.META = dup
+    try:
+        RC.read_metadata()
+        raise AssertionError("duplicate metadata IDs accepted")
+    except RuntimeError as e:
+        check("duplicate" in str(e), f"duplicate message {e}")
+    finally:
+        RC.META = old_meta
+    pp = tmpd / "PASSED_probe.json"
+    cur_src = {f: RP.sha256(os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
+    good_dig = RP.sha256(os.path.join(HERE, "SHA256SUMS"))
+    for dig, ok_ in ((good_dig, True), ("0" * 64, False), (None, False)):
+        pp.write_text(json.dumps(dict(status="pass", source_sha256=cur_src, sha256sums_digest=dig)))
+        try:
+            RP.verify_selftest_gate(pp, HERE)
+            check(ok_, f"gate accepted digest {dig}")
+        except RuntimeError:
+            check(not ok_, "gate rejected the correct SHA256SUMS digest")
+    os.unlink(pp)
+    try:
+        RP.verify_selftest_gate(pp, HERE)
+        raise AssertionError("gate accepted a missing PASSED.json")
+    except RuntimeError:
+        pass
+    check("verify_selftest_gate(" in src, "rs_pipeline.main does not verify the PASSED.json digest")
+    res["B1"] = "metadata-wide preflight + digest gate"
     # ---- A3: zero-margin 2x2 tables -> NaN + unestimable_zero_margin; Haldane only with positive margins
     for cells in ((0, 0, 5, 5), (5, 5, 0, 0), (0, 4, 0, 6), (3, 0, 4, 0)):
         o, st = A.odds_ratio_status(*cells)
@@ -536,14 +592,40 @@ def test7():
     want = float(np.mean(Cb[:, inv].sum(1) < 10))
     check(abs(ss["shadow_boot_unestimable_frac"] - want) < 1e-12 and want > 0.1,
           f"per-replicate n < 10 rule {ss['shadow_boot_unestimable_frac']} vs {want}")
-    check(ss["shadow_ci_status"] == "ok" and ss["status"] == "ok", f"75 % finite is enough {ss['status']}")
+    check(ss["ci_status"] == "ok" and ss["status"] == "ok", f"75 % finite is enough {ss['status']}")
     old = RS.BOOT_MIN_FINITE_FRAC
     RS.BOOT_MIN_FINITE_FRAC = 0.9
     try:
         ss = shadow_summary(R, R * 0.5, Z, Z, np.zeros(10), np.zeros(10), sel, blk2, 400, 11)
     finally:
         RS.BOOT_MIN_FINITE_FRAC = old
-    check(ss["status"] == UNEST and math.isnan(ss["shadow_ci"][0]), "too few finite replicates -> unestimable")
+    # B2: valid point estimate (n = 10, dR2_L = 0.6 > 0.005) concentrated in one block (9 of 10 bins); only the
+    # CI is unestimable -> status ok, finite shadow, ci_status unestimable_ci_low_signal, NaN CI, kept for At/Dt
+    check(ss["status"] == "ok" and np.isfinite(ss["shadow"]) and abs(ss["shadow"] - 0.5) < 1e-12
+          and ss["ci_status"] == RS.UNEST_CI and math.isnan(ss["shadow_ci"][0]) and math.isnan(ss["shadow_ci"][1]),
+          f"CI-only unestimable {ss['status']} {ss['ci_status']} {ss['shadow']} {ss['shadow_ci']}")
+    check(A.point_shadow(ss) == ss["shadow"], "subgenome filter dropped a valid point estimate")
+    pc = {c: 0.5 for c in ("A01", "A02", "A03", "D01", "D02", "D03")}
+    pc["A04"] = A.point_shadow(ss)
+    pc["D04"] = A.point_shadow(dict(status=UNEST, shadow=math.nan, ci_status=UNEST))
+    sgt = A.subgenome_tests(pc)
+    check(sgt["n_At"] == 4 and sgt["n_Dt"] == 3, f"subgenome test retention {sgt}")
+    check(RS.ci_status_of(UNEST, "ok") == UNEST and RS.ci_status_of("ok", "ok") == "ok"
+          and RS.ci_status_of("ok", UNEST) == RS.UNEST_CI, "ci_status_of")
+    bq = dict(delta_fwd_ci=(0.1, 0.2), delta_rev_ci=(0.0, 0.1), asym_ci=(0.05, 0.15), boot_status=UNEST,
+              boot_n_finite=3)
+    f1 = A.cv_ci_fields(dict(status="ok"), bq)
+    check(f1["ci_status"] == RS.UNEST_CI and math.isnan(f1["asym_ci_boot_lo"]), f"cv_ci_fields low-signal {f1}")
+    f2 = A.cv_ci_fields(dict(status="ok"), dict(bq, boot_status="ok"))
+    check(f2["ci_status"] == "ok" and f2["asym_ci_boot_lo"] == 0.05, f"cv_ci_fields ok {f2}")
+    f3 = A.cv_ci_fields(dict(status=UNEST), dict(bq, boot_status="ok"))
+    check(f3["ci_status"] == UNEST and math.isnan(f3["asym_ci_boot_hi"]), f"cv_ci_fields no point {f3}")
+    check(A.cv_ci_fields(dict(status="ok"), None)["ci_status"] == "not_bootstrapped", "cv_ci_fields no bootstrap")
+    check("A.point_shadow(r)" in inspect.getsource(RP.main), "At-vs-Dt filter not on the point estimate")
+    sm = A.summarize_cv([dict(subset="all", mode="excess", q=0.2, **{k: 0.1 for k in (
+        "delta_fwd", "delta_rev", "asym", "fwd_dL", "fwd_dO", "rev_dL", "rev_dO")})])
+    check(sm[0]["status"] == "ok", "summarize_cv point status")
+    res["B2"] = dict(shadow=ss["shadow"], ci_status=ss["ci_status"])
     # ---- A5: exactly tied s_2 == s_3 -> Gram path defers to the SVD; |dR2| < 1e-12; non-tied untouched
     n14 = 14
     Qe = design_basis(n14, np.array([0] * 7 + [1] * 7))
@@ -567,6 +649,39 @@ def test7():
     dm = float(np.max(np.abs(rg - rs_)))
     check(dm < 1e-12, f"tied-spectrum Gram vs SVD max |dR2| = {dm:.3e}")
     res["A5_tied_max_dR2"] = dm
+    # ---- B3: unified gram_tie (truncation-boundary gap OR cutoff straddling), k = 2 (CV) and k = 3 (screen)
+    lam_str = [1.0, 1.01e-8, 9.9e-9, 1e-12, 0.0]
+    lam_tie = [1.0, 0.5, 0.5, 0.5, 0.0]
+    for k_ in (2, 3):
+        for lam in (lam_str, lam_tie):
+            wl = np.array([lam])
+            check(bool(gram_tie(wl, k_)[0]) and bool(gram_tie(wl[:, :k_ + 1], k_)[0]),
+                  f"gram_tie misses {lam} at k={k_}")
+        check(not gram_tie(np.array([[25.0, 9.0, 4.0, 1.0, 0.0]]), k_)[0], f"false tie at k={k_}")
+    check(not gram_tie(np.array([[1.0, 1e-3, 0.0, 0.0]]), 3)[0], "rank-2 window with clean gap flagged at k=3")
+    worst = 0.0
+    for k_ in (2, 3):
+        for lam in (lam_str, lam_tie):
+            Ms3 = []
+            for i in range(12):
+                U_, _ = np.linalg.qr(residualize(Qe, rng.normal(size=(n14, 4))))
+                V_, _ = np.linalg.qr(rng.normal(size=(30, 4)))
+                Ms3.append(U_ @ np.diag(np.sqrt(lam[:4])) @ V_.T)
+            G3 = np.stack([M @ M.T for M in Ms3])
+            Q3, ke3, nfb3 = bases_gram(project_gram(G3, Qe), k_, lambda i: basis_svd(residualize(Qe, Ms3[i]), k_))
+            check(nfb3 == len(Ms3), f"k={k_} {lam[:3]}: {nfb3} of {len(Ms3)} windows sent to the SVD fallback")
+            Y3 = residualize(Qe, rng.normal(size=(n14, len(Ms3))))
+            r3 = r2_obs(Q3, Y3, ke3)
+            d3 = []
+            for i, M in enumerate(Ms3):
+                qd = basis_svd(residualize(Qe, M), k_)[0]
+                d3.append(((qd.T @ Y3[:, i]) ** 2).sum() / (Y3[:, i] @ Y3[:, i]))
+            dm3 = float(np.nanmax(np.abs(r3 - np.array(d3))))
+            check(dm3 < 1e-12, f"k={k_} {lam[:3]} Gram+fallback vs SVD |dR2| = {dm3:.3e}")
+            worst = max(worst, dm3)
+    src_scr = inspect.getsource(A.screen_chrom)
+    check("gram_tie(w[None], k)" in src_scr, "screen_chrom does not use the unified gram_tie")
+    res["B3_max_dR2"] = worst
     # ---- A8: in-chunk slicing + projection == projecting the full stack; CV universe must be pre-sliced
     m29 = 29
     Xr = [rng.binomial(2, 0.3, size=(m29, 40)).astype(float) for _ in range(23)]
@@ -608,26 +723,28 @@ def test7():
     rate = nb_t * len(sp) / dt
     n_valid = 55000
     work = n_valid * RC.N_SPLITS + 2 * n_valid * RC.N_SPLITS_NATIVE
-    est = work / (16 * rate)
+    check(work == 20_350_000, f"formal CV work {work}")
+    est = work / (CV_SCALING_16CORE * rate)          # conservative 12x speed-up on 16 cores
     res["A8_cv_throughput"] = dict(bins_x_splits_per_sec_1core=round(rate, 1), formal_work_bins_x_splits=work,
-                                   est_formal_cv_min_16core=round(est / 60, 2))
+                                   projected_16core_formal_cv_sec=round(est, 1), scaling_16core=CV_SCALING_16CORE)
     print(f"[A8] batched CV throughput {rate:.0f} bins*splits/s on 1 core; formal CV work {work:.3g} "
-          f"bins*splits -> ~{est / 60:.2f} min on 16 cores (N_valid = {n_valid})", flush=True)
+          f"bins*splits -> ~{est:.0f} s on 16 cores at {CV_SCALING_16CORE}x (N_valid = {n_valid})", flush=True)
+    check(est < CV_FORMAL_MAX_SEC, f"B6: projected formal CV {est:.0f} s >= {CV_FORMAL_MAX_SEC} s on 16 cores")
     # ---- A6: native-grid bins use the primary universe
     nb6 = 100
     j6 = np.array([10, 31, 50, 69, 70, 50, 50])
     nbn6 = np.full(7, 100)
     U6 = np.array([40, 41, 42, 43, 44, 45, 46])
-    base6 = np.ones(nb6, bool)
-    base6[45] = False
-    univ6 = np.ones(nb6, bool)
-    univ6[46] = False
-    YL6 = np.ones((29, nb6))
+    in_Ucv6 = np.ones(nb6, bool)
+    in_Ucv6[45] = False                 # e.g. not Layer-0 clean on L128
+    in_Ucv6[46] = False                 # e.g. primary YL / YO NaN or outside the screen252 universe
     YO6 = np.ones((29, 7))
     YO6[0, 2] = np.nan
-    keep6, end6 = RP.native_grid_mask(j6, nbn6, U6, base6, univ6, YL6, YO6)
+    keep6, end6 = RP.native_grid_mask(j6, nbn6, U6, in_Ucv6, YO6)
     check(list(keep6) == [False, True, False, True, False, False, False] and list(end6[:5]) ==
           [True, False, False, False, True], f"native grid mask {keep6} {end6}")
+    check(np.all(in_Ucv6[U6[keep6]]), "B4: kept native-grid bin outside the primary Ucv")
+    check('assert np.all(in_Ucv[Ug])' in inspect.getsource(RP.main), "B4 runtime assertion missing")
     # ---- A7: every PAF InDel >= 50 bp (incl. 2-50 kb); tiers from the raw union; merge keeps max te / dL
     D = np.array([[1000, 1100], [5000, 10000], [20000, 50000], [100000, 160000], [200000, 200040]])
     I = np.array([[300000, 3000, 0, 3000], [400000, 60, 0, 60], [500000, 30, 0, 30]])
@@ -636,14 +753,33 @@ def test7():
           and sorted(pe["L"][pe["kind"] == 1].tolist()) == [60, 3000], f"PAF InDel length bands {pe['L']}")
     gen = Genome({c: 60 * BIN for c in CHROMS})
     ev = lambda s0, L, te: E._table(dict(chrom=[0], s=[s0], e=[s0 + L], L=[L], te=[te], kind=[0], source=[1]))
+    evc = lambda ci_, s0, L, te: E._table(dict(chrom=[ci_], s=[s0], e=[s0 + L], L=[L], te=[te], kind=[0], source=[1]))
     raw = E.concat_events(ev(10 * BIN + 100, 300, 0.0), ev(10 * BIN + 150, 300, 0.30),      # nonTE + chimeric
                           ev(30 * BIN + 100, 300, 0.0), ev(30 * BIN + 120, 300, 0.95),      # nonTE + TE
-                          ev(45 * BIN + 100, 100, 0.95))                                   # short TE (< dL_min)
-    T = E.bin_tiers(raw, gen, w_bins=1, dl_min=200)["tier"]
-    check(T[10] == "Chimeric_PAV" and T[30] == "Tier1_TE_PAV" and T[45] == "Chimeric_PAV",
+                          ev(45 * BIN + 100, 100, 0.95),                                   # short TE (< dL_min)
+                          evc(1, 10 * BIN + 100, 300, 0.0), evc(1, 10 * BIN + 200, 300, math.nan),  # nonTE + NaN te
+                          evc(1, 40 * BIN + 100, 300, math.nan),                           # NaN te alone
+                          evc(2, 30 * BIN + 100, 300, 0.02))                               # clean nonTE
+    TT = E.bin_tiers(raw, gen, w_bins=1, dl_min=200)
+    T = TT["tier"]
+    g1, g2 = gen.off[CHROMS[1]], gen.off[CHROMS[2]]
+    B4 = E.BUCKET4
+    check(T[10] == B4 and T[30] == "Tier1_TE_PAV" and T[45] == B4,
           f"raw-union tiers {T[10]} {T[30]} {T[45]}")
-    check(T[20] == "Tier3_Pure_SNP" and T[14] == "Unassigned" and T[15] == "Unassigned" and T[16] == "Tier3_Pure_SNP",
+    check(T[20] == "Tier3_Pure_SNP" and T[14] == B4 and T[15] == B4 and T[16] == "Tier3_Pure_SNP",
           f"Tier3 +-100 kb {T[14]} {T[15]} {T[16]} {T[20]}")
+    # B5: 100 bp te 0.90 at dL_min 200 -> Bucket 4 (never Tier 1/2/3); NaN te -> Bucket 4 (never Tier 2/3)
+    check(T[45] == B4 and not TT["tier1_broad"][45], "short high-TE event must land in Bucket 4")
+    check(T[g1 + 10] == B4 and T[g1 + 40] == B4 and not TT["tier1_broad"][g1 + 40], f"NaN te {T[g1 + 10]} {T[g1 + 40]}")
+    check(T[g2 + 30] == "Tier2_NonTE_PAV" and T[g2 + 34] == B4 and T[g2 + 36] == "Tier3_Pure_SNP",
+          f"Tier2 / Bucket4 / Tier3 around a clean nonTE event {T[g2 + 30]} {T[g2 + 34]} {T[g2 + 36]}")
+    check(set(T.tolist()) <= set(E.TIER_LABELS), f"labels {set(T.tolist())}")
+    au = E.tier_audit(TT, np.ones(gen.n, bool))
+    check(sum(au[t_] for t_ in E.TIER_LABELS) == gen.n == au["n_total"] and au[B4] > 0, f"tier audit {au}")
+    T20 = E.bin_tiers(raw, gen, w_bins=5, dl_min=50)["tier"]
+    check(T20[45] == "Tier1_TE_PAV" and T20[g1 + 40] == B4, "dL_min 50: the 100 bp TE event is Tier 1, NaN never")
+    check("Chimeric_PAV" not in inspect.getsource(RP.main) and "Unassigned" not in inspect.getsource(E.bin_tiers),
+          "old tier labels remain")
     check(not hasattr(E, "drop_overlapping_source1"), "cross-source dedup still present")
     mg = E.merge_loci(raw)
     m10 = (mg["s"] < 11 * BIN) & (mg["e"] > 10 * BIN)
@@ -661,6 +797,7 @@ E2E_INS = {"A01": 2_500_123, "D01": 1_800_456}
 E2E_DEL = {"A01": 4_000_000, "D01": 3_000_000}
 E2E_BIGDEL = {"A01": 3_500_000, "D01": 2_200_000}
 E2E_EXTRA_L = ["L211", "L251", "L282"] + [f"L5{i:02d}" for i in range(40)]
+E2E_EXTRA_H = ["H900", "H901"]      # metadata rows that are neither screen samples nor assemblies (cworld IS only)
 
 
 def _cigar(tlen, events):
@@ -694,7 +831,7 @@ def build_e2e(root, rng):
     _write_lines(D["raw"] / "l128.fai", [f"HC04_{c}\t{L}\t0\t60\t61" for c, L in E2E_LEN.items()]
                  + ["scaffold_9\t50000\t0\t60\t61"])
     md = ["accession\tgroup\tin34\tcis_M\tshort_frac_lt20kb\ttrans_frac\tdup_frac\tmain_flowcell\tflowcells"]
-    for s in vcf_samples + ["L128"]:
+    for s in vcf_samples + ["L128"] + E2E_EXTRA_H:
         md.append(f"{s}\t{s[0]}\t0\t{rng.uniform(50, 200):.3f}\t{rng.uniform(.1, .3):.4f}\t{rng.uniform(.05, .2):.4f}"
                   f"\t{rng.uniform(.1, .3):.4f}\tFC1\tFC1")
     _write_lines(D["chk"] / "metadata301.tsv", md)
@@ -728,7 +865,7 @@ def build_e2e(root, rng):
             for k in causal[c]:
                 v = v + 1.2 * (geno[c][1][k, si[s]] - 1.0) * (np.abs(b - (geno[c][0][k] - 1) // BIN) <= 1)
         return v + rng.normal(0, 0.25, len(t))
-    for s in sorted(set(vcf_samples) | {"L128"}):
+    for s in sorted(set(vcf_samples) | {"L128"} | set(E2E_EXTRA_H)):
         (D["cworld"] / s).mkdir(exist_ok=True)
         for c in ch:
             n4 = -(-E2E_LEN[c] // 4000)
@@ -827,7 +964,7 @@ def build_e2e(root, rng):
     np.savez(D["chk"] / "is301.npz", X=X, S=np.array(vcf_samples))
     cfg = dict(CHROMS=ch, NPERM_SCREEN=50, NPERM_EVAL=100, NBOOT=100, N_SPLITS=20, N_SPLITS_NATIVE=8, CV_NBOOT=50,
                BRIDGE_EXPECT=None, EXPECT_SCREEN=[14 + len(E2E_EXTRA_L), len(E2E_EXTRA_L), len(E2E_EXTRA_L) - 3],
-               E2E_TEST=True, EXTRA_READ_ONLY=[str(I)],
+               EXPECT_META=len(vcf_samples) + 1 + len(E2E_EXTRA_H), E2E_TEST=True, EXTRA_READ_ONLY=[str(I)],
                CWORLD=str(D["cworld"]), FEAT_TAD=str(D["tad"]), S1_CHAIN=str(D["chain"]),
                PAF_CACHE_RO=str(I / "paf_cache_absent"), LEGACY_JSON=str(I / "legacy_absent.json"), CHK=str(D["chk"]),
                META=str(D["chk"] / "metadata301.tsv"), SNP_VCF_DIR=str(D["snp"]), STAGE0=str(D["stage0"]),
@@ -877,6 +1014,21 @@ def test5():
     check(pr.returncode != 0 and "preflight" in pr.stderr and cw.name in pr.stderr, f"IS preflight: {pr.stderr[-600:]}")
     check("[paf_scan]" not in pr.stdout and "[preflight_static]" in pr.stdout, "sample preflight ran after the PAF scan")
     check(not (out / "SUCCESS.json").exists(), "SUCCESS.json written by a failed run")
+    # B1 negative: cworld IS of a non-screen, non-assembly H metadata sample missing -> preflight failure
+    cwh = Path(cfg["CWORLD"]) / "H901" / "H901__HC04_D01--is120001--nt0--ids64001--ss1--immean.insulation"
+    hidh = cwh.with_name(cwh.name + f".hidden_{os.getpid()}")
+    os.replace(cwh, hidh)
+    try:
+        pr, out = _run_pipeline(root, cfg, "neg_is_H", timeout=300)
+    finally:
+        os.replace(hidh, cwh)
+    check(pr.returncode != 0 and "preflight" in pr.stderr and cwh.name in pr.stderr,
+          f"H-sample IS preflight: {pr.stderr[-600:]}")
+    check("[paf_scan]" not in pr.stdout and not (out / "SUCCESS.json").exists(), "H-sample preflight too late")
+    # B1 negative: metadata row count != EXPECT_META
+    pr, out = _run_pipeline(root, dict(cfg, EXPECT_META=cfg["EXPECT_META"] + 1), "neg_meta", timeout=300)
+    check(pr.returncode != 0 and "EXPECT" in pr.stderr.upper() and not (out / "SUCCESS.json").exists(),
+          f"EXPECT_META mismatch accepted: {pr.stderr[-600:]}")
     # positive run
     t = time.time()
     pr, out = _run_pipeline(root, cfg, "pos")
@@ -909,6 +1061,27 @@ def test5():
         check(gi["n_native_bins_mapped"] > 100 and gi["n_native_end_masked"] > 0 and gi["n_cv_bins"] > 10
               and gi["n_splits"] == cfg["N_SPLITS_NATIVE"], f"native grid {g} {gi}")
     check(set(tel.get("cv_throughput", {})) >= {"primary"} | set(CANONICAL_GRIDS), f"cv_throughput {tel}")
+    pf = tel.get("preflight", {})
+    check(pf.get("n_cworld") == cfg["EXPECT_META"] * len(cfg["CHROMS"]) and pf.get("n_native") == 30 * len(cfg["CHROMS"])
+          and pf.get("n_paf") == 29, f"B1 preflight counts {pf}")
+    for g in CANONICAL_GRIDS:                                       # B4
+        gi = summ["cv"]["native_grid"][g]
+        check(gi.get("all_kept_in_primary_Ucv") is True and "n_not_in_primary_Ucv" in gi, f"B4 native grid {g} {gi}")
+    rows2 = [l.rstrip("\n").split("\t") for l in open(out / "table2_multithreshold_bidirectional.tsv")]
+    h2 = {h: i for i, h in enumerate(rows2[0])}
+    check("ci_status" in h2, "B2: table2 lacks ci_status")
+    cvr = [r for r in rows2[1:] if r[h2["section"]] in ("split_half_cv", "grid_native_cv")]
+    check(cvr and all(r[h2["ci_status"]] in ("ok", "unestimable_ci_low_signal", "unestimable_low_signal",
+                                             "not_bootstrapped") for r in cvr), "B2: CV rows lack ci_status")
+    hp = open(out / "perchrom_shadow.tsv").readline().rstrip("\n").split("\t")
+    check("ci_status" in hp and "status" in hp, "B2: perchrom table lacks ci_status")
+    rows3 = [l.rstrip("\n").split("\t") for l in open(out / "table3_te_3tier_decomposition.tsv")]
+    h3 = {h: i for i, h in enumerate(rows3[0])}
+    aud = [r for r in rows3[1:] if r[h3["section"]] == "tier_audit"]
+    check(len(aud) == 8 and all(sum(int(r[h3[t_]]) for t_ in E.TIER_LABELS) == int(r[h3["n_total"]]) for r in aud),
+          f"B5: tier audit rows {len(aud)}")
+    check(not any(r[h3["tier"]] == E.BUCKET4 for r in rows3[1:] if r[h3["section"]] in ("enrichment", "tier_shadow")
+                  and "tier" in h3), "B5: Bucket 4 entered the Tier 1/2/3 contrasts")
     hdr1 = open(out / "table1_26chr_summary.tsv").readline().rstrip("\n").split("\t")
     for k in ("ctrlA_n_fwd_mapped", "ctrlA_n_both_mapped", "ctrlA_pct_exact_of_fwd_median"):
         check(k in hdr1, f"table1 lacks {k}")
@@ -952,9 +1125,15 @@ def main():
            for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
     sums = os.path.join(HERE, "SHA256SUMS")
     sums_digest = hashlib.sha256(open(sums, "rb").read()).hexdigest() if os.path.exists(sums) else None
+    import resource
+    thr = (RESULTS.get("test7") or {}).get("A8_cv_throughput") or {}
+    peak_kb = max(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
     rec = dict(status="pass" if not fails else "fail", failed=fails, results=RESULTS, wall_sec=round(time.time() - t0, 1),
                source_sha256=src, sha256sums_digest=sums_digest, numpy=np.__version__,
-               time=time.strftime("%Y-%m-%d %H:%M:%S"))
+               cv_bins_x_splits_per_sec_1core=thr.get("bins_x_splits_per_sec_1core"),
+               projected_16core_formal_cv_sec=thr.get("projected_16core_formal_cv_sec"),
+               projected_16core_formal_cv_limit_sec=CV_FORMAL_MAX_SEC, peak_rss_mb=round(peak_kb / 1024, 1),
+               host=os.uname().nodename, time=time.strftime("%Y-%m-%d %H:%M:%S"))
     p = out_path("selftest", "PASSED.json" if not fails else f"FAILED_{os.getpid()}.json")
     tmp = str(p) + f".tmp.{os.getpid()}"
     with open(tmp, "w") as f:

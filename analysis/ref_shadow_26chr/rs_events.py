@@ -523,11 +523,15 @@ def _window(genome, x, w, op):
 
 
 def _te_eff(ev):
-    """Per-event TE fraction used for the tier masks: max(te, te_max) (merged rows keep their highest member).
-    NaN (only possible for stage-0 clusters with an unparsable value; minimap2 failures raise) counts as
-    'unknown' = 0.5: >= 0.10 and < 0.80, i.e. Chimeric, never Tier1 or Tier2."""
-    te = np.fmax(np.asarray(ev["te"], float), np.asarray(ev["te_max"], float))
-    return np.where(np.isfinite(te), te, 0.5)
+    """Per-event TE fraction used for the tier masks: fmax(te, te_max) (merged rows keep their highest member).
+    NaN (unknown: no finite te on any member) is KEPT as NaN: it never qualifies for Tier1 / Tier1_broad /
+    Tier2 (finite te required) and it blocks Tier2 like a te >= 0.10 event, so such bins land in Bucket 4."""
+    return np.fmax(np.asarray(ev["te"], float), np.asarray(ev["te_max"], float))
+
+
+TIER1, TIER2, TIER3 = "Tier1_TE_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP"
+BUCKET4 = "Bucket4_Chimeric_or_Subthreshold_SV"
+TIER_LABELS = (TIER1, TIER2, TIER3, BUCKET4)
 
 
 def _paint_any(ev, genome, m, w_bp):
@@ -545,39 +549,46 @@ def _paint_any(ev, genome, m, w_bp):
     return np.bincount(b, minlength=genome.n).astype(float)[:genome.n]
 
 
-def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, summary_ev=None):
-    """Strictly exclusive tiers per L128 bin with exact two-sided painting, computed directly from `ev` = the
-    UNMERGED raw union of every qualifying event (clusters.tsv + all per-assembly PAF >= 50 bp + PASS PAV VCF
-    >= 50 bp); no event is dropped by cross-source dedup.  W = w_bins * 20 kb, W_t3 = w_t3_bins * 20 kb:
-      has_TE_min      +-W    L >= dl_min and te >= 0.80
-      has_TE_broad    +-W    L >= dl_min and te >= 0.50
-      has_any_TE_chim +-W    L >= 50     and te >= 0.10   (any source)
-      has_nonTE_min   +-W    L >= dl_min and te <  0.10
-      has_any_SV_50   +-W_t3 L >= 50     (any te)
-    Tier1 = has_TE_min; Chimeric = !Tier1 & has_any_TE_chim; Tier2 = !Tier1 & !has_any_TE_chim & has_nonTE_min;
-    Tier3 = !has_any_SV_50; everything else Unassigned.  max_dl from `ev`; sum_dl from `summary_ev` (the
-    same-locus merged table, merge_loci; defaults to ev) so one event seen by several sources counts once."""
+def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, summary_ev=None, te_cut=0.80):
+    """Four mutually exclusive, exhaustive buckets per L128 bin (exact two-sided painting), computed from `ev` =
+    the UNMERGED raw union of every qualifying event (clusters.tsv + all per-assembly PAF >= 50 bp + PASS PAV
+    >= 50 bp; no cross-source dedup).  W_prox = w_bins * 20 kb, W_t3 = max(W_prox, w_t3_bins * 20 kb = 100 kb);
+    te = fmax(te, te_max), NaN = unknown.
+      1) Tier1_TE_PAV     +-W_prox overlaps >= 1 event with dL >= dL_min and finite te >= te_cut (0.80;
+                          Tier1_broad: 0.50).
+      2) Tier3_Pure_SNP   +-W_t3 overlaps ZERO events with dL >= 50 (any te, NaN included).
+      3) Tier2_NonTE_PAV  not 1, not 2, +-W_prox overlaps >= 1 event with dL >= dL_min and finite te < 0.10 AND
+                          ZERO events with dL >= 50 and (te >= 0.10 or te NaN).
+      4) Bucket4_Chimeric_or_Subthreshold_SV  every other bin: chimeric 0.10 <= te < te_cut at dL >= dL_min,
+                          only short 50 <= dL < dL_min SVs within +-W_prox (whatever their te, e.g. 100 bp
+                          te 0.90 at dL_min 200), SVs only at W_prox..100 kb, or NaN te.  Reported in the tier
+                          audit, excluded from the Tier 1/2/3 OR / shadow contrasts.
+    max_dl from `ev`; sum_dl from `summary_ev` (the merge_loci table; defaults to ev)."""
     tef = _te_eff(ev)
+    fin = np.isfinite(tef)
     L = ev["L"]
     any50 = L >= 50
     W = int(w_bins) * BIN
-    masks = dict(te_min=(L >= dl_min) & (tef >= 0.80),
-                 te_broad=(L >= dl_min) & (tef >= 0.50),
-                 any_te_chim50=any50 & (tef >= 0.10),
-                 nonte_min=(L >= dl_min) & (tef < 0.10))
+    Wt3 = max(int(w_bins), int(w_t3_bins)) * BIN
+    with np.errstate(invalid="ignore"):
+        masks = dict(te_min=(L >= dl_min) & fin & (tef >= te_cut),
+                     te_broad=(L >= dl_min) & fin & (tef >= 0.50),
+                     te_or_nan50=any50 & (~fin | (tef >= 0.10)),
+                     nonte_min=(L >= dl_min) & fin & (tef < 0.10))
     cnt = {k: _paint_any(ev, genome, m, W) for k, m in masks.items()}
-    cnt["any_sv50"] = _paint_any(ev, genome, any50, int(w_t3_bins) * BIN)
+    cnt["any_sv50"] = _paint_any(ev, genome, any50, Wt3)
     t1 = cnt["te_min"] > 0
-    chim = ~t1 & (cnt["any_te_chim50"] > 0)
-    t2 = ~t1 & ~chim & (cnt["nonte_min"] > 0)
-    t3 = cnt["any_sv50"] == 0
-    tier = np.full(genome.n, "Unassigned", dtype=object)
-    tier[t3] = "Tier3_Pure_SNP"
-    tier[t2] = "Tier2_NonTE_PAV"
-    tier[chim] = "Chimeric_PAV"
-    tier[t1] = "Tier1_TE_PAV"
-    if (t1 & t3).any() or (t2 & t3).any() or (chim & t3).any():
-        raise AssertionError("tier exclusivity violated (W must not exceed W_t3)")
+    t3 = ~t1 & (cnt["any_sv50"] == 0)
+    t2 = ~t1 & ~t3 & (cnt["nonte_min"] > 0) & (cnt["te_or_nan50"] == 0)
+    b4 = ~t1 & ~t3 & ~t2
+    tier = np.full(genome.n, BUCKET4, dtype=object)
+    tier[t3] = TIER3
+    tier[t2] = TIER2
+    tier[t1] = TIER1
+    if (t1 & (cnt["any_sv50"] == 0)).any():
+        raise AssertionError("tier exclusivity violated (W_prox must not exceed W_t3)")
+    if int(t1.sum() + t2.sum() + t3.sum() + b4.sum()) != genome.n:
+        raise AssertionError("tier buckets are not exhaustive / exclusive")
     broad = cnt["te_broad"] > 0
     b, r = paint(ev, genome, any50, W)
     mx = np.zeros(genome.n)
@@ -586,3 +597,13 @@ def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, summary_ev=None):
     bs, rs = paint(S, genome, S["L"] >= 50, W)
     sm = np.bincount(bs, weights=S["L"][rs].astype(float), minlength=genome.n)[:genome.n]
     return dict(tier=tier, tier1_broad=broad, max_dl=mx, sum_dl=sm, counts=cnt)
+
+
+def tier_audit(T, mask):
+    """Bucket counts over the bins in `mask` (e.g. Layer-0 clean); asserts sum == mask.sum()."""
+    lab = T["tier"][np.asarray(mask, bool)]
+    out = {t: int((lab == t).sum()) for t in TIER_LABELS}
+    out["n_total"] = int(len(lab))
+    if sum(out[t] for t in TIER_LABELS) != out["n_total"]:
+        raise AssertionError(f"tier audit: buckets {out} do not sum to N")
+    return out

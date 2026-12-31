@@ -1,7 +1,7 @@
 {
- "created": "2026-12-31T22:25:51",
+ "created": "2026-12-31T22:47:25",
  "branch": "Nuturetree/ref-shadow-26chr",
- "base_commit": "f67934279d2f034724917090c98c446bd373225f",
+ "base_commit": "a28976a9d379126481806f9d2460d01a063ce65f",
  "python": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python",
  "python_version": "3.12.13",
  "minimap2": {
@@ -312,20 +312,20 @@
   }
  },
  "sha256": {
-  "SPEC.md": "fffe44f801e0b1ff60e166dacbcbf74e59f7019f1ecae071869f9994d9b73010",
+  "SPEC.md": "ed06ea1b56c8dfbe002b2b8a84bceff360aa9efce8c84f670150ec4821bbf2b8",
   "make_provenance.py": "4fdc2d819671237367052cc2ade7114507a15d10b917d8d7524bcbdab1d10937",
-  "rs_analysis.py": "09484160a9c23af2aaaa2a16034839d789c52fc645740c99bee4367fe176378d",
+  "rs_analysis.py": "6b845f107113f863cdf87c1ee4e293b9e25acbf4530e699687d693b368ba3200",
   "rs_bridge.py": "1aad8f806def964333b398d97c30e9c32ffe9c3345824ddb0deedced0499a316",
-  "rs_common.py": "7913a6a10bba58104487f57a5c9d2fbe2cf427617b9abce68c0def92042d45e5",
-  "rs_events.py": "16cadd05301789c9685fd5e8130954e1a60f64ec9273f64456b2a2dbb5c822f3",
-  "rs_figures.py": "ad864e24be8e0b73c6f23dc2ea606364bc02dc5aa5b9c12a2a6b264d99d10d80",
+  "rs_common.py": "1cd0a62aa105382760c473fb209b3fd70a5759c285123a798587aeddf8325360",
+  "rs_events.py": "071122dc34fd25cab81afd803e27e87fb21aeef08353761af0f543f39c232d26",
+  "rs_figures.py": "d0b1233a7538f159bb71e9b8c7d2fa85b44dd192e82f99bca94e58ee57f7ad7e",
   "rs_geno.py": "12227c708008c905b6dbdd15c4f3a4d5b2ab7dd7018d907cfe09225f1087f69a",
   "rs_liftover.py": "fd037068490fb448871f02911a60061b1e1a7b30a232c0bc4f4df5b7db6c58e8",
-  "rs_pipeline.py": "5105c87f3a01f2ae5b6d9ff13a8c2ee8dfc7fe8a3154bf95189a58317e1b11c9",
-  "rs_report.py": "2fdefcccc585374021aafe37821fe0ae4861a72f1fff74637591d6381b3348fe",
-  "rs_stats.py": "98f3c6064602b505b11de6ebfb66aca291c125e0185d93842006da6b72ae2f9c",
-  "run_26chr_formal.sh": "20454dbf60930b247ef0e547ae89f7bb1c8485f9ff8449c4dd5b3a340fc3705e",
-  "run_selftest.sh": "3ede727577a5bc5aece0910460bf54696a334cfa7f19277988464d4111820757",
-  "test_synthetic.py": "b65eb58b9d65023f950f570427b2c658ed7f4c4bb298f7f41826b41f62ddeb09"
+  "rs_pipeline.py": "b19f673df0a452c27a0c2be7005fc17a0bec0e2b27a93903d213ebf4d01c28c3",
+  "rs_report.py": "42e64041c38b7f34dd0e341343709d5410f992ec143f158dcf37734e481b6a64",
+  "rs_stats.py": "b069fa85fbdee4e6d7ffc8477d6aa945b09217b627fc219d53cab30e91d35d5c",
+  "run_26chr_formal.sh": "f600eba87408690817acc9cfd5f5b3c5014a28f8d862d89bbef6868067842fca",
+  "run_selftest.sh": "a481c105736f80ca10042d1d08a1eecca357d146d1196dcea23101c8669fb43d",
+  "test_synthetic.py": "237ef2dc8825363290f62e30418402f9c5e325945e22da3fda12410925df09cd"
  }
 }

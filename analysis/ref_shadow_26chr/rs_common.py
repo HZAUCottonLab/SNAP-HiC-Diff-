@@ -91,6 +91,7 @@ READ_ONLY_ROOTS = [HOME / "biodata", HOME / "project/PanTE/pan3d_stage0", HOME /
 
 # legacy A01 bridge expectation (dual_coord_29samples.json, 29_T29); None = not applicable (synthetic runs)
 BRIDGE_EXPECT = dict(n=426, attenuation=0.816293, tol=1e-6)
+EXPECT_META = 301                  # rows (unique accessions) of metadata301.tsv; cworld IS checked for all
 EXPECT_SCREEN = (266, 252, 249)   # L in the SNP VCF, minus the 14 L assemblies, minus SCREEN_SENS_DROP
 CV_NBOOT = 200
 E2E_TEST = False
@@ -101,7 +102,7 @@ E2E_TEST = False
 _PATH_KEYS = {"CWORLD", "FEAT_TAD", "S1_CHAIN", "PAF_CACHE_RO", "LEGACY_JSON", "CHK", "META", "SNP_VCF_DIR",
               "STAGE0", "CLUSTERS", "REARR_LD", "INV_BED", "TRA_BED", "PAV_VCF", "TE_DIR", "TE_LIB", "L128_FAI"}
 _VALUE_KEYS = {"CHROMS", "NPERM_SCREEN", "NPERM_EVAL", "NBOOT", "N_SPLITS", "N_SPLITS_NATIVE", "CV_NBOOT",
-               "BRIDGE_EXPECT", "EXPECT_SCREEN", "E2E_TEST"}
+               "BRIDGE_EXPECT", "EXPECT_SCREEN", "EXPECT_META", "E2E_TEST"}
 CONFIG_PATH = os.environ.get("RS_CONFIG")
 if CONFIG_PATH:
     import json as _json
@@ -328,11 +329,16 @@ def native_path(sample, chrom):
 
 
 def read_metadata():
+    """metadata301.tsv as {accession: row}; duplicate accession IDs are an error (never silently overwritten)."""
     md = {}
     with open(META) as f:
         hdr = f.readline().rstrip("\n").split("\t")
         for line in f:
+            if not line.strip():
+                continue
             a = line.rstrip("\n").split("\t")
+            if a[0] in md:
+                raise RuntimeError(f"metadata: duplicate sample ID {a[0]} in {META}")
             md[a[0]] = dict(zip(hdr, a))
     return md
 

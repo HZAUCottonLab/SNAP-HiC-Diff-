@@ -14,7 +14,7 @@ from rs_common import (BIN, BLOCK_BINS, BP_FLANK_BINS, K_LOCAL, K_SCREEN, MAP_MI
 from rs_stats import SHADOW_MIN_DR2, SHADOW_MIN_N, UNEST, boot_ci, boot_ratio, cv_valid_mask
 from rs_stats import (REL_DECISIVE, basis_svd, bases_gram, block_counts, design_basis, directional, empirical_q,
                       exact_perm_expect, gram_tie, half_stats, make_perms, pct, project_gram, r2_obs, r2_perm, residualize,
-                      shadow_summary, stratified_splits, wmedian)
+                      shadow_summary, stratified_splits, wmedian, UNEST_CI, ci_status_of)
 
 
 # ----------------------------------------------------------------------------- Layer 0
@@ -105,7 +105,7 @@ def screen_chrom(Gs, lo, hi, Y, ok, Q0, perms, k=K_SCREEN, min_snp=MIN_SNP_SCREE
             continue
         Gp = project_gram(Gw[None], Q0)[0]
         Gp = 0.5 * (Gp + Gp.T)
-        kx = min(k + 1, n)                    # one extra eigenvalue for the spectral-gap tie test
+        kx = min(k + 1, n)                    # top k + 1 eigenvalues: all that the unified gram_tie veto reads
         w, v = scipy.linalg.eigh(Gp, subset_by_index=[n - kx, n - 1])
         w, v = w[::-1], v[:, ::-1]
         wk = w[:k]
@@ -365,7 +365,7 @@ def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
     blk = np.asarray(blk)
     if len(blk) == 0 or not vecs:
         return {q: dict(delta_fwd_ci=(math.nan, math.nan), delta_rev_ci=(math.nan, math.nan),
-                        asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), status=UNEST) for q in CV_QS}
+                        asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), boot_status=UNEST) for q in CV_QS}
     rng = np.random.default_rng(seed)
     C, inv = block_counts(blk, nboot, rng)
     W = C[:, inv]
@@ -381,7 +381,7 @@ def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
         V = [v for v in vecs if v["q"] == q]
         if not V:
             out[q] = dict(delta_fwd_ci=(math.nan, math.nan), delta_rev_ci=(math.nan, math.nan),
-                          asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), status=UNEST)
+                          asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), boot_status=UNEST)
             continue
         acc = []
         for v in V:
@@ -396,9 +396,11 @@ def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
         cf, sf, _ = boot_ci(m[0], nboot)
         cr, sr, _ = boot_ci(m[1], nboot)
         ca, sa, na = boot_ci(m[2], nboot)
+        # boot_status: >= 20 % finite replicates for fwd, rev and asym; combined with the CV point-estimate
+        # status of each summary row by cv_ci_fields (ci_status)
         out[q] = dict(delta_fwd_ci=cf, delta_rev_ci=cr, asym_ci=ca, n_evals=len(V), nboot=int(nboot),
                       boot_unestimable_frac=float(np.mean(~fin)), boot_n_finite=na,
-                      status="ok" if (sf == "ok" and sr == "ok" and sa == "ok") else UNEST)
+                      boot_status="ok" if (sf == "ok" and sr == "ok" and sa == "ok") else UNEST)
     return out
 
 
@@ -420,12 +422,38 @@ def summarize_cv(rows):
         a = np.array([r["asym"] for r in rr], float)
         a = a[np.isfinite(a)]
         rec["frac_asym_gt0"] = float(np.mean(a > 0)) if len(a) else math.nan
+        rec["status"] = "ok" if np.isfinite(rec["asym_mean"]) else UNEST     # CV point estimate (mean asym)
         out.append(rec)
     return out
 
 
+def cv_ci_fields(row, boot):
+    """Bootstrap CI columns + ci_status for one CV summary row.  boot: cv_bootstrap()[q] or None (no bootstrap
+    for that subset / mode -> ci_status 'not_bootstrapped').  The point-estimate `status` is never changed."""
+    out = {}
+    keys = ("delta_fwd_ci", "delta_rev_ci", "asym_ci")
+    if boot is None:
+        for k in keys:
+            out[k + "_boot_lo"] = out[k + "_boot_hi"] = math.nan
+        out["ci_status"] = "not_bootstrapped" if row["status"] == "ok" else UNEST
+        return out
+    out["ci_status"] = ci_status_of(row["status"], boot["boot_status"])
+    for k in keys:
+        lo, hi = boot[k] if out["ci_status"] == "ok" else (math.nan, math.nan)
+        out[k + "_boot_lo"], out[k + "_boot_hi"] = lo, hi
+    out["boot_n_finite"] = boot.get("boot_n_finite", 0)
+    return out
+
+
+def point_shadow(r):
+    """Per-chromosome value entering the At-vs-Dt tests: gated on the POINT estimate only (status ok and finite
+    shadow); a CI-unestimable chromosome (ci_status 'unestimable_ci_low_signal') is retained."""
+    v = r.get("shadow", math.nan)
+    return float(v) if (r.get("status") == "ok" and v is not None and np.isfinite(v)) else math.nan
+
+
 # ----------------------------------------------------------------------------- TE tiers
-TIER_ORDER = ["Tier1_TE_PAV", "Chimeric_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP", "Unassigned"]
+TIER_ORDER = ["Tier1_TE_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP", "Bucket4_Chimeric_or_Subthreshold_SV"]
 LEN_STRATA = [(50, 200), (200, 1000), (1000, 5000), (5000, math.inf)]
 
 

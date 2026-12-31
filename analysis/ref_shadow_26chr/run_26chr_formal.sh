@@ -30,10 +30,10 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
   PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 MPLBACKEND=Agg MPLCONFIGDIR="$MPLDIR" \
   RS_OUT_ROOT="$OUT" RS_MINIMAP2=/share/software/app/arm/minimap2/2.28/bin/minimap2 \
   RS_ZSTD=/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/zstd \
-  timeout --signal=TERM --kill-after=60 5400 "$PY" -s rs_pipeline.py --threads 16 --out formal_v1 || rc=$?
+  timeout --signal=TERM --kill-after=60 5340 "$PY" -s rs_pipeline.py --threads 16 --out formal_v1 || rc=$?
 rm -rf "$MPLDIR"
 if [ "$rc" -eq 124 ]; then
-  echo "STOPPED: the limit of 5400 s was reached" >&2
+  echo "STOPPED: the limit of 5340 s was reached (hard kill at 5400 s = 24.00 core-hours on 16 cores)" >&2
 elif [ "$rc" -eq 137 ]; then
   echo "STOPPED: killed (exit code 137): out of memory, or still running 60 s after the limit" >&2
 fi

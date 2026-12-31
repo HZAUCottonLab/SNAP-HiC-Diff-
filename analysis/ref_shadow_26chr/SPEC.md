@@ -103,11 +103,18 @@ other path and every read-only root). Constants are in `rs_common.py` and are pa
 * Source 2: PAV VCF, FILTER PASS, max |ΔL| ≥ 50, L call rate ≥ 0.8, 0.01 ≤ AF(L) ≤ 0.99, minus overlaps with
   Source 1 (same rule). Deletion te = L128 GFF overlap; insertion te = minimap2 (2.28 ARM, `-c -N 50 -k 11
   -w 5`) coverage of the ALT sequence by TElib hits, temp files `OUT/tmp/pav_alt_<pid>_<time>.*`.
-  NaN te (unknown) counts as 0.10 ≤ te < 0.80 (blocks T2/T3).
-* Tiers per L128 bin (W ±100 kb = ±5 bins primary, ±20 kb = ±1 bin; ΔL_min 200 primary, 50):
-  T1 = any event ΔL ≥ ΔL_min with te ≥ 0.8; Chimeric = not T1, any event ≥ 50 bp with 0.10 ≤ te < 0.80;
-  T2 = not T1/Chimeric, no event with te ≥ 0.10, ≥ 1 event te < 0.10 with ΔL ≥ ΔL_min;
-  T3 = no event ≥ 50 bp within ±100 kb (always ±5 bins); rest Unassigned. Tier1_broad: te ≥ 0.5.
+  NaN te (unknown) never qualifies for Tier 1 / Tier 2 and lands in Bucket 4 (see the tiers below).
+* Tiers per L128 bin (ΔL_min 200 primary, 50 sensitivity):
+  Four mutually exclusive, exhaustive buckets per bin (raw union of events, te = fmax(te, te_max), NaN = unknown;
+  W_prox = ±100 kb primary / ±20 kb, W_t3 = max(W_prox, 100 kb), te_cut = 0.80 primary / 0.50 Tier1_broad):
+  1) Tier1_TE_PAV: ±W_prox overlaps ≥ 1 event with ΔL ≥ ΔL_min and finite te ≥ te_cut;
+  2) Tier3_Pure_SNP: ±W_t3 overlaps ZERO events with ΔL ≥ 50 bp (any te, NaN included);
+  3) Tier2_NonTE_PAV: not 1, not 2, ±W_prox overlaps ≥ 1 event with ΔL ≥ ΔL_min and finite te < 0.10 AND ZERO
+     events with ΔL ≥ 50 bp and (te ≥ 0.10 or NaN);
+  4) Bucket4_Chimeric_or_Subthreshold_SV: every other bin (chimeric 0.10 ≤ te < te_cut at ΔL ≥ ΔL_min, only short
+     50 ≤ ΔL < ΔL_min SVs within ±W_prox — e.g. 100 bp te 0.90 at ΔL_min 200 —, SVs only at 20–100 kb when
+     W_prox = 20 kb, or NaN te).  Counts per variant in the `tier_audit` rows (sum == N, asserted); excluded
+     from the Tier 1/2/3 OR / shadow contrasts.
 * Analyses (Primary cohort, 252 screen): enrichment (OR vs T3 and vs background, block CI/P) at R² > 0.2,
   > 0.3, FDR < 0.05, Top 5 %; tier shadow × {All, At, Dt}; max-ΔL strata [50,200), [200,1000),
   [1000,5000), ≥ 5000 and T3; OLS d_b = R²_L − R²_own ~ log1p(maxΔL) + log1p(sumΔL) + I(T1) +
@@ -190,10 +197,35 @@ telemetry, provenance), plus auxiliary TSV/JSON/NPZ.
   thin-SVD fallback (screen and CV).
 * A6 Native grids: native bins must be > 30 bins from the native chromosome ends, Layer-0 clean, 29 / 29
   finite and inside the screen252 universe (≥ 15 SNPs, valid screen IS) at the mapped L128 bin.
-* A7 Events: all PAF InDels ≥ 50 bp are extracted.  Tiers use the unmerged raw union: T1 = TE_min;
-  Chimeric = not TE_min and any event ≥ 50 bp with te ≥ 0.10; T2 = not TE_min, no TE/chimeric 50 bp event,
-  ≥ 1 non-TE event ≥ ΔL_min; T3 = no event ≥ 50 bp within ±100 kb.  Summary tables use `merge_loci`
-  (span union, te = max, ΔL = max).
+* A7 Events: all PAF InDels ≥ 50 bp are extracted.  Tiers use the unmerged raw union with the four buckets
+  of §4 (Tier1 / Tier3 / Tier2 / Bucket4, superseded wording of v1.2 replaced in v1.3, B5).  Summary tables use
+  `merge_loci` (span union, te = max, ΔL = max).
 * A8 Cost: projection onto the L/H complement and slicing to valid bins happen inside the 4096-bin chunk
   loop; CV uses 250 primary / 60 native-grid splits; throughput (bins · splits / s) is recorded in
   SUCCESS.json `cv_throughput` and printed by self-test 7.
+
+## 10 Revisions after the Round-3 review (v1.3, 2026-12-31)
+
+* B1 Preflight: cworld 4 kb IS is checked for EVERY metadata301 row (`meta_sample_list`: unique IDs, count ==
+  `EXPECT_META` = 301, screen ∪ 29 ∪ L128 ⊆ metadata) × CHROMS (7,826 formal), plus 30 × CHROMS native 20 kb IS
+  (780) + TE GFF and the 29 PAFs, all before any PAF / VCF parsing.  `read_metadata` rejects duplicate IDs.
+  The formal run (`not E2E_TEST`) calls `verify_selftest_gate`: `selftest/PASSED.json` must exist, have status
+  pass, list identical .py SHA-256s and carry `sha256sums_digest` == SHA-256 of the current SHA256SUMS, else
+  RuntimeError.
+* B2 Status split: `status` = full-sample point estimate only (ok iff n ≥ 10 and dR2_L > 0.005 with a finite
+  shadow).  `ci_status` = 'ok' (point ok and ≥ ceil(0.20 B) finite replicates), 'unestimable_ci_low_signal'
+  (point ok, CI NaN, shadow kept) or 'unestimable_low_signal' (no point estimate); on every evaluation row and on
+  every split-half / native-grid CV summary row (CV rows without a bootstrap: 'not_bootstrapped').  The At-vs-Dt
+  tests use `point_shadow` (point status only).
+* B3 gram_tie (screen k = 3, CV k = 2, one helper): thin-SVD fallback when λ1 > 0 and either the truncation
+  boundary gap w[r-1] − max(w[r], 0) ≤ 1e-7 max(λ1, 1) with r = min(k, #{w > thr}), 1 ≤ r < m, or any of the top
+  min(k + 1, m) eigenvalues lies in [0.1 thr, 10 thr], thr = 1e-8 λ1.  Only the top k + 1 eigenvalues are read,
+  so the screen keeps `subset_by_index` (top k + 1).
+* B4 Native grids: kept bins satisfy (i) native j > 30 bins from both native ends (END_MASK rule of the primary
+  grid), (ii) in_Ucv[m] for the mapped L128 bin m (primary CV universe), (iii) 29/29 finite own IS at t_j;
+  `assert np.all(in_Ucv[kept])` at runtime, `all_kept_in_primary_Ucv` / `n_not_in_primary_Ucv` in run_summary.
+* B5 Tiers: four buckets of §4 (code = spec, `rs_events.bin_tiers`, `tier_audit`).
+* B6 Limits: run_selftest.sh `timeout -k 60 1740` (hard kill 1800 s × 4 cores = 2.00 core-h); run_26chr_formal.sh
+  `timeout -k 60 5340` (5400 s × 16 = 24.00 core-h; together ≤ 26 core-h).  PASSED.json records
+  `cv_bins_x_splits_per_sec_1core`, `projected_16core_formal_cv_sec` (20,350,000 bin × splits at a conservative
+  12× 16-core speed-up) and `peak_rss_mb`; Test 7 fails unless the projection is < 2400 s.

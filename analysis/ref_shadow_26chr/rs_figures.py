@@ -149,7 +149,7 @@ def fig3(out, t3):
     ts = [r for r in t3 if r.get("section") == "tier_shadow" and r.get("subgenome") == "All"]
     ls = [r for r in t3 if r.get("section") == "length_strata"]
     fig, ax = plt.subplots(1, 3, figsize=(7.2, 2.8), constrained_layout=True)
-    tiers = ["Tier1_TE_PAV", "Chimeric_PAV", "Tier2_NonTE_PAV", "Tier1_broad_te50"]
+    tiers = ["Tier1_TE_PAV", "Tier2_NonTE_PAV", "Tier1_broad_te50"]
     sets = sorted({r["set"] for r in en}, key=lambda s: ["R2>0.20", "R2>0.30", "FDR<0.05", "Top5%"].index(s)
                   if s in ["R2>0.20", "R2>0.30", "FDR<0.05", "Top5%"] else 9)
     cols = [OI["vermillion"], OI["purple"], OI["sky"], OI["orange"]]
@@ -162,7 +162,7 @@ def fig3(out, t3):
             lo.append(_f(r.get("OR_vs_T3_ci_lo")))
             hi.append(_f(r.get("OR_vs_T3_ci_hi")))
         y, lo, hi = map(np.array, (y, lo, hi))
-        xx = np.arange(len(sets)) + (k - 1.5) * w
+        xx = np.arange(len(sets)) + (k - (len(tiers) - 1) / 2) * w
         ax[0].bar(xx, np.nan_to_num(y), w, color=col, label=tn)
         ci_bars(ax[0], xx, y, lo, hi, lw=0.5)
     ax[0].axhline(1, color="k", lw=0.5)
@@ -170,7 +170,7 @@ def fig3(out, t3):
     ax[0].set_ylabel("Odds ratio vs Tier3 (pure SNP)")
     ax[0].legend(frameon=False, fontsize=5)
     ax[0].set_title("a  Tier enrichment in screen hits", loc="left")
-    order = ["Tier1_TE_PAV", "Chimeric_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP", "Tier1_broad_te50"]
+    order = ["Tier1_TE_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP", "Tier1_broad_te50"]
     for k, (s, col) in enumerate(zip(["FDR<0.05", "R2>0.30"], [OI["blue"], OI["orange"]])):
         y, lo, hi = [], [], []
         for tn in order:

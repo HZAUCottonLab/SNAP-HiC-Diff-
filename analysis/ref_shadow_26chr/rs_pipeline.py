@@ -66,10 +66,11 @@ def preflight_static():
     return check_paths(P)
 
 
-def preflight_samples(screen_samples):
-    """Per-sample inputs: cworld 4 kb IS (screen + 29 + L128), native 20 kb IS, PAF and TE GFF (29 + L128)."""
+def preflight_samples(meta_samples):
+    """Per-sample inputs, ALL checked before any PAF / VCF parsing: cworld 4 kb IS for every metadata301 row
+    (301 x CHROMS = 7,826 formal), native 20 kb IS + TE GFF for the 29 + L128 (30 x CHROMS = 780), 29 PAFs."""
     P = []
-    for s in sorted(set(screen_samples) | set(SAMPLES29) | {REF}):
+    for s in meta_samples:
         P += [cworld_path(s, c) for c in CHROMS]
     for s in SAMPLES29 + [REF]:
         P += [native_path(s, c) for c in CHROMS] + [te_gff(s)]
@@ -82,17 +83,55 @@ def preflight_samples(screen_samples):
     check_paths(P)
     if miss_paf:
         raise FileNotFoundError("preflight: PAF missing:\n  " + "\n  ".join(miss_paf))
-    return True
+    return dict(n_cworld=len(meta_samples) * len(CHROMS), n_native=len(SAMPLES29 + [REF]) * len(CHROMS),
+                n_paf=len(SAMPLES29))
 
 
-def native_grid_mask(j, nbn, U, base, universe, YL, YO_grid):
-    """Native-grid CV bins, same universe as the primary L128 grid.  j: native 20 kb bin index on the grid
-    assembly, nbn: that native chromosome's bin count, U: reverse-mapped global L128 bin, base: Layer-0 clean and
-    not L128-end-masked, universe: screen252 universe (>= 15 polymorphic SNPs, valid 252 L IS, finite R2),
-    YL (29, genome) / YO_grid (29, len(j)) paired IS.  Returns (keep, native_end)."""
+def meta_sample_list(md, screen_samples):
+    """All metadata301 accessions (formal 301); screen + 29 assemblies + L128 must be among them."""
+    allm = list(md)
+    if len(allm) != len(set(allm)):
+        raise RuntimeError("metadata: duplicate sample IDs")
+    if len(allm) != C.EXPECT_META:
+        raise RuntimeError(f"metadata: {len(allm)} samples != expected {C.EXPECT_META}")
+    need = set(screen_samples) | set(SAMPLES29) | {REF}
+    if not need <= set(allm):
+        raise RuntimeError(f"metadata lacks {sorted(need - set(allm))[:20]}")
+    return allm
+
+
+def verify_selftest_gate(passed, here):
+    """Formal-run gate: selftest/PASSED.json must exist, list identical .py sources and carry the SHA-256 of the
+    current SHA256SUMS file under `sha256sums_digest` (the key written by test_synthetic.main)."""
+    if not passed.exists():
+        raise RuntimeError(f"self-test has not passed ({passed} missing): run run_selftest.sh first")
+    rec = json.load(open(passed))
+    if rec.get("status") != "pass":
+        raise RuntimeError(f"{passed} status {rec.get('status')!r} != 'pass'")
+    cur = {f: sha256(os.path.join(here, f)) for f in sorted(os.listdir(here)) if f.endswith(".py")}
+    ps = rec.get("source_sha256", {})
+    if ps != cur:
+        bad = sorted(k for k in set(ps) | set(cur) if ps.get(k) != cur.get(k))
+        raise RuntimeError(f"PASSED.json was produced by different sources: {bad}")
+    sums = os.path.join(here, "SHA256SUMS")
+    if not os.path.exists(sums):
+        raise RuntimeError("SHA256SUMS missing")
+    dig = sha256(sums)
+    if rec.get("sha256sums_digest") != dig:
+        raise RuntimeError(f"PASSED.json sha256sums_digest {rec.get('sha256sums_digest')} != SHA256SUMS {dig}")
+    return rec
+
+
+def native_grid_mask(j, nbn, U, in_Ucv, YO_grid):
+    """Native-grid CV bins restricted to the PRIMARY CV universe.  j: native 20 kb bin index on the grid
+    assembly, nbn: that native chromosome's bin count, U: reverse-mapped global L128 bin m, in_Ucv: (genome,)
+    bool membership of the primary split-half CV universe Ucv (Layer-0 clean, L128 end margin, 29/29 finite
+    primary YL & YO, >= 15 polymorphic 252 L SNPs, finite 252 L screen IS), YO_grid (29, len(j)) own IS at t_j.
+    Keep iff (i) native bin > 30 bins from the native ends (same END_MASK rule as the primary grid),
+    (ii) in_Ucv[m], (iii) 29/29 finite YO_grid.  Returns (keep, native_end)."""
     j, nbn, U = (np.asarray(x, np.int64) for x in (j, nbn, U))
-    nat_end = (j <= C.END_MASK) | (j >= nbn - C.END_MASK)        # > 30 bins from the native chromosome ends
-    keep = (~nat_end & base[U] & universe[U] & np.isfinite(YL[:, U]).all(0) & np.isfinite(YO_grid).all(0))
+    nat_end = (j <= C.END_MASK) | (j >= nbn - C.END_MASK)
+    keep = ~nat_end & np.asarray(in_Ucv, bool)[U] & np.isfinite(YO_grid).all(0)
     return keep, nat_end
 
 
@@ -389,15 +428,8 @@ def main():
     if C.E2E_TEST and os.environ.get("RS_E2E_SKIP_GATE") == "1":
         tele["selftest_passed"] = "skipped (synthetic e2e run inside the self-test)"
     else:
-        passed = OUT_ROOT / "selftest" / "PASSED.json"
-        if not passed.exists():
-            raise SystemExit("self-test has not passed: run run_selftest.sh first")
-        ps = json.load(open(passed)).get("source_sha256", {})
-        cur = {f: sha256(os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
-        if ps != cur:
-            bad = sorted(k for k in set(ps) | set(cur) if ps.get(k) != cur.get(k))
-            raise SystemExit(f"PASSED.json was produced by different sources: {bad}")
-        tele["selftest_passed"] = json.load(open(passed)).get("time")
+        rec = verify_selftest_gate(OUT_ROOT / "selftest" / "PASSED.json", HERE)
+        tele["selftest_passed"] = rec.get("time")
     tele["config"] = C.CONFIG_PATH
     OUT = out_path(a.out, ".keep").parent
     stale = OUT / "SUCCESS.json"
@@ -436,11 +468,8 @@ def main():
         raise RuntimeError(f"screen sample counts {got} != expected {tuple(C.EXPECT_SCREEN)}")
     if not all(s in snp_samples for s in SAMPLES29):
         raise RuntimeError(f"assemblies missing from the SNP VCF: {[s for s in SAMPLES29 if s not in snp_samples]}")
-    need = sorted(set(screen252) | set(SAMPLES29) | {REF})
-    preflight_samples(screen252)
-    miss = [s for s in screen252 if s not in md]
-    if miss:
-        raise RuntimeError(f"missing metadata for {miss}")
+    all_meta = meta_sample_list(md, screen252)
+    tele["preflight"] = preflight_samples(all_meta)
     step("preflight_samples", t)
 
     # ---------------------------------------------------------------- 1 PAF scan
@@ -685,7 +714,7 @@ def main():
         for c in CHROMS:
             bc = bins[genome.chrom_idx[bins] == CHROM_INDEX[c]]
             r = ce.summary(bc, blk)
-            shad[c] = r.get("shadow", math.nan) if r.get("status") == "ok" else math.nan
+            shad[c] = A.point_shadow(r)          # point-estimate status only, never ci_status
             perchrom.append(OrderedDict(set=sname, chrom=c, subgenome=subgenome(c), **flat_summary(r)))
         for sg in ("At", "Dt"):
             bs = bins[np.array([CHROMS[i][0] == sg[0] for i in genome.chrom_idx[bins]], bool)]
@@ -700,6 +729,8 @@ def main():
     # ---------------------------------------------------------------- 9 split-half CV
     t = time.time()
     Ucv = ce.U[SCR["screen252"]["universe"][ce.U]]
+    in_Ucv = np.zeros(genome.n, dtype=bool)
+    in_Ucv[Ucv] = True
     subsets = OrderedDict(all=np.arange(len(Ucv)))
     for g in CANONICAL_GRIDS:
         i = SAMPLES29.index(g)
@@ -732,24 +763,24 @@ def main():
         b = cv_boot.get(r["q"]) if (r["subset"] == "all" and r["mode"] == "excess") else None
         rr = OrderedDict(section="split_half_cv", screen="none(discovery=half)", cohort=PRIMARY,
                          set=f"{r['subset']}|{r['mode']}|top{int(round(r['q'] * 100))}%", **r)
-        if b:
-            for k in ("delta_fwd_ci", "delta_rev_ci", "asym_ci"):
-                rr[k + "_boot_lo"], rr[k + "_boot_hi"] = b[k]
+        rr.update(A.cv_ci_fields(r, b))
         t2.append(rr)
     # native-grid reverse check: same splits, bins defined on each canonical assembly's own grid
     grid_cv, grid_info = [], {}
     for g in CANONICAL_GRIDS:
         G_ = GRID[g]
-        # same universe as the primary grid: (i) native bin > 30 bins from the native chromosome ends,
-        # (ii) mapped L128 bin Layer-0 clean (not end/lowmap/breakpoint) with 29/29 finite own + L128 IS,
-        # (iii) mapped L128 window in the screen252 universe (>= 15 polymorphic SNPs, valid 252 L IS, finite R2)
-        okg, nat_end = native_grid_mask(G_["j"], G_["nbn"], G_["U"], base, SCR["screen252"]["universe"], YL,
-                                        G_["YO"])
+        # primary universe: (i) native bin > 30 bins from the native chromosome ends, (ii) mapped L128 bin m in
+        # the primary CV universe Ucv (Layer-0 clean, L128 end margin, 29/29 finite primary YL & YO, screen252
+        # universe), (iii) 29/29 finite own IS at t_j on the native grid
+        okg, nat_end = native_grid_mask(G_["j"], G_["nbn"], G_["U"], in_Ucv, G_["YO"])
         Ug = G_["U"][okg]
+        assert np.all(in_Ucv[Ug]), f"native grid {g}: kept bins outside the primary CV universe"
         YLg, YOg = YL[:, Ug], G_["YO"][:, okg]
         blk_g = G_["chrom"][okg].astype(np.int64) * 100000 + G_["j"][okg] // C.BLOCK_BINS
         grid_info[g] = dict(n_native_bins_mapped=int(len(G_["U"])), n_native_end_masked=int(nat_end.sum()),
                             n_not_in_screen_universe=int((~SCR["screen252"]["universe"][G_["U"]]).sum()),
+                            n_not_in_primary_Ucv=int((~in_Ucv[G_["U"]]).sum()),
+                            all_kept_in_primary_Ucv=bool(np.all(in_Ucv[Ug])),
                             n_cv_bins=int(len(Ug)), n_distinct_L128_bins=int(len(np.unique(Ug))),
                             n_splits=len(splits_nat))
         if len(Ug) < 10:
@@ -770,9 +801,7 @@ def main():
             b = bg.get(r["q"]) if r["mode"] == "excess" else None
             rr = OrderedDict(section="grid_native_cv", screen="none(discovery=half)", cohort=PRIMARY, grid=g,
                              set=f"native_{g}|{r['mode']}|top{int(round(r['q'] * 100))}%", **r)
-            if b:
-                for k in ("delta_fwd_ci", "delta_rev_ci", "asym_ci"):
-                    rr[k + "_boot_lo"], rr[k + "_boot_hi"] = b[k]
+            rr.update(A.cv_ci_fields(r, b))
             grid_cv.append(rr)
     A._CV.clear()
     del GRID
@@ -819,7 +848,7 @@ def main():
     mi = (pav["kind"] == 1) & (pav["seq_id"] >= 0)
     te[mi] = frac[pav["seq_id"][mi]]
     pav["te"], pav["te_max"] = te, te.copy()
-    # tier masks: the raw union of EVERY qualifying event, no cross-source dedup (a Chimeric/TE record next to
+    # tier masks: the raw union of EVERY qualifying event, no cross-source dedup (a Bucket-4/TE record next to
     # a nonTE record can never be dropped); counts / sum_dL: same-locus merge with te = max, dL = max
     EV_raw = E.concat_events(clu, paf_raw, pav)
     EV = E.merge_loci(E.concat_events(clu, paf_m, pav))
@@ -855,9 +884,13 @@ def main():
 
     def tier_masks(T, U):
         lab = T["tier"][U]
-        return OrderedDict([("Tier1_TE_PAV", lab == "Tier1_TE_PAV"), ("Chimeric_PAV", lab == "Chimeric_PAV"),
+        # Bucket 4 (chimeric / sub-threshold / NaN-te) is audited but excluded from the Tier 1/2/3 contrasts
+        return OrderedDict([("Tier1_TE_PAV", lab == "Tier1_TE_PAV"),
                             ("Tier2_NonTE_PAV", lab == "Tier2_NonTE_PAV"), ("Tier3_Pure_SNP", lab == "Tier3_Pure_SNP"),
                             ("Tier1_broad_te50", T["tier1_broad"][U])])
+    for vn, T in TIERS.items():
+        for scope, msk in (("layer0_clean", clean), ("eval_universe", np.isin(np.arange(genome.n), Ue))):
+            t3.append(OrderedDict(section="tier_audit", set=scope, variant=vn, **E.tier_audit(T, msk)))
     tm = tier_masks(PT, Ue)
     for sname in ENRICH_SETS:
         ins = np.isin(Ue, SETS["screen252"][sname])

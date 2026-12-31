@@ -70,18 +70,32 @@ def project_gram(G, Q):
     return A - (A @ Q) @ Q.T              # ... (I - QQ^T)
 
 
-TIE_REL = 1e-9
+GAP_REL = 1e-7          # spectral gap at the truncation boundary, relative to max(lam_1, 1)
+BAND_LO, BAND_HI = 0.1, 10.0   # cutoff-uncertainty band [0.1 thr, 10 thr] around thr = REL_DECISIVE * lam_1
 
 
 def gram_tie(w, k):
-    """w: (B, >= k+1) eigenvalues in DESCENDING order.  True where the k-dim top subspace is not determined by
-    the Gram alone: rank >= k + 1 (lam_{k+1} decisive) and lam_k - lam_{k+1} <= 1e-9 * max(lam_1, 1)."""
-    w = np.asarray(w, float)
-    if w.shape[1] <= k:
-        return np.zeros(w.shape[0], bool)
-    lam1 = np.maximum(w[:, 0], 0)
-    nxt = w[:, k] >= REL_DECISIVE * lam1
-    return nxt & (lam1 > 0) & ((w[:, k - 1] - w[:, k]) <= TIE_REL * np.maximum(lam1, 1.0))
+    """Unified Gram-path veto (screen k = 3 and CV k = 2).  w: (B, m) eigenvalues of the projected Gram in
+    DESCENDING order -- all m, or at least the top min(k + 1, n) (nothing below index k is used).
+    lam_1 = max(w_0, 0), thr = REL_DECISIVE * lam_1, r = min(k, #{w > thr}).  True (-> thin SVD + QR fallback)
+    where lam_1 > 0 and EITHER
+      (a) truncation-boundary gap: 1 <= r < m and w_{r-1} - max(w_r, 0) <= 1e-7 * max(lam_1, 1); OR
+      (b) cutoff straddling: any of the top min(k + 1, m) eigenvalues lies in [0.1 thr, 10 thr], where the
+          squared singular values seen through M M^T and the svd(M) rank truncation can disagree.
+    No gating on lam_{k+1} > thr: e.g. [1, 1.01e-8, 9.9e-9] is caught by both (a) and (b)."""
+    w = np.atleast_2d(np.asarray(w, float))
+    B, m = w.shape
+    lam1 = np.maximum(w[:, 0], 0.0)
+    thr = REL_DECISIVE * lam1
+    r = np.minimum(k, (w > thr[:, None]).sum(1))
+    gap = np.zeros(B, bool)
+    has = (r >= 1) & (r < m)
+    if has.any():
+        rows, rr = np.nonzero(has)[0], r[has]
+        gap[has] = (w[rows, rr - 1] - np.maximum(w[rows, rr], 0.0)) <= GAP_REL * np.maximum(lam1[has], 1.0)
+    top = w[:, :min(k + 1, m)]
+    band = ((top >= BAND_LO * thr[:, None]) & (top <= BAND_HI * thr[:, None])).any(1)
+    return (lam1 > 0) & (gap | band)
 
 
 def bases_gram(G, k, fallback=None, chunk=4096, Qe=None, S=None):
@@ -98,10 +112,10 @@ def bases_gram(G, k, fallback=None, chunk=4096, Qe=None, S=None):
     far below the absolute eigh error ~eps lam_1, so it cannot be evaluated on the Gram.  A window is
     therefore accepted on the Gram path only when lam_k >= REL_DECISIVE lam_1 (s_k/s_1 >= 1e-4, where the
     two rules provably agree: rank >= k); every other window goes to the exact thin SVD fallback.
-    Spectral-gap ties: when rank >= k + 1 and lam_k - lam_{k+1} <= 1e-9 max(lam_1, 1) (gram_tie) the top-k
-    subspace is not determined by M M^T and eigh and SVD may return different rotations inside the tied
-    eigenspace; such windows also go to the SVD fallback, so the Gram path and the exact path always run the
-    SAME computation there (the 1e-12 agreement test includes exactly tied s_k = s_{k+1})."""
+    Spectral-gap ties and cutoff straddling (gram_tie: gap at the truncation boundary <= 1e-7 max(lam_1, 1), or
+    any of the top k + 1 eigenvalues within [0.1, 10] x thr): the top-k subspace / rank is not determined by
+    M M^T, so such windows also go to the SVD fallback and the Gram path and the exact path run the SAME
+    computation there (the 1e-12 agreement tests include s_k = s_{k+1} ties and [1, 1.01e-8, 9.9e-9] spectra)."""
     B = G.shape[0]
     n = G.shape[1] if S is None else len(S)
     Qo = np.zeros((B, n, k))
@@ -291,7 +305,7 @@ UNEST = "unestimable_low_signal"
 SHADOW_MIN_N, SHADOW_MIN_DR2 = 10, 0.005
 SHADOW_KEYS = ["n_bins", "n_blocks", "status", "real_L", "null_L", "real_own", "null_own", "dR2_L", "dR2_own",
                "dR2_L_mean", "dR2_own_mean", "shadow", "shadow_mean", "dR2_L_ci", "dR2_own_ci", "shadow_ci",
-               "shadow_boot_unestimable_frac", "shadow_boot_n_finite", "shadow_ci_status", "diff_L_minus_own",
+               "shadow_boot_unestimable_frac", "shadow_boot_n_finite", "ci_status", "diff_L_minus_own",
                "diff_ci", "p_boot_two_sided", "p_flip_two_sided"]
 BOOT_MIN_FINITE_FRAC = 0.20       # >= 20 % finite replicates (200 of B = 1000) are required to emit a CI
 
@@ -318,11 +332,23 @@ def boot_ci(x, nboot):
     return pct(x), "ok", nf
 
 
+UNEST_CI = "unestimable_ci_low_signal"
+
+
+def ci_status_of(point_status, boot_status):
+    """Bootstrap-CI status, separate from the point-estimate status:
+    'ok' = valid point estimate and >= 20 % finite replicates; 'unestimable_ci_low_signal' = valid point
+    estimate (kept, finite) but too few finite replicates (CI NaN); 'unestimable_low_signal' = no point estimate."""
+    if point_status != "ok":
+        return UNEST
+    return "ok" if boot_status == "ok" else UNEST_CI
+
+
 def _empty_shadow(n):
     out = {k: math.nan for k in SHADOW_KEYS}
     for k in ("dR2_L_ci", "dR2_own_ci", "shadow_ci", "diff_ci"):
         out[k] = (math.nan, math.nan)
-    out.update(n_bins=int(n), n_blocks=0, status=UNEST, shadow_ci_status=UNEST, shadow_boot_n_finite=0)
+    out.update(n_bins=int(n), n_blocks=0, status=UNEST, ci_status=UNEST, shadow_boot_n_finite=0)
     return out
 
 
@@ -372,10 +398,11 @@ def shadow_summary(R2L, R2O, PL, PO, nbL, nbO, sel, blk, nboot, seed, nflip=1000
     D = dl - do
     out["dR2_L_ci"] = pct(dl)
     out["dR2_own_ci"] = pct(do)
-    out["shadow_ci"], out["shadow_ci_status"], out["shadow_boot_n_finite"] = boot_ci(shb, nboot)
+    ci, bst, out["shadow_boot_n_finite"] = boot_ci(shb, nboot)
     out["shadow_boot_unestimable_frac"] = float(np.mean(~np.isfinite(shb)))
-    if out["shadow_ci_status"] != "ok":              # < 20 % finite replicates: the ratio is not stable
-        out["status"] = UNEST
+    # `status` stays the full-sample point-estimate status (n >= 10, dR2_L > 0.005); the CI has its own status
+    out["ci_status"] = ci_status_of(out["status"], bst)
+    out["shadow_ci"] = ci if out["ci_status"] == "ok" else (math.nan, math.nan)
     out["diff_ci"] = pct(D)
     out["p_boot_two_sided"] = float(min(1.0, 2 * (1 + min((D <= 0).sum(), (D >= 0).sum())) / (nboot + 1)))
     e = (rl - nbL[sel]) - (ro - nbO[sel])

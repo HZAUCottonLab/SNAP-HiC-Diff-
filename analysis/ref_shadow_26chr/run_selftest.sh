@@ -7,7 +7,7 @@
 #DSUB -o /share/home/xhhuang24/orca/workspaces/SNAP-HiC-Diff/ref-shadow-26chr/outputs/ref_shadow_26chr/logs/rs26_selftest_%J.out
 #DSUB -e /share/home/xhhuang24/orca/workspaces/SNAP-HiC-Diff/ref-shadow-26chr/outputs/ref_shadow_26chr/logs/rs26_selftest_%J.err
 # ===== end of scheduler header =====
-# Reference Shadow 26chr: synthetic self-test suite (Tests 1-6; Test 5 = 2-chromosome end-to-end rs_pipeline.py run, --threads 4); writes outputs/ref_shadow_26chr/selftest/PASSED.json
+# Reference Shadow 26chr: synthetic self-test suite (Tests 1-7; Test 5 = 2-chromosome end-to-end rs_pipeline.py run, --threads 4); writes outputs/ref_shadow_26chr/selftest/PASSED.json
 # Submit only after independent review:  dsub -s /share/home/xhhuang24/orca/workspaces/SNAP-HiC-Diff/ref-shadow-26chr/analysis/ref_shadow_26chr/run_selftest.sh
 # (never 'dsub ls': it submits a job).  No git on the compute node: provenance comes from PROVENANCE.json.
 set -euo pipefail
@@ -26,10 +26,10 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
   PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 MPLBACKEND=Agg MPLCONFIGDIR="$MPLDIR" \
   RS_OUT_ROOT="$OUT" RS_MINIMAP2=/share/software/app/arm/minimap2/2.28/bin/minimap2 \
   RS_ZSTD=/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/zstd \
-  timeout --signal=TERM --kill-after=60 2400 "$PY" -s test_synthetic.py  || rc=$?
+  timeout --signal=TERM --kill-after=60 1740 "$PY" -s test_synthetic.py  || rc=$?
 rm -rf "$MPLDIR"
 if [ "$rc" -eq 124 ]; then
-  echo "STOPPED: the limit of 2400 s was reached" >&2
+  echo "STOPPED: the limit of 1740 s was reached (hard kill at 1800 s = 2.00 core-hours on 4 cores)" >&2
 elif [ "$rc" -eq 137 ]; then
   echo "STOPPED: killed (exit code 137): out of memory, or still running 60 s after the limit" >&2
 fi
