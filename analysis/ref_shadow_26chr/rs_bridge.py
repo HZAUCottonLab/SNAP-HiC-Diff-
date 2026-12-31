@@ -9,10 +9,10 @@ import math
 
 import numpy as np
 
-from rs_common import CHK, LEGACY_JSON, L14, SAMPLES29, SEED, log, native_path, read_native_20k, smooth
+import rs_common as C
+from rs_common import L14, SAMPLES29, SEED, log, native_path, read_native_20k, smooth
 from rs_liftover import LegacyLift
 
-N_A01 = 5976
 R2_TOP = 0.30
 NPERM_LEGACY = 200
 K_LEGACY = 2
@@ -25,10 +25,11 @@ def _numerical_rank(sv, shape):
 
 
 def load_chk():
-    gs = [x.strip() for x in open(CHK / "geno_samples.txt")]
-    z = np.load(CHK / "geno.npz")
-    Z = np.load(CHK / "is301.npz")
-    md = {l.split("\t")[0]: l.rstrip("\n").split("\t") for l in open(CHK / "metadata301.tsv")}
+    chk_dir = C.CHK
+    gs = [x.strip() for x in open(chk_dir / "geno_samples.txt") if x.strip()]
+    z = np.load(chk_dir / "geno.npz")
+    Z = np.load(chk_dir / "is301.npz")
+    md = {l.split("\t")[0]: l.rstrip("\n").split("\t") for l in open(chk_dir / "metadata301.tsv")}
     return dict(gs=gs, Gall=z["G"], ch=z["chrom"], pos=z["pos"], X=Z["X"], S3=[str(s) for s in Z["S"]], md=md)
 
 
@@ -74,7 +75,7 @@ def cis_model(chk, exclude=()):
         R2.append(((U.T @ y) ** 2).sum() / (y @ y))
         B.append(b)
         IDX[b] = snp_idx[kk]
-    return dict(B=np.array(B), R2=np.array(R2), IDX=IDX, n_screen=len(S))
+    return dict(B=np.array(B, np.int64), R2=np.array(R2, np.float64), IDX=IDX, n_screen=len(S))
 
 
 def local_basis(g):
@@ -92,11 +93,12 @@ def local_basis(g):
     return q
 
 
-def own_profile_legacy(s, lift):
+def own_profile_legacy(s, lift, n_bins):
+    """n_bins: number of L128 A01 bins of the legacy is301 matrix (X.shape[1]; 5976 on the real data)."""
     v = read_native_20k(native_path(s, "A01"))
     d = v - smooth(v)
-    y = np.full(N_A01, np.nan)
-    for b in range(N_A01):
+    y = np.full(n_bins, np.nan)
+    for b in range(n_bins):
         m = b * 20000 + 10000
         lf = lift.lift("A01", m, m + 1, rev=True)
         if not lf or lf[0] != "A01":
@@ -158,8 +160,7 @@ def run_bridge(legacy_blocks, my_X_A01=None):
         out["is301_crosscheck_n_samples"] = len(diffs)
     lifts = {s: LegacyLift(legacy_blocks[s]) for s in SAMPLES29}
     Yl = np.array([X[S3.index(s)] - smooth(X[S3.index(s)]) for s in SAMPLES29])
-    Yo = np.array([own_profile_legacy(s, lifts[s]) for s in SAMPLES29])
-    leg = json.load(open(LEGACY_JSON))
+    Yo = np.array([own_profile_legacy(s, lifts[s], X.shape[1]) for s in SAMPLES29])
     for tag, excl in (("266L", ()), ("252L_drop14L", tuple(L14))):
         cm = cis_model(chk, excl)
         top = cm["B"][cm["R2"] > R2_TOP]
@@ -169,17 +170,22 @@ def run_bridge(legacy_blocks, my_X_A01=None):
         r.update(n_screen=cm["n_screen"], n_top=int(len(top)))
         out[tag] = r
         log("A01 bridge", tag, {k: r[k] for k in ("n_screen", "n_top", "n_bins", "attenuation")})
-    exp = _legacy_expect(leg)
     r = out["266L"]
+    if C.BRIDGE_EXPECT is None:                 # synthetic e2e workspace: no legacy numbers to reproduce
+        out["expected_266L"] = None
+        out["reproduced_266L"] = None
+        out["soft_check_252L"] = None
+        return out
+    exp = _legacy_expect(json.load(open(C.LEGACY_JSON)), C.BRIDGE_EXPECT)
     out["expected_266L"] = exp
-    out["reproduced_266L"] = bool(r["n_bins"] == exp["n"] and abs(r["attenuation"] - exp["attenuation"]) < 1e-6)
+    out["reproduced_266L"] = bool(r["n_bins"] == exp["n"] and abs(r["attenuation"] - exp["attenuation"]) < exp["tol"])
     r2 = out["252L_drop14L"]
     out["soft_check_252L"] = dict(expected_n=398, expected_attenuation=0.827,
                                   ok=bool(abs(r2["n_bins"] - 398) <= 5 and abs(r2["attenuation"] - 0.827) < 0.01))
     return out
 
 
-def _legacy_expect(leg):
+def _legacy_expect(leg, default):
     """Find the 29_T29 block in the legacy json regardless of nesting."""
     def walk(d):
         if isinstance(d, dict):
@@ -191,4 +197,5 @@ def _legacy_expect(leg):
                     return r
         return None
     t = walk(leg) or {}
-    return dict(n=int(t.get("n_bins_used", 426)), attenuation=float(t.get("attenuation", 0.816293)))
+    return dict(n=int(t.get("n_bins_used", default["n"])),
+                attenuation=float(t.get("attenuation", default["attenuation"])), tol=float(default["tol"]))

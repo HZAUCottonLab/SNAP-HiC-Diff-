@@ -73,7 +73,7 @@ PAF_CACHE_RO = HOME / "project/PanTE/Features/recompute_L129_L248_20261231/stage
 LEGACY_JSON = HOME / "project/PanTE/Features/recompute_L129_L248_20261231/staged_outputs/dual_coord_29samples.json"
 CHK = HOME / "project/PanTE/SNAP-HiC-Diff_backup_20261228/pan3d_checks_20261229"
 META = CHK / "metadata301.tsv"
-SNP_VCF = str(HOME / "biodata/pan_3Dgenome/SNP/result/imputed/HC04_{chrom}_impute.vcf.gz")
+SNP_VCF_DIR = HOME / "biodata/pan_3Dgenome/SNP/result/imputed"     # files HC04_<A01..D13>_impute.vcf.gz
 STAGE0 = HOME / "project/PanTE/pan3d_stage0"
 CLUSTERS = STAGE0 / "result_v1/events/clusters.tsv"
 REARR_LD = STAGE0 / "result_v1/eaglec2/rearrangement_ld.tsv"
@@ -87,6 +87,37 @@ NONTE_CLASSES = {"Simple_repeat", "Low_complexity", "Satellite", "rRNA", "tRNA"}
 
 READ_ONLY_ROOTS = [HOME / "biodata", HOME / "project/PanTE/pan3d_stage0", HOME / "project/PanTE/Features",
                    HOME / "project/pan3Dgenome", HOME / "project/PanTE/SNAP-HiC-Diff/results"]
+
+# legacy A01 bridge expectation (dual_coord_29samples.json, 29_T29); None = not applicable (synthetic runs)
+BRIDGE_EXPECT = dict(n=426, attenuation=0.816293, tol=1e-6)
+EXPECT_SCREEN = (266, 252, 249)   # L in the SNP VCF, minus the 14 L assemblies, minus SCREEN_SENS_DROP
+CV_NBOOT = 200
+E2E_TEST = False
+
+# ----------------------------------------------------------------------------- optional override (synthetic e2e only)
+# RS_CONFIG=<json> replaces input paths / chromosome list / resampling counts.  Used only by test_synthetic.py
+# Test 5 (miniature end-to-end pipeline); the formal job runs under `env -i` without it.
+_PATH_KEYS = {"CWORLD", "FEAT_TAD", "S1_CHAIN", "PAF_CACHE_RO", "LEGACY_JSON", "CHK", "META", "SNP_VCF_DIR",
+              "STAGE0", "CLUSTERS", "REARR_LD", "INV_BED", "TRA_BED", "PAV_VCF", "TE_DIR", "TE_LIB", "L128_FAI"}
+_VALUE_KEYS = {"CHROMS", "NPERM_SCREEN", "NPERM_EVAL", "NBOOT", "N_SPLITS", "CV_NBOOT", "BRIDGE_EXPECT",
+               "EXPECT_SCREEN", "E2E_TEST"}
+CONFIG_PATH = os.environ.get("RS_CONFIG")
+if CONFIG_PATH:
+    import json as _json
+    with open(CONFIG_PATH) as _f:
+        _cfg = _json.load(_f)
+    _bad = sorted(set(_cfg) - _PATH_KEYS - _VALUE_KEYS - {"EXTRA_READ_ONLY"})
+    if _bad:
+        raise RuntimeError(f"RS_CONFIG: unknown keys {_bad}")
+    for _k, _v in _cfg.items():
+        if _k in _PATH_KEYS:
+            globals()[_k] = Path(_v)
+        elif _k == "EXPECT_SCREEN":
+            EXPECT_SCREEN = tuple(_v)
+        elif _k in _VALUE_KEYS:
+            globals()[_k] = _v
+    READ_ONLY_ROOTS = READ_ONLY_ROOTS + [Path(x).resolve() for x in _cfg.get("EXTRA_READ_ONLY", [])]
+    CHROM_INDEX = {c: i for i, c in enumerate(CHROMS)}
 
 WORKTREE = Path(__file__).resolve().parents[2]
 OUT_ROOT = Path(os.environ.get("RS_OUT_ROOT", str(WORKTREE / "outputs" / "ref_shadow_26chr"))).resolve()
@@ -134,6 +165,33 @@ def bare_or_none(c):
 
 def hc04(c):
     return "HC04_" + bare(c)
+
+
+bare_chr, hc04_chr = bare, hc04
+
+
+def snp_vcf_path(chrom):
+    """Accepts 'A01' or 'HC04_A01'; always the single-prefix file HC04_A01_impute.vcf.gz."""
+    return SNP_VCF_DIR / f"{hc04(chrom)}_impute.vcf.gz"
+
+
+def paint_bins(s, e, nb, w_bp):
+    """Exact two-sided overlap of events [s, e) (0-based, e > s) with the windows
+    [b*BIN - w_bp, (b+1)*BIN + w_bp): bins b_lo..b_hi inclusive (clipped to the chromosome)."""
+    s = np.asarray(s, np.int64)
+    e = np.maximum(np.asarray(e, np.int64), s + 1)
+    lo = np.maximum(0, (s - w_bp) // BIN)
+    hi = np.minimum(nb - 1, (e + w_bp - 1) // BIN)
+    return lo, hi
+
+
+def expand_ranges(lo, hi):
+    """(flat bin index, row index) for inclusive ranges lo..hi (rows with hi < lo contribute nothing)."""
+    lo = np.asarray(lo, np.int64)
+    n = np.maximum(np.asarray(hi, np.int64) - lo + 1, 0)
+    rows = np.repeat(np.arange(len(lo)), n)
+    within = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
+    return lo[rows] + within, rows
 
 
 def subgenome(c):

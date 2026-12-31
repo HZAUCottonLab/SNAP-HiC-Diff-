@@ -13,6 +13,7 @@ import pickle
 import platform
 import resource
 import sys
+import threading
 import time
 from collections import OrderedDict, defaultdict
 
@@ -20,14 +21,15 @@ import numpy as np
 import scipy.stats
 
 import rs_analysis as A
+import rs_common as C
 import rs_events as E
 from rs_common import (BIN, CANONICAL_GRIDS, CHROMS, CHROM_INDEX, COHORTS, CWORLD, H15, INV_BED, INV_MIN_LEN, L14,
                        N_PC, NPERM_SCREEN, OUT_ROOT, PRIMARY, REARR_LD, REF, SAMPLES29, SCREEN_SENS_DROP, SEED,
                        SEED_BOOT, SEED_SPLIT, THIN, TRA_BED, TRA_MIN_LEN, Genome, bare_or_none, chrom_lengths,
                        covariates, cworld_path, detrend, end_mask, finite_or_none, log, native_path, out_path,
-                       read_cworld_20k, read_metadata, read_native_20k, subgenome)
-from rs_geno import load_snps
-from rs_liftover import paf_source, scan_sample
+                       read_cworld_20k, read_metadata, read_native_20k, snp_vcf_path, subgenome, te_gff)
+from rs_geno import load_snps, vcf_samples
+from rs_liftover import CigarIndex, paf_source, scan_sample
 from rs_stats import make_perms, pct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +38,136 @@ SCREEN_SETS_MAIN = ["FDR<0.05", "R2>0.30", "Top5%", "Top10%"]
 PERCHROM_SETS = ["FDR<0.05", "Top10%", "Top10%_within_chrom", "R2>0.20", "R2>0.30"]
 ENRICH_SETS = ["R2>0.20", "R2>0.30", "FDR<0.05", "Top5%"]
 TIER_SETS = ["FDR<0.05", "R2>0.30", "R2>0.20"]
+EXPECTED_OUTPUTS = ["table1_26chr_summary.tsv", "table2_multithreshold_bidirectional.tsv",
+                    "table3_te_3tier_decomposition.tsv", "table4_sensitivity_matrix.tsv",
+                    "fig1_26chr_shadow_atlas.png", "fig1_26chr_shadow_atlas.pdf",
+                    "fig2_multithreshold_bidirectional.png", "fig2_multithreshold_bidirectional.pdf",
+                    "fig3_te_3tier_bridge.png", "fig3_te_3tier_bridge.pdf", "REPORT_zh.md"]
+
+
+# ============================================================================= preflight
+def check_paths(paths):
+    """Raise FileNotFoundError listing every path that does not exist (empty list = ok)."""
+    miss = [str(p) for p in paths if not os.path.exists(str(p))]
+    if miss:
+        raise FileNotFoundError(f"preflight: {len(miss)} required input(s) missing:\n  " + "\n  ".join(miss[:50])
+                                + ("" if len(miss) <= 50 else f"\n  ... and {len(miss) - 50} more"))
+    return True
+
+
+def preflight_static():
+    """Inputs that do not depend on the sample list: every SNP VCF, the L128 index, metadata, stage-0 tables,
+    PAV VCF, TE library, rearrangement beds and the CHK bridge inputs."""
+    P = [snp_vcf_path(c) for c in CHROMS]
+    P += [C.L128_FAI, C.META, C.CLUSTERS, C.PAV_VCF, C.TE_LIB, C.INV_BED, C.TRA_BED, C.REARR_LD,
+          C.CHK / "geno_samples.txt", C.CHK / "geno.npz", C.CHK / "is301.npz", C.CHK / "metadata301.tsv"]
+    if C.BRIDGE_EXPECT is not None:
+        P.append(C.LEGACY_JSON)
+    return check_paths(P)
+
+
+def preflight_samples(screen_samples):
+    """Per-sample inputs: cworld 4 kb IS (screen + 29 + L128), native 20 kb IS, PAF and TE GFF (29 + L128)."""
+    P = []
+    for s in sorted(set(screen_samples) | set(SAMPLES29) | {REF}):
+        P += [cworld_path(s, c) for c in CHROMS]
+    for s in SAMPLES29 + [REF]:
+        P += [native_path(s, c) for c in CHROMS] + [te_gff(s)]
+    miss_paf = []
+    for s in SAMPLES29:
+        try:
+            paf_source(s)
+        except FileNotFoundError as e:
+            miss_paf.append(str(e))
+    check_paths(P)
+    if miss_paf:
+        raise FileNotFoundError("preflight: PAF missing:\n  " + "\n  ".join(miss_paf))
+    return True
+
+
+# ============================================================================= telemetry
+def _proc_tree(root):
+    kids = defaultdict(list)
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as f:
+                st = f.read()
+            ppid = int(st[st.rindex(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        kids[ppid].append(int(d))
+    out, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        todo.extend(kids.get(p, []))
+    return out
+
+
+def _mem_kb(pid):
+    """(Pss kB, RSS kB) of one process; Pss from smaps_rollup when readable."""
+    pss = rss = None
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Pss:"):
+                    pss = int(line.split()[1])
+                elif line.startswith("Rss:"):
+                    rss = int(line.split()[1])
+    except OSError:
+        pass
+    if rss is None:
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1])
+        except OSError:
+            pass
+    return pss, rss
+
+
+class MemSampler(threading.Thread):
+    """Live memory of the whole process tree (parent + pool workers + minimap2), every `dt` s."""
+
+    def __init__(self, dt=2.0):
+        super().__init__(daemon=True)
+        self.dt, self.root = dt, os.getpid()
+        self.peak_pss_gb = self.peak_rss_gb = 0.0
+        self.peak_nproc, self.n_samples, self.pss_available = 0, 0, False
+        self._halt = threading.Event()
+
+    def run(self):
+        while not self._halt.is_set():
+            pss = rss = 0
+            pids = _proc_tree(self.root)
+            for p in pids:
+                a, b = _mem_kb(p)
+                if a is not None:
+                    pss += a
+                    self.pss_available = True
+                rss += b or 0
+            self.peak_pss_gb = max(self.peak_pss_gb, pss / 2 ** 20)
+            self.peak_rss_gb = max(self.peak_rss_gb, rss / 2 ** 20)
+            self.peak_nproc = max(self.peak_nproc, len(pids))
+            self.n_samples += 1
+            self._halt.wait(self.dt)
+
+    def stop(self):
+        self._halt.set()
+        self.join(timeout=10)
+        return dict(peak_tree_pss_gb=round(self.peak_pss_gb, 3) if self.pss_available else None,
+                    peak_tree_rss_sum_gb=round(self.peak_rss_gb, 3), peak_tree_nproc=self.peak_nproc,
+                    sampler_dt_s=self.dt, sampler_n=self.n_samples)
+
+
+def rusage_all():
+    a = resource.getrusage(resource.RUSAGE_SELF)
+    b = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return dict(self_maxrss_gb=round(a.ru_maxrss / 2 ** 20, 3), children_maxrss_gb=round(b.ru_maxrss / 2 ** 20, 3),
+                self_cpu_s=round(a.ru_utime + a.ru_stime, 1), children_cpu_s=round(b.ru_utime + b.ru_stime, 1))
 
 
 # ============================================================================= helpers
@@ -101,25 +233,24 @@ def sha256(path, bs=1 << 20):
     return h.hexdigest()
 
 
-def peak_rss_gb():
-    a = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    b = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return dict(self_gb=a / 2 ** 20, max_child_gb=b / 2 ** 20)
-
-
 # ============================================================================= step 1: PAF scan
+def _index_path(s):
+    return out_path("cache", "index", f"{s}.npz")
+
+
 def _scan_worker(args):
     s, genome = args
     kind, path = paf_source(s)
     cp = out_path("cache", "scan", f"{s}.pkl")
-    tag = f"{kind}:{src_tag(path)}"
-    if cp.exists():
+    tag = f"{kind}:{src_tag(path)}:v2"
+    ip = _index_path(s)
+    if cp.exists() and ip.exists():
         with open(cp, "rb") as f:
             d = pickle.load(f)
         if d.get("_tag") == tag and d.get("_nb") == genome.nb:
             return s, d
     t0 = time.time()
-    d = scan_sample(s, genome)
+    d = scan_sample(s, genome, index_cache=ip)
     d["_tag"], d["_nb"], d["paf_kind"], d["scan_sec"] = tag, genome.nb, kind, time.time() - t0
     tmp = str(cp) + f".tmp.{os.getpid()}"
     with open(tmp, "wb") as f:
@@ -149,6 +280,28 @@ def _native_worker(s):
     return s, {c: read_native_20k(native_path(s, c)) for c in CHROMS}
 
 
+def _grid_worker(s):
+    """Own-coordinate IS of sample s at the L128 points t_j that grid g's native bins j map to (rev_t)."""
+    idx = CigarIndex.load(_index_path(s))
+    out = {}
+    for g, per in _G["grid_t"].items():
+        out[g] = {}
+        for c, (j, t) in per.items():
+            d = _G["nat_det"][s][c]
+            if s == g:                                   # the grid's own native bin, no lift
+                v = np.full(len(j), np.nan)
+                ok = j < len(d)
+                v[ok] = d[j[ok]]
+            else:
+                q, st = idx.fwd(c, t)
+                jj = np.where(np.isfinite(q), np.floor(np.nan_to_num(q, nan=-1) / BIN), -1).astype(np.int64)
+                ok = (st == 0) & (jj >= 0) & (jj < len(d))
+                v = np.full(len(j), np.nan)
+                v[ok] = d[jj[ok]]
+            out[g][c] = v
+    return s, out
+
+
 # ============================================================================= step 5/6: SNP kernels & screen
 _G = {}
 
@@ -156,7 +309,9 @@ _G = {}
 def _kernel_worker(c):
     d = load_snps(c)
     gs = d["samples"]
-    out = dict(chrom=c, stats=d["stats"], n_snp=int(len(d["pos"])))
+    if d["stats"]["n_snp"] != d["G"].shape[0]:
+        raise AssertionError(f"{c}: stats n_snp {d['stats']['n_snp']} != genotype rows {d['G'].shape[0]}")
+    out = dict(chrom=c, stats=d["stats"])
     for name, S in _G["screens"].items():
         jj = [gs.index(s) for s in S]
         K, nk = A.thinned_kernel(d["G"][:, jj], THIN)
@@ -220,21 +375,35 @@ def main():
         prov = json.load(open(os.path.join(HERE, "PROVENANCE.json")))
     except OSError:
         prov = dict(error="PROVENANCE.json missing")
-    passed = OUT_ROOT / "selftest" / "PASSED.json"
-    if not passed.exists():
-        raise SystemExit("self-test has not passed: run run_selftest.sh first")
-    ps = json.load(open(passed)).get("source_sha256", {})
-    cur = {f: sha256(os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
-    if ps != cur:
-        bad = sorted(k for k in set(ps) | set(cur) if ps.get(k) != cur.get(k))
-        raise SystemExit(f"PASSED.json was produced by different sources: {bad}")
-    tele["selftest_passed"] = json.load(open(passed)).get("time")
+    if C.E2E_TEST and os.environ.get("RS_E2E_SKIP_GATE") == "1":
+        tele["selftest_passed"] = "skipped (synthetic e2e run inside the self-test)"
+    else:
+        passed = OUT_ROOT / "selftest" / "PASSED.json"
+        if not passed.exists():
+            raise SystemExit("self-test has not passed: run run_selftest.sh first")
+        ps = json.load(open(passed)).get("source_sha256", {})
+        cur = {f: sha256(os.path.join(HERE, f)) for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
+        if ps != cur:
+            bad = sorted(k for k in set(ps) | set(cur) if ps.get(k) != cur.get(k))
+            raise SystemExit(f"PASSED.json was produced by different sources: {bad}")
+        tele["selftest_passed"] = json.load(open(passed)).get("time")
+    tele["config"] = C.CONFIG_PATH
     OUT = out_path(a.out, ".keep").parent
+    stale = OUT / "SUCCESS.json"
+    if stale.exists():
+        os.unlink(stale)                       # a failed rerun must never leave an old SUCCESS.json behind
     ctx = mp.get_context("fork")
+    mem = MemSampler()
+    mem.start()
 
     def step(name, t):
-        tele["steps"][name] = dict(sec=round(time.time() - t, 1), **{k: round(v, 2) for k, v in peak_rss_gb().items()})
+        tele["steps"][name] = dict(sec=round(time.time() - t, 1), **rusage_all(),
+                                   tree_peak_pss_gb_so_far=round(mem.peak_pss_gb, 3))
         log(f"[{name}] {tele['steps'][name]}")
+
+    t = time.time()
+    preflight_static()
+    step("preflight_static", t)
 
     genome = Genome(chrom_lengths())
     log("genome", genome.n, "bins")
@@ -248,16 +417,23 @@ def main():
 
     # ---------------------------------------------------------------- 2 insulation
     t = time.time()
-    snp_samples = load_snps(CHROMS[0])["samples"]
+    snp_samples = vcf_samples(CHROMS[0])
+    for c in CHROMS[1:]:
+        if vcf_samples(c) != snp_samples:
+            raise RuntimeError(f"SNP VCF sample columns differ between {CHROMS[0]} and {c}")
     L_vcf = [s for s in snp_samples if s[0] == "L"]
     screen252 = [s for s in L_vcf if s not in set(L14)]
     screen249 = [s for s in screen252 if s not in SCREEN_SENS_DROP]
-    assert len(L_vcf) == 266 and len(screen252) == 252 and len(screen249) == 249, (len(L_vcf), len(screen252))
-    assert all(s in snp_samples for s in SAMPLES29)
+    got = (len(L_vcf), len(screen252), len(screen249))
+    if got != tuple(C.EXPECT_SCREEN):
+        raise RuntimeError(f"screen sample counts {got} != expected {tuple(C.EXPECT_SCREEN)}")
+    if not all(s in snp_samples for s in SAMPLES29):
+        raise RuntimeError(f"assemblies missing from the SNP VCF: {[s for s in SAMPLES29 if s not in snp_samples]}")
     need = sorted(set(screen252) | set(SAMPLES29) | {REF})
-    miss = [s for s in need if not cworld_path(s, CHROMS[0]).exists()] + [s for s in screen252 if s not in md]
+    preflight_samples(screen252)
+    miss = [s for s in screen252 if s not in md]
     if miss:
-        raise RuntimeError(f"missing cworld/metadata for {miss}")
+        raise RuntimeError(f"missing metadata for {miss}")
     with ctx.Pool(a.threads) as pool:
         raw = dict(pool.map(_is_worker, [(s, genome.nb) for s in need], chunksize=4))
         nat = dict(pool.map(_native_worker, SAMPLES29 + [REF], chunksize=1))
@@ -285,6 +461,38 @@ def main():
     Yscreen = {"screen252": L128_matrix(screen252), "screen249": L128_matrix(screen249)}
     step("insulation", t)
 
+    # ---------------------------------------------------------------- 2b native-grid reverse check inputs
+    # Bins originate on grid g's OWN native 20 kb grid (j), are lifted to L128 by g's reverse CIGAR map
+    # (t_j = rev_t), and are paired with the L128 IS / local SNP Gram at bin floor(t_j / 20 kb) and with every
+    # sample's own-coordinate IS at the point t_j (sample g: its native bin j itself).
+    t = time.time()
+    grid_t, grid_meta = {}, {}
+    for g in CANONICAL_GRIDS:
+        grid_t[g], grid_meta[g] = {}, {}
+        for c in CHROMS:
+            r = scans[g]["chrom"][c]
+            ok = (r["rev_status"] == 0) & np.isfinite(r["rev_t"])
+            j = np.nonzero(ok)[0].astype(np.int64)
+            tt = r["rev_t"][ok].astype(np.int64)
+            b = tt // BIN
+            keep = (b >= 0) & (b < genome.nb[c])
+            j, tt, b = j[keep], tt[keep], b[keep]
+            grid_t[g][c] = (j, tt)
+            grid_meta[g][c] = b + genome.off[c]
+    _G.update(grid_t=grid_t, nat_det={s: {c: detrend(nat[s][c]) for c in CHROMS} for s in SAMPLES29})
+    with ctx.Pool(min(a.threads, 8)) as pool:
+        gv = dict(pool.map(_grid_worker, SAMPLES29, chunksize=1))
+    _G.clear()
+    GRID = {}
+    for g in CANONICAL_GRIDS:
+        U = np.concatenate([grid_meta[g][c] for c in CHROMS])
+        jl = np.concatenate([grid_t[g][c][0] for c in CHROMS])
+        ci = np.concatenate([np.full(len(grid_t[g][c][0]), CHROM_INDEX[c]) for c in CHROMS])
+        YOg = np.array([np.concatenate([gv[s][g][c] for c in CHROMS]) for s in SAMPLES29])
+        GRID[g] = dict(U=U, j=jl, chrom=ci, YO=YOg)
+    del gv
+    step("native_grid_inputs", t)
+
     # ---------------------------------------------------------------- 3 controls
     t = time.time()
     ctrlA, ctrlB = [], []
@@ -294,13 +502,17 @@ def main():
             ok = r["fwd_status"] == 0
             rt = r["rt_bin"]
             b = np.arange(genome.nb[c])
-            v = ok & (rt >= 0)
+            v = ok & (rt >= 0)                      # forward mapped AND reverse mapped
             dd = np.abs(rt - b)
-            ctrlA.append(dict(sample=s, chrom=c, n_bins=int(len(b)), n_fwd_ok=int(ok.sum()),
-                              frac_fwd_ok=float(ok.mean()), n_roundtrip=int(v.sum()),
-                              pct_exact=100 * float((dd[v] == 0).mean()) if v.any() else math.nan,
-                              pct_le1=100 * float((dd[v] <= 1).mean()) if v.any() else math.nan,
-                              pct_exact_of_fwd_ok=100 * float((v & (dd == 0)).sum() / max(1, ok.sum()))))
+            nf = int(ok.sum())
+            # primary denominator: forward-mapped bins (status 0); a reverse NaN counts as a failure
+            ctrlA.append(dict(sample=s, chrom=c, n_bins=int(len(b)), n_fwd_mapped=nf,
+                              frac_fwd_mapped=float(ok.mean()) if len(b) else math.nan,
+                              n_both_mapped=int(v.sum()),
+                              pct_exact_of_fwd=100 * float((v & (dd == 0)).sum()) / nf if nf else math.nan,
+                              pct_le1_of_fwd=100 * float((v & (dd <= 1)).sum()) / nf if nf else math.nan,
+                              pct_exact_of_both=100 * float((dd[v] == 0).mean()) if v.any() else math.nan,
+                              pct_le1_of_both=100 * float((dd[v] <= 1).mean()) if v.any() else math.nan))
     for c in CHROMS:
         x = detrend(raw[REF][c])
         y = detrend(nat[REF][c])
@@ -318,6 +530,8 @@ def main():
         ctrlB.append(dict(chrom=c, n=int(f.sum()), pearson=pr, spearman=sr, var_frac_explained=vf))
     write_tsv(OUT / "controlA_roundtrip_29x26.tsv", ctrlA)
     write_tsv(OUT / "controlB_cworld_vs_native_L128.tsv", ctrlB)
+    my_X_A01 = {s: raw[s]["A01"] for s in need} if "A01" in CHROMS else None
+    del raw, nat                                 # release the per-chromosome raw IS arrays
     step("controls", t)
 
     # ---------------------------------------------------------------- 4 Layer 0
@@ -371,7 +585,7 @@ def main():
     _G.update(screens=screens, genome=genome)
     with ctx.Pool(min(a.threads, 13)) as pool:
         ks = pool.map(_kernel_worker, CHROMS, chunksize=1)
-    snp_stats = {r["chrom"]: dict(n_snp=r["n_snp"], **r["stats"]) for r in ks}
+    snp_stats = {r["chrom"]: dict(r["stats"]) for r in ks}
     pcs = {}
     for name in screens:
         K = {r["chrom"]: r[name] for r in ks}
@@ -408,7 +622,7 @@ def main():
     for c in CHROMS:
         gram29[genome.sl(c)] = scr[c]["gram29"]
         G29[c], WLO[c], WHI[c] = scr[c]["G29"], scr[c]["wlo"], scr[c]["whi"]
-    del scr
+    del scr, Yscreen
 
     def fallback_X(b, S):
         c = CHROMS[int(genome.chrom_idx[b])]
@@ -481,7 +695,7 @@ def main():
         del i
     splits = A.cv_splits(STRATA29)
     rng = np.random.default_rng(SEED_SPLIT + 1)
-    boot_ids = set(rng.choice(len(splits), 25, replace=False).tolist())
+    boot_ids = set(rng.choice(len(splits), min(25, len(splits)), replace=False).tolist())
     A.cv_setup(gram29, YL, YO, Ucv, STRATA29, subsets, fallback_X)
     with ctx.Pool(a.threads) as pool:
         outs = pool.map(A.cv_one, [(j, sp[0], sp[1], j in boot_ids) for j, sp in enumerate(splits)], chunksize=4)
@@ -499,17 +713,48 @@ def main():
             for k in ("delta_fwd_ci", "delta_rev_ci", "asym_ci"):
                 rr[k + "_boot_lo"], rr[k + "_boot_hi"] = b[k]
         t2.append(rr)
+    # native-grid reverse check: same splits, bins defined on each canonical assembly's own grid
+    grid_cv, grid_info = [], {}
+    for g in CANONICAL_GRIDS:
+        G_ = GRID[g]
+        okg = base[G_["U"]] & np.isfinite(YL[:, G_["U"]]).all(0) & np.isfinite(G_["YO"]).all(0)
+        Ug = G_["U"][okg]
+        YLg, YOg = YL[:, Ug], G_["YO"][:, okg]
+        blk_g = G_["chrom"][okg].astype(np.int64) * 100000 + G_["j"][okg] // C.BLOCK_BINS
+        grid_info[g] = dict(n_native_bins_mapped=int(len(G_["U"])), n_cv_bins=int(len(Ug)),
+                            n_distinct_L128_bins=int(len(np.unique(Ug))))
+        if len(Ug) < 10:
+            grid_info[g]["status"] = "unestimable_low_signal"
+            continue
+        A.cv_setup(gram29, YLg, YOg, Ug, STRATA29, OrderedDict(all=np.arange(len(Ug))), fallback_X,
+                   y_cols=np.arange(len(Ug)))
+        with ctx.Pool(a.threads) as pool:
+            og = pool.map(A.cv_one, [(j, sp[0], sp[1], j in boot_ids) for j, sp in enumerate(splits)], chunksize=4)
+        rows_g = [r for o in og for r in o[0]]
+        bg = A.cv_bootstrap([v for o in og for v in o[1]], blk_g)
+        cv_nfb += int(sum(o[2] for o in og))
+        del og
+        for r in A.summarize_cv(rows_g):
+            b = bg.get(r["q"]) if r["mode"] == "excess" else None
+            rr = OrderedDict(section="grid_native_cv", screen="none(discovery=half)", cohort=PRIMARY, grid=g,
+                             set=f"native_{g}|{r['mode']}|top{int(round(r['q'] * 100))}%", **r)
+            if b:
+                for k in ("delta_fwd_ci", "delta_rev_ci", "asym_ci"):
+                    rr[k + "_boot_lo"], rr[k + "_boot_hi"] = b[k]
+            grid_cv.append(rr)
+    A._CV.clear()
+    del GRID
+    t2.extend(grid_cv)
     write_tsv(OUT / "cv_split_evaluations.tsv", cv_rows)
     step("split_half_cv", t)
 
     # ---------------------------------------------------------------- 10 A01 bridge
     t = time.time()
     from rs_bridge import run_bridge
-    try:
-        bridge = run_bridge({s: scans[s]["legacy_A01"] for s in SAMPLES29},
-                            {s: raw[s]["A01"] for s in need})
-    except Exception as e:                     # recorded, never silently ignored
-        bridge = dict(error=f"{type(e).__name__}: {e}")
+    if "A01" not in CHROMS:
+        raise RuntimeError("the A01 bridge needs chromosome A01 in CHROMS")
+    bridge = run_bridge({s: scans[s]["legacy_A01"] for s in SAMPLES29}, my_X_A01)   # errors propagate
+    del my_X_A01
     log("bridge", {k: v for k, v in bridge.items() if not isinstance(v, dict)})
     step("a01_bridge", t)
 
@@ -524,34 +769,37 @@ def main():
                                              for s in SAMPLES29], chunksize=1))
     _G.clear()
     paf_m = E.merge_events(list(pev.values()))
+    del pev
     clu = E.load_clusters()
     keep = E.drop_overlapping_source1(paf_m, clu)
-    paf_k = {k: v[keep] for k, v in paf_m.items()}
-    S1 = E.concat_events(clu, paf_k)
+    S1 = E.concat_events(clu, E.subset_events(paf_m, keep))
     pav, seqs, pav_st = E.parse_pav_vcf()
     te_ref = E.load_te_intervals(REF, lib)
-    te = np.full(len(pav["s"]), np.nan)
+    te = np.full(E.n_events(pav), np.nan)
     for ci in np.unique(pav["chrom"]):
         m = (pav["chrom"] == ci) & (pav["kind"] == 0)
         te[m] = E.te_frac(te_ref.get(CHROMS[ci]), pav["s"][m], pav["e"][m])
+    # minimap2 runs alone in the parent (no pool alive): -t = allocated threads; failures raise
     frac, mm_info = E.minimap2_te_frac(seqs, a.threads, f"{os.getpid()}_{int(time.time())}")
-    mi = pav["kind"] == 1
-    te[mi] = frac[pav["seq_id"][mi]] if len(frac) else np.nan
-    pav["te"], pav["te_max"] = te, te
-    pav["source"] = np.full(len(te), E.SRC_PAV)
-    pav["n_carriers"] = np.full(len(te), -1)
+    del seqs
+    mi = (pav["kind"] == 1) & (pav["seq_id"] >= 0)
+    te[mi] = frac[pav["seq_id"][mi]]
+    pav["te"], pav["te_max"] = te, te.copy()
     keep2 = E.drop_overlapping_source1(pav, S1)
-    S2 = {k: v[keep2] for k, v in pav.items()}
+    S2 = E.subset_events(pav, keep2)
     EV = E.concat_events(S1, S2)
-    ev_stats = dict(n_clusters=int(len(clu["s"])), n_paf_merged=int(len(paf_m["s"])), n_paf_kept=int(keep.sum()),
-                    n_pav_filtered=int(len(pav["s"])), n_pav_kept=int(keep2.sum()), n_events=int(len(EV["s"])),
-                    pav_vcf=pav_st, minimap2=mm_info,
-                    te_unknown_frac=float(np.mean(~np.isfinite(EV["te"]))))
+    # Tier-3 veto: the complete union of qualifying Source-1 + Source-2 events BEFORE any dedup
+    EV_union = E.concat_events(clu, paf_m, pav)
+    ev_stats = dict(n_clusters=E.n_events(clu), n_paf_merged=E.n_events(paf_m), n_paf_kept=int(keep.sum()),
+                    n_pav_filtered=E.n_events(pav), n_pav_kept=int(keep2.sum()), n_events=E.n_events(EV),
+                    n_events_veto_union=E.n_events(EV_union), pav_vcf=pav_st, minimap2=mm_info,
+                    te_unknown_frac=float(np.mean(~np.isfinite(EV["te"]))) if E.n_events(EV) else math.nan)
     log("events", {k: v for k, v in ev_stats.items() if not isinstance(v, dict)})
     TIERS = OrderedDict()
     for wn, wb in (("W100kb", 5), ("W20kb", 1)):
         for dl in (200, 50):
-            TIERS[f"{wn}_dL{dl}"] = E.bin_tiers(EV, genome, w_bins=wb, dl_min=dl)
+            TIERS[f"{wn}_dL{dl}"] = E.bin_tiers(EV, genome, w_bins=wb, dl_min=dl, veto_ev=EV_union)
+    del EV_union
     PT = TIERS["W100kb_dL200"]
     multi = np.zeros(genome.n)
     secd = np.zeros(genome.n)
@@ -638,6 +886,12 @@ def main():
             t4.append(OrderedDict(section="grid_origin_cv", cohort=PRIMARY, set=f"{r['subset']}|top{int(round(r['q'] * 100))}%",
                                   **{k: r[k] for k in ("n_evals", "delta_fwd_mean", "delta_rev_mean", "asym_mean",
                                                        "asym_p2.5", "asym_p97.5", "frac_asym_gt0")}))
+    for r in grid_cv:
+        if r["mode"] == "excess":
+            t4.append(OrderedDict(section="grid_native_cv", cohort=PRIMARY, set=r["set"],
+                                  **{k: r.get(k) for k in ("n_evals", "delta_fwd_mean", "delta_rev_mean", "asym_mean",
+                                                           "asym_p2.5", "asym_p97.5", "frac_asym_gt0",
+                                                           "asym_ci_boot_lo", "asym_ci_boot_hi")}))
     for tag in ("266L", "252L_drop14L"):
         if tag in bridge:
             t4.append(OrderedDict(section="A01_bridge_check", cohort="Legacy_29_unadj(A01,legacy Lift)", screen=tag,
@@ -662,9 +916,15 @@ def main():
                         n_R2gt0p30=int((m[r3_bins]).sum()), n_FDRlt0p05=int((m[fdr_bins]).sum()),
                         median_snps_per_window=float(np.median(sc["nsnp"][m & sc["universe"]])) if (m & sc["universe"]).any() else math.nan)
         rows = ca[c] if c != "genome" else ctrlA
-        r["ctrlA_pct_exact_median"] = float(np.nanmedian([x["pct_exact"] for x in rows]))
-        r["ctrlA_pct_le1_median"] = float(np.nanmedian([x["pct_le1"] for x in rows]))
-        r["ctrlA_pct_exact_min"] = float(np.nanmin([x["pct_exact"] for x in rows]))
+        nf = sum(x["n_fwd_mapped"] for x in rows)
+        med = lambda k: float(np.nanmedian(v)) if np.isfinite(v := np.array([x[k] for x in rows], float)).any() else math.nan
+        mn = lambda k: float(np.nanmin(v)) if np.isfinite(v := np.array([x[k] for x in rows], float)).any() else math.nan
+        r["ctrlA_n_fwd_mapped"] = int(nf)
+        r["ctrlA_n_both_mapped"] = int(sum(x["n_both_mapped"] for x in rows))
+        r["ctrlA_pct_exact_of_fwd_median"] = med("pct_exact_of_fwd")
+        r["ctrlA_pct_le1_of_fwd_median"] = med("pct_le1_of_fwd")
+        r["ctrlA_pct_exact_of_fwd_min"] = mn("pct_exact_of_fwd")
+        r["ctrlA_pct_exact_of_both_median"] = med("pct_exact_of_both")
         if c != "genome":
             r["ctrlB_pearson"], r["ctrlB_spearman"], r["ctrlB_var_frac"] = (cb[c]["pearson"], cb[c]["spearman"],
                                                                           cb[c]["var_frac_explained"])
@@ -695,27 +955,30 @@ def main():
                 for k, v in SCR.items()},
         cohorts={k: v.info for k, v in CE.items()}, snp=snp_stats, events=ev_stats, bridge=bridge,
         cv=dict(n_splits=len(splits), n_evals=2 * len(splits), n_fallback=cv_nfb, n_universe=int(len(Ucv)),
-                subsets={k: int(len(v)) for k, v in subsets.items()}, boot=cv_boot),
+                subsets={k: int(len(v)) for k, v in subsets.items()}, boot=cv_boot, native_grid=grid_info,
+                null="exact closed-form within-stratum permutation expectation (N_perm -> infinity limit)"),
         subgenome_tests=sub_rows,
         paf={s: dict(kind=scans[s]["paf_kind"], **scans[s]["stats"]) for s in SAMPLES29})
     json.dump(jsonable(summary), open(OUT / "run_summary.json", "w"), indent=1)
     t = time.time()
-    try:
-        import rs_figures
-        fig_info = rs_figures.make_all(OUT, t1, t2, t3, perchrom)
-    except Exception as e:
-        fig_info = dict(error=f"{type(e).__name__}: {e}")
-        log("FIGURES FAILED", fig_info)
+    import rs_figures                                # failures propagate: no SUCCESS.json
+    fig_info = rs_figures.make_all(OUT, t1, t2, t3, perchrom)
     step("figures", t)
     import rs_report
     rs_report.write_report(OUT, summary, t1, t2, t3, t4, fig_info)
 
-    # ---------------------------------------------------------------- 16 SUCCESS.json
+    # ---------------------------------------------------------------- 16 hard gates, SUCCESS.json
+    bad = [f for f in EXPECTED_OUTPUTS if not (OUT / f).is_file() or (OUT / f).stat().st_size == 0]
+    if bad:
+        raise RuntimeError(f"expected outputs missing or empty: {bad}")
+    if C.BRIDGE_EXPECT is not None and bridge.get("reproduced_266L") is not True:
+        raise RuntimeError(f"A01 bridge did not reproduce the legacy 266L result: {bridge.get('266L')} vs "
+                           f"{bridge.get('expected_266L')}")
     tele["wall_sec"] = round(time.time() - T0, 1)
-    tele.update(peak_rss_gb())
+    tele.update(rusage_all())
+    tele.update(mem.stop())
     files = sorted(p for p in OUT.iterdir() if p.is_file() and p.name != "SUCCESS.json")
-    ok = (isinstance(fig_info, dict) and "error" not in fig_info)
-    succ = dict(status="success" if ok else "success_with_figure_error", out_dir=str(OUT), provenance=prov,
+    succ = dict(status="success", out_dir=str(OUT), provenance=prov,
                 telemetry=tele, outputs={p.name: dict(sha256=sha256(p), bytes=p.stat().st_size) for p in files},
                 bridge_reproduced_266L=bridge.get("reproduced_266L"), figures=fig_info)
     tmp = OUT / f"SUCCESS.json.tmp.{os.getpid()}"

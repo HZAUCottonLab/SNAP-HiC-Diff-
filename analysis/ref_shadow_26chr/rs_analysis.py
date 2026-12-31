@@ -1,14 +1,17 @@
 """Array-level analysis steps (no file I/O): Layer 0, screen, cohort evaluation, bin sets, thresholds,
 split-half CV, TE-tier statistics, cluster-robust OLS.  Used by rs_pipeline.py and test_synthetic.py."""
 import math
+import warnings
 from collections import OrderedDict, deque
 
 import numpy as np
 import scipy.linalg
 import scipy.stats
 
+from rs_common import expand_ranges, paint_bins
 from rs_common import (BIN, BLOCK_BINS, BP_FLANK_BINS, K_LOCAL, K_SCREEN, MAP_MIN_FRAC, MIN_SNP_SCREEN, NBOOT,
                        NPERM_EVAL, SEED, SEED_BOOT, SEED_SPLIT, WIN)
+from rs_stats import UNEST, cv_valid_mask
 from rs_stats import (REL_DECISIVE, basis_svd, bases_gram, block_counts, design_basis, directional, empirical_q,
                       exact_perm_expect, half_stats, make_perms, pct, project_gram, r2_obs, r2_perm, residualize,
                       shadow_summary, stratified_splits, wmedian)
@@ -16,10 +19,14 @@ from rs_stats import (REL_DECISIVE, basis_svd, bases_gram, block_counts, design_
 
 # ----------------------------------------------------------------------------- Layer 0
 def breakpoint_mask(nb, positions, flank=BP_FLANK_BINS):
+    """Bins within `flank` bins of a breakpoint (0-based bp position), exact painting of [p, p+1)."""
     m = np.zeros(nb, bool)
-    for p in positions:
-        b = int(p) // BIN
-        m[max(0, b - flank):min(nb, b + flank + 1)] = True
+    p = np.asarray(list(positions), np.int64)
+    if nb <= 0 or p.size == 0:
+        return m
+    lo, hi = paint_bins(p, p + 1, nb, flank * BIN)
+    idx, _ = expand_ranges(lo, hi)
+    m[idx] = True
     return m
 
 
@@ -33,6 +40,7 @@ def layer0(nb, end_m, map_frac, bp_positions, min_map=MAP_MIN_FRAC):
 
 # ----------------------------------------------------------------------------- screen
 def snp_bins(pos, nb):
+    """pos: 0-based SNP positions (rs_geno stores POS - 1), sorted.  Bin = pos // BIN = (POS-1) // BIN."""
     b = np.minimum(np.asarray(pos) // BIN, nb - 1)
     lo = np.searchsorted(b, np.arange(nb), "left")
     hi = np.searchsorted(b, np.arange(nb), "right")
@@ -162,7 +170,7 @@ class CohortEval:
 
 
 def eval_cohort(G29, YL, YO, U, sidx, strata, adjust, stratified, k=K_LOCAL, nperm=NPERM_EVAL, seed=SEED,
-                fallback_X=None, chunk=20000):
+                fallback_X=None, chunk=4096):
     """G29: (Nbins, 29, 29) raw window Grams; YL/YO: (29, Nbins); U: global bins (complete in cohort);
     sidx: cohort sample indices into the 29; strata: 0/1 (L/H) for the cohort samples.
     fallback_X(b, S) -> window dosage matrix (nsnp, |S|) for exact SVD."""
@@ -298,8 +306,12 @@ def subgenome_tests(per_chrom):
 _CV = {}
 
 
-def cv_setup(G29, YL, YO, U, strata, subsets, fallback_X=None):
-    _CV.update(G=G29[U], YL=YL[:, U], YO=YO[:, U], strata=np.asarray(strata), subsets=subsets,
+def cv_setup(G29, YL, YO, U, strata, subsets, fallback_X=None, y_cols=None):
+    """U: L128 bins whose window Gram is used (G29[U]).  y_cols: columns of YL/YO paired with U
+    (default U; the native-grid check passes already-paired (29, len(U)) arrays with y_cols=None and
+    YL/YO indexed by position via y_cols=np.arange(len(U)))."""
+    yc = U if y_cols is None else y_cols
+    _CV.update(G=G29[U], YL=YL[:, yc], YO=YO[:, yc], strata=np.asarray(strata), subsets=subsets,
                fallback_X=fallback_X, U=U)
 
 
@@ -324,9 +336,10 @@ def cv_one(args):
         for sub_name, sub in _CV["subsets"].items():
             dd = {k: x[sub] for k, x in d.items() if k != "nfb"}
             vv = {k: x[sub] for k, x in v.items() if k != "nfb"}
+            valid = cv_valid_mask(dd, vv)           # both halves x both coordinates, finite, ke >= 1
             for mode in ("excess", "raw"):
                 for q in CV_QS:
-                    r, sf, sr = directional(dd, vv, q, mode)
+                    r, sf, sr = directional(dd, vv, q, mode, valid)
                     r.update(split=j, direction=direction, subset=sub_name, mode=mode, q=q)
                     rows.append(r)
                     if keep_vectors and sub_name == "all" and mode == "excess":
@@ -342,29 +355,45 @@ def cv_splits(strata, n_splits=None, seed=SEED_SPLIT):
 
 
 def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
-    """Block bootstrap of mean asym over the stored split-evaluations (selection fixed)."""
+    """Block bootstrap of mean asym over the stored split-evaluations (selection fixed).
+    Same unestimable rule as the point estimates: a direction with < 10 selected bins, or whose
+    re-weighted validated selected-coordinate excess is <= 0.005, is NaN in that resample."""
+    out = {}
+    blk = np.asarray(blk)
+    if len(blk) == 0 or not vecs:
+        return {q: dict(delta_fwd_ci=(math.nan, math.nan), delta_rev_ci=(math.nan, math.nan),
+                        asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), status=UNEST) for q in CV_QS}
     rng = np.random.default_rng(seed)
     C, inv = block_counts(blk, nboot, rng)
     W = C[:, inv]
-    out = {}
+    nanb = np.full(nboot, np.nan)
+
+    def one(sel, a, b):
+        if len(sel) < 10:
+            return nanb
+        da, db = wmedian(a[sel], W[:, sel]), wmedian(b[sel], W[:, sel])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(da > 0.005, 1 - db / np.where(da > 0.005, da, 1), np.nan)
+
     for q in CV_QS:
         V = [v for v in vecs if v["q"] == q]
         if not V:
+            out[q] = dict(delta_fwd_ci=(math.nan, math.nan), delta_rev_ci=(math.nan, math.nan),
+                          asym_ci=(math.nan, math.nan), n_evals=0, nboot=int(nboot), status=UNEST)
             continue
         acc = []
         for v in V:
-            dLf = wmedian(v["exL"][v["sf"]], W[:, v["sf"]])
-            dOf = wmedian(v["exO"][v["sf"]], W[:, v["sf"]])
-            dLr = wmedian(v["exL"][v["sr"]], W[:, v["sr"]])
-            dOr = wmedian(v["exO"][v["sr"]], W[:, v["sr"]])
-            with np.errstate(invalid="ignore", divide="ignore"):
-                df = np.where(dLf > 0.005, 1 - dOf / dLf, np.nan)
-                dr = np.where(dOr > 0.005, 1 - dLr / dOr, np.nan)
+            df = one(v["sf"], v["exL"], v["exO"])
+            dr = one(v["sr"], v["exO"], v["exL"])
             acc.append((df, dr, df - dr))
         A = np.array(acc)                         # (nev, 3, nboot)
-        m = np.nanmean(A, axis=0)
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)      # all-NaN columns -> NaN
+            m = np.nanmean(A, axis=0)
+        fin = np.isfinite(m[2])
         out[q] = dict(delta_fwd_ci=pct(m[0]), delta_rev_ci=pct(m[1]), asym_ci=pct(m[2]), n_evals=len(V),
-                      nboot=int(nboot))
+                      nboot=int(nboot), boot_unestimable_frac=float(np.mean(~fin)),
+                      status="ok" if fin.any() else UNEST)
     return out
 
 

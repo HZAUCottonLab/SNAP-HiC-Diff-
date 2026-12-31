@@ -70,9 +70,20 @@ def project_gram(G, Q):
     return A - (A @ Q) @ Q.T              # ... (I - QQ^T)
 
 
-def bases_gram(Gp, k, fallback=None, chunk=20000):
+def bases_gram(Gp, k, fallback=None, chunk=4096):
     """Gp: (B, n, n) projected Grams.  Returns Q (B, n, k) zero-padded, k_eff (B,), n_fallback.
-    fallback(i) -> (q or None, rank) exact SVD for window i (required for ambiguous windows)."""
+    fallback(i) -> (q or None, rank) exact SVD for window i (required for ambiguous windows).
+
+    Rank cut-off consistency with the SVD path: lam_i = s_i^2 (negative round-off clipped to 0).
+    The SVD keeps s_i > max(n, m) eps s_1; that threshold on lam is (max(n,m) eps)^2 lam_1 ~ 1e-26 lam_1,
+    far below the absolute eigh error ~eps lam_1, so it cannot be evaluated on the Gram.  A window is
+    therefore accepted on the Gram path only when lam_k >= REL_DECISIVE lam_1 (s_k/s_1 >= 1e-4, where the
+    two rules provably agree: rank >= k); every other window (rank < k, or s_k/s_1 in the unresolvable
+    band) goes to the exact thin SVD fallback.  The top-k eigenvectors equal the top-k left singular
+    vectors up to rotation inside the span, so R^2 agrees to ~eps/gap.  Tie case: if lam_k == lam_{k+1}
+    (exactly tied singular values at the cut) the k-dim subspace is not unique for EITHER method; both
+    return an arbitrary member and R^2 may differ.  Ties have measure zero for real dosage windows and
+    are not covered by the 1e-12 agreement test."""
     B, n, _ = Gp.shape
     Qo = np.zeros((B, n, k))
     ke = np.zeros(B, np.int64)
@@ -82,7 +93,7 @@ def bases_gram(Gp, k, fallback=None, chunk=20000):
         G = Gp[sl]
         G = 0.5 * (G + np.transpose(G, (0, 2, 1)))
         w, v = np.linalg.eigh(G)
-        w = w[:, ::-1]
+        w = np.maximum(w[:, ::-1], 0.0)          # lam = s^2 >= 0
         v = v[:, :, ::-1]
         lam1 = w[:, 0]
         kk = min(k, n)
@@ -207,8 +218,10 @@ def empirical_q(obs, perm):
 
 # ----------------------------------------------------------------------------- block bootstrap
 def block_counts(blk, nboot, rng):
-    ub, inv = np.unique(blk, return_inverse=True)
+    ub, inv = np.unique(np.asarray(blk), return_inverse=True)
     nb = len(ub)
+    if nb == 0:
+        return np.zeros((nboot, 0), np.int32), np.zeros(0, np.int64)
     C = rng.multinomial(nb, np.full(nb, 1.0 / nb), size=nboot).astype(np.int32)
     return C, inv
 
@@ -216,6 +229,9 @@ def block_counts(blk, nboot, rng):
 def wmedian(vals, W, chunk=100):
     """Median of each weighted resample: row r of W gives integer multiplicities of vals."""
     vals = np.asarray(vals, float)
+    W = np.asarray(W)
+    if vals.size == 0 or W.ndim != 2 or W.shape[1] == 0:
+        return np.full(W.shape[0] if W.ndim == 2 else 0, np.nan)
     o = np.argsort(vals, kind="stable")
     v = vals[o]
     out = np.empty(W.shape[0])
@@ -233,7 +249,11 @@ def wmedian(vals, W, chunk=100):
 
 
 def wmean(vals, W):
-    return (W @ np.asarray(vals, float)) / W.sum(1)
+    W = np.asarray(W)
+    if W.ndim != 2 or W.shape[1] == 0:
+        return np.full(W.shape[0] if W.ndim == 2 else 0, np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (W @ np.asarray(vals, float)) / W.sum(1)
 
 
 def pct(x, lo=2.5, hi=97.5):
@@ -242,6 +262,21 @@ def pct(x, lo=2.5, hi=97.5):
     if len(x) == 0:
         return (math.nan, math.nan)
     return (float(np.percentile(x, lo)), float(np.percentile(x, hi)))
+
+
+UNEST = "unestimable_low_signal"
+SHADOW_KEYS = ["n_bins", "n_blocks", "status", "real_L", "null_L", "real_own", "null_own", "dR2_L", "dR2_own",
+               "dR2_L_mean", "dR2_own_mean", "shadow", "shadow_mean", "dR2_L_ci", "dR2_own_ci", "shadow_ci",
+               "shadow_boot_unestimable_frac", "diff_L_minus_own", "diff_ci", "p_boot_two_sided",
+               "p_flip_two_sided"]
+
+
+def _empty_shadow(n):
+    out = {k: math.nan for k in SHADOW_KEYS}
+    for k in ("dR2_L_ci", "dR2_own_ci", "shadow_ci", "diff_ci"):
+        out[k] = (math.nan, math.nan)
+    out.update(n_bins=int(n), n_blocks=0, status=UNEST)
+    return out
 
 
 def shadow_ratio(dL, dO, n):
@@ -260,9 +295,8 @@ def shadow_summary(R2L, R2O, PL, PO, nbL, nbO, sel, blk, nboot, seed, nflip=1000
     """
     sel = np.asarray(sel, np.int64)
     n = len(sel)
-    out = dict(n_bins=int(n))
+    out = _empty_shadow(n)
     if n == 0:
-        out.update(status="empty")
         return out
     rl, ro = R2L[sel], R2O[sel]
     out["real_L"] = float(np.median(rl))
@@ -276,6 +310,9 @@ def shadow_summary(R2L, R2O, PL, PO, nbL, nbO, sel, blk, nboot, seed, nflip=1000
     sh, status = shadow_ratio(out["dR2_L"], out["dR2_own"], n)
     shm, _ = shadow_ratio(out["dR2_L_mean"], out["dR2_own_mean"], n)
     out.update(shadow=sh, shadow_mean=shm, status=status)
+    out["diff_L_minus_own"] = out["dR2_L"] - out["dR2_own"]
+    if n < 10:                                   # point estimates only; resampling unestimable
+        return out
     rng = np.random.default_rng(seed)
     C, inv = block_counts(blk[sel], nboot, rng)
     W = C[:, inv]
@@ -283,13 +320,12 @@ def shadow_summary(R2L, R2O, PL, PO, nbL, nbO, sel, blk, nboot, seed, nflip=1000
     mnl, mno = float(np.median(nbL[sel])), float(np.median(nbO[sel]))
     dl = wmedian(rl, W) - (out["null_L"] + wmedian(nbL[sel], W) - mnl)
     do = wmedian(ro, W) - (out["null_own"] + wmedian(nbO[sel], W) - mno)
-    shb = np.where(dl > 0.005, 1 - do / np.where(dl > 0.005, dl, 1), np.nan) if n >= 10 else np.full(nboot, np.nan)
+    shb = np.where(dl > 0.005, 1 - do / np.where(dl > 0.005, dl, 1), np.nan)
     D = dl - do
     out["dR2_L_ci"] = pct(dl)
     out["dR2_own_ci"] = pct(do)
     out["shadow_ci"] = pct(shb)
     out["shadow_boot_unestimable_frac"] = float(np.mean(~np.isfinite(shb)))
-    out["diff_L_minus_own"] = out["dR2_L"] - out["dR2_own"]
     out["diff_ci"] = pct(D)
     out["p_boot_two_sided"] = float(min(1.0, 2 * (1 + min((D <= 0).sum(), (D >= 0).sum())) / (nboot + 1)))
     e = (rl - nbL[sel]) - (ro - nbO[sel])
@@ -345,19 +381,43 @@ def top_frac(x, q):
     return fin[o]
 
 
-def directional(disc, val, q, mode):
-    """Forward (L128-selected) and reverse (own-selected) shadow for one discovery/validation pair."""
-    exLd, exOd = disc["rL"] - disc["nL"], disc["rO"] - disc["nO"]
-    exLv, exOv = val["rL"] - val["nL"], val["rO"] - val["nO"]
-    keyL = exLd if mode == "excess" else disc["rL"]
-    keyO = exOd if mode == "excess" else disc["rO"]
-    sf, sr = top_frac(keyL, q), top_frac(keyO, q)
-    r = {}
-    dLf, dOf = float(np.nanmedian(exLv[sf])), float(np.nanmedian(exOv[sf]))
-    dLr, dOr = float(np.nanmedian(exLv[sr])), float(np.nanmedian(exOv[sr]))
+def cv_valid_mask(disc, val):
+    """Bins usable in one split-evaluation: finite observed R^2 and exact null in BOTH halves and BOTH
+    coordinates (NaN encodes ke == 0, zero variance, or an invalid bin)."""
+    m = np.ones(len(disc["rL"]), bool)
+    for h in (disc, val):
+        for k in ("rL", "rO", "nL", "nO"):
+            m &= np.isfinite(h[k])
+    return m
+
+
+def _delta(d_sel, d_other, n_sel):
+    if n_sel < SHADOW_MIN_N or not np.isfinite(d_sel) or d_sel <= SHADOW_MIN_DR2:
+        return math.nan, UNEST
+    return 1 - d_other / d_sel, "ok"
+
+
+SHADOW_MIN_N, SHADOW_MIN_DR2 = 10, 0.005
+
+
+def directional(disc, val, q, mode, valid=None):
+    """Forward (L128-selected) and reverse (own-selected) shadow for one discovery/validation pair.
+    Selection AND validation are restricted to the shared valid mask; fewer than 10 selected bins or a
+    validated selected-coordinate excess <= 0.005 makes that direction unestimable (NaN, status)."""
+    if valid is None:
+        valid = cv_valid_mask(disc, val)
+    vi = np.nonzero(valid)[0]
+    exLd, exOd = disc["rL"][vi] - disc["nL"][vi], disc["rO"][vi] - disc["nO"][vi]
+    exLv, exOv = val["rL"][vi] - val["nL"][vi], val["rO"][vi] - val["nO"][vi]
+    keyL = exLd if mode == "excess" else disc["rL"][vi]
+    keyO = exOd if mode == "excess" else disc["rO"][vi]
+    lf, lr = top_frac(keyL, q), top_frac(keyO, q)
+    r = dict(n_valid=int(len(vi)), n_sel=int(len(lf)), n_sel_rev=int(len(lr)))
+    med = lambda x: float(np.median(x)) if len(x) else math.nan
+    dLf, dOf, dLr, dOr = med(exLv[lf]), med(exOv[lf]), med(exLv[lr]), med(exOv[lr])
     r["fwd_dL"], r["fwd_dO"], r["rev_dL"], r["rev_dO"] = dLf, dOf, dLr, dOr
-    r["delta_fwd"] = 1 - dOf / dLf if dLf > 0.005 else math.nan
-    r["delta_rev"] = 1 - dLr / dOr if dOr > 0.005 else math.nan
+    r["delta_fwd"], r["status_fwd"] = _delta(dLf, dOf, len(lf))
+    r["delta_rev"], r["status_rev"] = _delta(dOr, dLr, len(lr))
     r["asym"] = r["delta_fwd"] - r["delta_rev"]
-    r["n_sel"] = int(len(sf))
-    return r, sf, sr
+    r["status"] = "ok" if (r["status_fwd"] == "ok" and r["status_rev"] == "ok") else UNEST
+    return r, vi[lf], vi[lr]

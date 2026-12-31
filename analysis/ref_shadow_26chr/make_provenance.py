@@ -58,7 +58,7 @@ def main():
     inputs = {k: stat_tag(getattr(C, k)) for k in
               ["CWORLD", "FEAT_TAD", "S1_CHAIN", "PAF_CACHE_RO", "LEGACY_JSON", "CHK", "META", "STAGE0",
                "CLUSTERS", "REARR_LD", "INV_BED", "TRA_BED", "PAV_VCF", "TE_DIR", "TE_LIB", "L128_FAI"]}
-    inputs["SNP_VCF"] = {c: stat_tag(C.SNP_VCF.format(chrom=c)) for c in C.CHROMS}
+    inputs["SNP_VCF"] = {c: stat_tag(C.snp_vcf_path(c)) for c in C.CHROMS}
     prov = {
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "branch": git("rev-parse", "--abbrev-ref", "HEAD"),

@@ -6,6 +6,17 @@ Test 2  Gram eigensolver == SVD+QR (|dR2| < 1e-12), rank-deficient and monomorph
         vs brute force, exact permutation expectation vs Monte Carlo
 Test 3  L/H confounding null (adjusted + stratified permutations remove the L/H artefact)
 Test 4  end-to-end 3-tier simulation (T1 shadow > 0.8, T3 ~ 0, CV asym > 0.5, monotone q, unestimable guard)
+Test 5  miniature END-TO-END pipeline: rs_pipeline.py run as a subprocess on a generated 2-chromosome workspace
+        (A01 + D01) in the real on-disk formats -- single-prefix HC04_<c>_impute.vcf.gz SNP VCFs, cworld 4 kb and
+        native 20 kb IS, cg:Z PAF with +/- strands, TE InDels and A01-only secondary lines, panEDTA GFFs + TElib,
+        clusters.tsv, rearrangement tables, multi-ALT PAV VCF (real minimap2), mock CHK bridge inputs.  Asserts
+        rc == 0, every expected output non-empty, SUCCESS.json telemetry, n_snp, 0-based SNP positions, Control A
+        denominator, native-grid CV, union veto counts; a second run with the SNP VCFs absent must fail in the
+        preflight without SUCCESS.json
+Test 6  review regressions: single HC04_ prefix + preflight, empty interval sets / depth < 2, empty bootstrap /
+        CV / shadow inputs (unestimable_low_signal), Gram == SVD at n_half = 14 for rank 1/2/3/full windows,
+        canonical empty event tables, per-ALT PAV parsing with anchor trimming, minimap2 failure -> RuntimeError,
+        Tier-3 veto from the complete union, exact painting vs brute force
 """
 import hashlib
 import json
@@ -268,10 +279,429 @@ def test4():
                             power_q05=float(np.mean(q[caus] < 0.05)))
 
 
+# ============================================================================= Test 6 (review regressions)
+def test6():
+    import gzip
+    import rs_pipeline as RP
+    import rs_common as RC
+    from rs_liftover import IntervalSet, depth_ge, per_bin_covered
+    from rs_stats import SHADOW_KEYS, UNEST, block_counts, directional, shadow_summary, wmedian
+    rng = np.random.default_rng(6)
+    res = {}
+    # 1. single-prefix SNP VCF names, preflight
+    p1, p2 = RC.snp_vcf_path("A01"), RC.snp_vcf_path("HC04_A01")
+    check(p1 == p2 and p1.name == "HC04_A01_impute.vcf.gz", f"snp_vcf_path {p1} {p2}")
+    check(all(RC.snp_vcf_path(c).name.count("HC04_") == 1 for c in CHROMS), "double HC04_ prefix")
+    try:
+        RP.check_paths([HERE, os.path.join(HERE, f"__missing_{os.getpid()}__")])
+        raise AssertionError("check_paths accepted a missing path")
+    except FileNotFoundError:
+        pass
+    check(RP.check_paths([HERE]) is True, "check_paths on an existing path")
+    # 3. empty interval sets / depth < 2 everywhere
+    iv = IntervalSet([], [])
+    check(len(iv) == 0 and iv.total == 0, "empty IntervalSet total")
+    check(np.array_equal(iv.cov_upto(np.array([0, 5, 10])), [0, 0, 0]), "empty cov_upto")
+    check(np.array_equal(iv.covered(np.array([0, 3]), np.array([5, 9])), [0, 0]), "empty covered")
+    d2 = depth_ge([0, 30000, 70000], [20000, 60000, 90000], 2)
+    check(len(d2) == 0, "non-overlapping blocks have depth < 2")
+    check(np.array_equal(per_bin_covered(d2, 5), np.zeros(5)), "per_bin_covered on empty set")
+    idx, st = build_index([parse_paf_fields(paf("A01", 100000, 0, 40000, "+", "A01", 100000, 0, 40000, "40000M")),
+                           parse_paf_fields(paf("A01", 100000, 50000, 90000, "+", "A01", 100000, 50000, 90000,
+                                                "40000M"))])
+    q, s_ = idx.fwd("A01", np.array([10000, 45000, 60000]))
+    check(list(s_) == [ST_OK, 1, ST_OK] and q[0] == 10000 and q[2] == 60000, f"non-overlapping fwd {q} {s_}")
+    # 4. empty bootstrap / CV inputs
+    C0, inv = block_counts(np.zeros(0, np.int64), 7, rng)
+    check(C0.shape == (7, 0) and len(inv) == 0, "block_counts(nb == 0)")
+    check(np.isnan(wmedian(np.zeros(0), np.zeros((7, 0)))).all(), "wmedian empty")
+    z = np.zeros(0)
+    ss = shadow_summary(z, z, np.zeros((5, 0)), np.zeros((5, 0)), z, z, np.zeros(0, np.int64), np.zeros(0, np.int64),
+                        50, 1)
+    check(set(SHADOW_KEYS) <= set(ss) and ss["status"] == UNEST and math.isnan(ss["shadow"]), "empty shadow_summary")
+    cb = A.cv_bootstrap([], np.zeros(0, np.int64))
+    check(all(v["status"] == UNEST and math.isnan(v["asym_ci"][0]) for v in cb.values()), "empty cv_bootstrap")
+    n = 30
+    mk = lambda: dict(rL=np.full(n, np.nan), rO=np.full(n, np.nan), nL=np.zeros(n), nO=np.zeros(n))
+    dd, vv = mk(), mk()
+    for h in (dd, vv):
+        h["rL"][:8], h["rO"][:8] = rng.uniform(0.2, 0.5, 8), rng.uniform(0.2, 0.5, 8)
+    r, sf, sr = directional(dd, vv, 0.5, "excess")
+    check(r["n_valid"] == 8 and r["status"] == UNEST and math.isnan(r["delta_fwd"]) and math.isnan(r["asym"]),
+          f"directional with < 10 valid bins {r}")
+    vv["rL"][3] = np.nan                                    # valid mask is shared by both halves
+    r, _, _ = directional(dd, vv, 1.0, "raw")
+    check(r["n_valid"] == 7, "shared valid mask (both halves, both coordinates)")
+    # 9a. Gram path == SVD on full-rank and rank-1/2/3 non-tied windows (n_half = 14, k = 2)
+    st14 = np.array([0] * 7 + [1] * 7)
+    Qe = design_basis(14, st14)
+    Xs = []
+    for rank in (1, 2, 3, None):
+        for _ in range(40):
+            if rank is None:
+                X = rng.binomial(2, 0.4, size=(14, 30)).astype(float)
+            else:
+                X = rng.normal(size=(14, rank)) @ (np.diag(np.linspace(3, 1, rank)) @ rng.normal(size=(rank, 25)))
+            Xs.append(X)
+    G = np.stack([X @ X.T for X in Xs])
+    Q, ke, nfb = bases_gram(project_gram(G, Qe), 2, lambda i: basis_svd(residualize(Qe, Xs[i]), 2))
+    Y = residualize(Qe, rng.normal(size=(14, len(Xs))))
+    rg = r2_obs(Q, Y, ke)
+    rs = np.full(len(Xs), np.nan)
+    for i, X in enumerate(Xs):
+        qq, _ = basis_svd(residualize(Qe, X), 2)
+        if qq is not None:
+            rs[i] = ((qq.T @ Y[:, i]) ** 2).sum() / (Y[:, i] @ Y[:, i])
+    f = np.isfinite(rs)
+    check(np.array_equal(np.isfinite(rg), f), "rank-k NaN pattern")
+    dm = float(np.max(np.abs(rg[f] - rs[f])))
+    check(dm < 1e-12, f"n_half=14 Gram vs SVD max |dR2| = {dm:.3e}")
+    check(list(ke[:40]) == [1] * 40 and list(ke[40:80]) == [2] * 40, "rank-1/2 k_eff")
+    res["gram_vs_svd_nhalf14"] = dm
+    # 5. canonical empty event tables
+    keys = set(E.EV_TYPES)
+    for name, ev in (("concat", E.concat_events()), ("merge", E.merge_events([])),
+                     ("merge_empty", E.merge_events([E.empty_event_table(True)]))):
+        check(set(ev) >= keys and E.n_events(ev) == 0, f"{name} empty table keys {sorted(ev)}")
+        check(all(ev[k].dtype == np.dtype(t) for k, t in E.EV_TYPES.items()), f"{name} dtypes")
+    tmpd = out_path("selftest", f"t6_{os.getpid()}", ".keep").parent
+    cp = tmpd / "clusters_empty.tsv"
+    cp.write_text("cluster\ttype\tchrom_L128\tstart\tend\tlength\tstratum\tte_class\tte_frac\tn_event_samples\n")
+    check(set(E.load_clusters(cp)) >= keys and E.n_events(E.load_clusters(cp)) == 0, "load_clusters empty")
+    T = E.bin_tiers(E.empty_event_table(), Genome({c: 10 * BIN for c in CHROMS}))
+    check(set(T["tier"].tolist()) == {"Tier3_Pure_SNP"}, "bin_tiers on an empty catalogue")
+    # 10a. per-ALT PAV parsing with anchor trimming
+    check(E.trim_alleles("A", "ATTT") == (1, "", "TTT"), "trim insertion")
+    check(E.trim_alleles("ATG", "AG") == (1, "T", ""), "trim deletion with shared suffix")
+    check(E.trim_alleles("AAAA", "AA") == (2, "AA", ""), "trim homopolymer deletion")
+    rnd = lambda m: "".join(rng.choice(list("ACGT"), m))
+    X60, Y80, Z55, D60 = rnd(60), rnd(80), "G" + rnd(53) + "C", rnd(60)   # Z55: no accidental extra anchor
+    Ls = [f"L{i:03d}" for i in range(10)]
+    hdr = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(Ls + ["H001"])
+    gt = lambda xs: "\t".join(xs)
+    recs = [("HC04_A01", 1001, "A", f"A{X60},A{Y80}", "PASS", gt(["0/1", "0/2", "1/1", "0/0", "0/0", "0/1", "0/0",
+                                                                   "0/0", "0/0", "0/0", "1/1"])),
+            ("HC04_A01", 2001, "C" + D60, "C", "PASS", gt(["0/1"] * 5 + ["0/0"] * 5 + ["0/0"])),
+            ("HC04_A01", 3001, "G", "G" + Y80, "lowad", gt(["0/1"] * 11)),
+            ("HC04_A01", 4001, "T", "<DEL>", "PASS", gt(["0/1"] * 11)),
+            ("HC04_A01", 5001, "A", "A" + X60, "PASS", gt(["./."] * 3 + ["0/1"] * 7 + ["0/1"])),   # call rate 0.7
+            ("HC04_A01", 6001, "AT", "A" + Z55 + "T", "PASS", gt(["0|1"] * 4 + ["0|0"] * 6 + ["0|0"])),
+            ("HC04_A01", 7001, "A", "A" + Z55, "PASS", gt(["0/0"] * 10 + ["1/1"])),                  # AF_L = 0
+            ("HC04_D01", 8001, "C", "C" + X60, "PASS", gt(["0/1:5,5"] * 2 + ["0/0:9,0"] * 8 + ["0/0"]))]
+    vp = tmpd / "pav_small.vcf.gz"
+    with gzip.open(vp, "wt") as fo:
+        fo.write("##fileformat=VCFv4.2\n" + hdr + "\n")
+        for c, pos, ref, alt, flt, g in recs:
+            fo.write(f"{c}\t{pos}\t.\t{ref}\t{alt}\t.\t{flt}\t.\tGT\t{g}\n")
+    ev, seqs, pst = E.parse_pav_vcf(vp)
+    check(E.n_events(ev) == 5, f"PAV per-ALT events {E.n_events(ev)} {pst}")
+    o = np.lexsort((ev["L"], ev["s"]))
+    got = [(int(ev["chrom"][i]), int(ev["s"][i]), int(ev["e"][i]), int(ev["L"][i]), int(ev["kind"][i])) for i in o]
+    want = [(0, 1001, 1002, 60, 1), (0, 1001, 1002, 80, 1), (0, 2001, 2061, 60, 0), (0, 6001, 6002, 55, 1),
+            (CHROM_INDEX["D01"], 8001, 8002, 60, 1)]
+    check(got == want, f"PAV coordinates {got}")
+    af = {(int(ev["s"][i]), int(ev["L"][i])): float(ev["af"][i]) for i in range(E.n_events(ev))}
+    check(abs(af[(1001, 60)] - 4 / 20) < 1e-12 and abs(af[(1001, 80)] - 1 / 20) < 1e-12, f"per-ALT AF {af}")
+    check(sorted(seqs) == sorted([X60, Y80, Z55]) and len(set(seqs.values())) == 3, "deduplicated ALT cores")
+    sid = {int(ev["s"][i]): int(ev["seq_id"][i]) for i in range(E.n_events(ev)) if ev["chrom"][i] == CHROM_INDEX["D01"]}
+    check(sid[8001] == seqs[X60], "identical ALT cores share one seq_id")
+    check(pst["n_symbolic"] == 1 and pst["n_callrate_fail"] == 1 and pst["n_multiallelic_records"] == 1,
+          f"PAV stats {pst}")
+    # 10b. minimap2 failures raise, no sequences -> zeros
+    fr, info = E.minimap2_te_frac({}, 2, "t6")
+    check(len(fr) == 0 and info["status"] == "no_sequences", "minimap2 with no sequences")
+    old = E.MINIMAP2
+    E.MINIMAP2 = str(tmpd / "no_such_minimap2")
+    try:
+        E.minimap2_te_frac({"ACGT" * 20: 0}, 2, "t6")
+        raise AssertionError("missing minimap2 did not raise")
+    except RuntimeError:
+        pass
+    finally:
+        E.MINIMAP2 = old
+    # 10c. Tier-3 veto from the complete union; 10d. exact painting
+    gen = Genome({c: 50 * BIN for c in CHROMS})
+    one = lambda s0, L: E._table(dict(chrom=[0], s=[s0], e=[s0 + L], L=[L], te=[0.9], kind=[0], source=[1]))
+    ev_dedup = one(5 * BIN + 100, 3000)
+    union = E.concat_events(ev_dedup, one(30 * BIN + 100, 3000))
+    t_def = E.bin_tiers(ev_dedup, gen)["tier"]
+    t_uni = E.bin_tiers(ev_dedup, gen, veto_ev=union)["tier"]
+    check(t_def[30] == "Tier3_Pure_SNP" and t_uni[30] == "Unassigned" and t_uni[5] == "Tier1_TE_PAV",
+          f"union veto {t_def[30]} {t_uni[30]} {t_uni[5]}")
+    nb = 40
+    S = rng.integers(0, nb * BIN, 400)
+    Ln = rng.integers(1, 3 * BIN, 400)
+    for W in (0, BIN, 5 * BIN):
+        lo, hi = RC.paint_bins(S, S + Ln, nb, W)
+        for i in range(len(S)):
+            brute = [b for b in range(nb) if S[i] < (b + 1) * BIN + W and S[i] + Ln[i] > b * BIN - W]
+            check(list(range(lo[i], hi[i] + 1)) == brute, f"painting W={W} event {S[i]}+{Ln[i]}")
+    pb0, _ = E.paint(one(BIN - 1, 2), gen, np.array([True]), 0)          # starts left of bin 1, still paints it
+    pb1, _ = E.paint(one(BIN - 1, 2), gen, np.array([True]), BIN)
+    check(sorted(pb0.tolist()) == [0, 1] and sorted(pb1.tolist()) == [0, 1, 2], f"left-edge painting {pb0} {pb1}")
+    RESULTS["test6"] = dict(status="pass", **res)
+
+
+# ============================================================================= Test 5 (miniature e2e pipeline)
+E2E_LEN = {"A01": 6_000_000, "D01": 5_000_000}
+E2E_MINUS = {"H1389", "H1405", "L129", "L289"}
+E2E_INS = {"A01": 2_500_123, "D01": 1_800_456}
+E2E_DEL = {"A01": 4_000_000, "D01": 3_000_000}
+E2E_EXTRA_L = ["L211", "L251", "L282"] + [f"L5{i:02d}" for i in range(40)]
+
+
+def _cigar(tlen, events):
+    parts, cur, qlen = [], 0, tlen
+    for tp, op, n in sorted(events):
+        parts.append(f"{tp - cur}M{n}{op}")
+        if op == "D":
+            cur, qlen = tp + n, qlen - n
+        else:
+            cur, qlen = tp, qlen + n
+    parts.append(f"{tlen - cur}M")
+    return "".join(parts), qlen
+
+
+def _write_lines(path, lines):
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def build_e2e(root, rng):
+    """Two-chromosome miniature workspace in the real on-disk formats (paths mirror rs_common)."""
+    import gzip
+    from rs_common import read_cworld_20k
+    I = root / "in"
+    D = {k: I / k for k in ("cworld", "tad", "chain", "chk", "snp", "stage0", "te", "raw")}
+    for p in D.values():
+        p.mkdir(parents=True, exist_ok=True)
+    ch = list(E2E_LEN)
+    vcf_samples = sorted(SAMPLES29 + E2E_EXTRA_L)
+    nS = len(vcf_samples)
+    _write_lines(D["raw"] / "l128.fai", [f"HC04_{c}\t{L}\t0\t60\t61" for c, L in E2E_LEN.items()]
+                 + ["scaffold_9\t50000\t0\t60\t61"])
+    md = ["accession\tgroup\tin34\tcis_M\tshort_frac_lt20kb\ttrans_frac\tdup_frac\tmain_flowcell\tflowcells"]
+    for s in vcf_samples + ["L128"]:
+        md.append(f"{s}\t{s[0]}\t0\t{rng.uniform(50, 200):.3f}\t{rng.uniform(.1, .3):.4f}\t{rng.uniform(.05, .2):.4f}"
+                  f"\t{rng.uniform(.1, .3):.4f}\tFC1\tFC1")
+    _write_lines(D["chk"] / "metadata301.tsv", md)
+    # ---- SNPs (phased, 1-based POS) + a few records the SNP parser must drop
+    geno, n_snp = {}, {}
+    for c in ch:
+        pos = np.unique(rng.integers(1, E2E_LEN[c] + 1, E2E_LEN[c] // 4000))
+        p = rng.uniform(0.1, 0.5, len(pos))
+        hap = (rng.random((len(pos), nS, 2)) < p[:, None, None]).astype(np.int8)
+        geno[c] = (pos, hap.sum(2).astype(np.int8))
+        n_snp[c] = len(pos)
+        with gzip.open(D["snp"] / f"HC04_{c}_impute.vcf.gz", "wt") as f:
+            f.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t"
+                    + "\t".join(vcf_samples) + "\n")
+            gts = np.char.add(np.char.add(hap[:, :, 0].astype(str), "|"), hap[:, :, 1].astype(str))
+            for i, x in enumerate(pos):
+                f.write(f"HC04_{c}\t{x}\t.\tA\tG\t.\tPASS\t.\tGT\t" + "\t".join(gts[i]) + "\n")
+            f.write(f"HC04_{c}\t{E2E_LEN[c] - 5}\t.\tAT\tA\t.\tPASS\t.\tGT\t" + "\t".join(["0|1"] * nS) + "\n")
+            f.write(f"HC04_{c}\t{E2E_LEN[c] - 4}\t.\tA\tC,G\t.\tPASS\t.\tGT\t" + "\t".join(["0|1"] * nS) + "\n")
+            f.write(f"HC04_{c}\t{E2E_LEN[c] - 3}\t.\tA\tC\t.\tPASS\t.\tGT\t" + "\t".join(["./."] * nS) + "\n")
+    # ---- insulation: shared smooth profile + local genetic effects at causal SNPs
+    causal = {c: rng.choice(np.nonzero((geno[c][0] > 40 * BIN) & (geno[c][0] < E2E_LEN[c] - 40 * BIN))[0], 15,
+                            replace=False) for c in ch}
+    si = {s: i for i, s in enumerate(vcf_samples)}
+
+    def profile(s, c, t):
+        t = np.asarray(t, float)
+        v = np.sin(2 * np.pi * t / 600000 + (0.7 if c == "D01" else 0)) + 0.4 * np.sin(2 * np.pi * t / 170000)
+        if s in si:
+            b = np.floor(t / BIN)
+            for k in causal[c]:
+                v = v + 1.2 * (geno[c][1][k, si[s]] - 1.0) * (np.abs(b - (geno[c][0][k] - 1) // BIN) <= 1)
+        return v + rng.normal(0, 0.25, len(t))
+    for s in sorted(set(vcf_samples) | {"L128"}):
+        (D["cworld"] / s).mkdir(exist_ok=True)
+        for c in ch:
+            n4 = -(-E2E_LEN[c] // 4000)
+            st = np.arange(n4) * 4000
+            v = profile(s, c, st + 2000)
+            body = "\n".join(f"bin{i}\t{st[i]}\t{st[i] + 4000}\t{v[i]:.5f}" for i in range(n4))
+            with open(D["cworld"] / s / f"{s}__HC04_{c}--is120001--nt0--ids64001--ss1--immean.insulation", "w") as f:
+                f.write("##cworld mock\nheader\tstart\tend\tinsulationScore\n" + body + "\n")
+    # ---- PAF (cg:Z CIGAR, +/- strands, TE InDels, secondary lines on A01 only), own GFF, native IS
+    lib_te1, lib_te2 = "".join(rng.choice(list("ACGT"), 3000)), "".join(rng.choice(list("ACGT"), 2000))
+    _write_lines(D["te"] / "lib.TElib.fa", [">TE1#LTR/Gypsy", lib_te1, ">TE2#DNA/hAT", lib_te2,
+                                            ">SR1#Simple_repeat", "AT" * 100])
+    gff_line = lambda c, a, b, m: f"HC04_{c}\tEDTA\trepeat\t{a + 1}\t{b}\t.\t+\t.\tID=x;Target \"Motif:{m}\" 1 {b - a}"
+    hdr_nat = "chrom\tstart\tend\tc3\tc4\tc5\tc6\tc7\tc8\tinsulationScore"
+    for i, s in enumerate(SAMPLES29 + ["L128"]):
+        (D["tad"] / s / "20000" / "IS").mkdir(parents=True, exist_ok=True)
+        lines, gff, recs = [], [], []
+        for c in ch:
+            tl = E2E_LEN[c]
+            if s == "L128":
+                qlen, sd, idx = tl, "+", None
+            else:
+                evs = [(1_000_000, "D", 20)]
+                if i % 3 == 0:
+                    evs.append((E2E_INS[c], "I", 1500))
+                elif i % 3 == 1:
+                    evs.append((E2E_DEL[c], "D", 1200))
+                cg, qlen = _cigar(tl, evs)
+                sd = "-" if s in E2E_MINUS else "+"
+                lines.append(paf(c, qlen, 0, qlen, sd, c, tl, 0, tl, cg))
+                if c == "A01":
+                    lines.append(paf(c, qlen, 100000, 108000, "+", c, tl, 3_000_000, 3_008_000, "8000M", tp="S", mq=3))
+                recs.append(parse_paf_fields(lines[-1 if c != "A01" else -2]))
+            if s != "L128":
+                idx, _ = build_index([recs[-1]])
+                for t0, n, q0, q1 in idx.indels(c)["I"]:
+                    gff.append(gff_line(c, int(q0), int(q1), "TE1"))
+            gff += [gff_line(c, 200000, 203000, "TE2"), gff_line(c, 600000, 600400, "(AT)n")]
+            if s == "L128":
+                gff.append(gff_line(c, E2E_DEL[c], E2E_DEL[c] + 1200, "TE1"))
+            nq = -(-qlen // BIN)
+            qm = np.arange(nq) * BIN + BIN // 2
+            if idx is None:
+                t, okm = qm.astype(float), np.ones(nq, bool)
+            else:
+                t, stt = idx.rev(c, qm)
+                okm = stt == ST_OK
+            v = np.full(nq, np.nan)
+            v[okm] = profile(s, c, t[okm])
+            _write_lines(D["tad"] / s / "20000" / "IS" / f"{s}_{c}.insulation",
+                         [hdr_nat] + [f"{c}\t{j * BIN}\t{(j + 1) * BIN}\t0\t0\t0\t0\t0\t0\t{v[j]:.5f}"
+                                      for j in range(nq)])
+        if s != "L128":
+            (D["chain"] / s).mkdir(exist_ok=True)
+            lines.append(paf("scaffold_9", 50000, 0, 20000, "+", "scaffold_9", 50000, 0, 20000, "20000M"))
+            _write_lines(D["chain"] / s / f"{s}_vs_L128.paf", lines)
+        _write_lines(D["te"] / f"{s}.fa.mod.panEDTA.out.gff", ["##gff-version 3"] + gff)
+    # ---- stage-0 tables, rearrangement beds
+    _write_lines(D["stage0"] / "clusters.tsv", [
+        "cluster\ttype\tchrom_L128\tstart\tend\tlength\tstratum\tte_class\tte_frac\tn_event_samples\textra",
+        f"c1\tref_present\tA01\t{E2E_DEL['A01']}\t{E2E_DEL['A01'] + 1200}\t1200\ts\tLTR\t0.95\t10\tx",
+        f"c2\tnonref_insert\tA01\t{E2E_INS['A01']}\t{E2E_INS['A01'] + 1}\t1500\ts\tLTR\t0.9\t10\tx",
+        f"c3\tref_present\tD01\t{E2E_DEL['D01']}\t{E2E_DEL['D01'] + 1200}\t1200\ts\tNA\tNA\t9\tx",
+        "c4\tref_present\tD01\t4500000\t4500300\t300\ts\tNA\t0.0\t0\tx"])
+    _write_lines(D["stage0"] / "rearrangement_ld.tsv", ["kind\tchrom\tstart\tend\tn_carriers\tmax_ld_r2\tld_tagged",
+                                                        "INV\tHC04_D01\t2000000\t2400000\t5\t0.5\t1",
+                                                        "TRA\tHC04_A01\t5000000\t5020000\t3\t0.2\t0"])
+    _write_lines(D["raw"] / "INV_position.bed", ["HC04_A01\t5200000\t5300000\tinv1"])
+    _write_lines(D["raw"] / "TRA_position.bed", ["HC04_D01\t4000000\t4100000\ttra1", "HC04_D01\t100\t200\tshort"])
+    # ---- multi-ALT PAV VCF (PASS / lowad / symbolic); TE insertions carry library sequence
+    Lsamp = [s for s in vcf_samples if s[0] == "L"]
+    pick = lambda opts: "\t".join(opts[int(k)] if s in Lsamp else "0/0"
+                                  for s, k in zip(vcf_samples, rng.integers(0, len(opts), nS)))
+    rnd = lambda m: "".join(rng.choice(list("ACGT"), m))
+    pav = [("HC04_A01", 1_500_001, "A", f"A{lib_te1[100:700]},A{rnd(300)}", "PASS", ["0/0", "0/1", "1/1", "0/2"]),
+           ("HC04_A01", 3_600_001, "G" + rnd(400), "G", "PASS", ["0/0", "0/1", "1/1"]),
+           ("HC04_A01", 2_200_001, "A", "<DEL>", "PASS", ["0/0", "0/1"]),
+           ("HC04_A01", 2_300_001, "A", "A" + rnd(200), "lowad", ["0/0", "0/1"]),
+           ("HC04_D01", 2_700_001, "C", "C" + lib_te2[:800], "PASS", ["0/0", "0/1", "1/1"]),
+           ("HC04_D01", 4_300_001, "T", "T" + lib_te2[:800] + ",T" + rnd(90), "PASS", ["0/0", "0/1", "0/2", "./."])]
+    with gzip.open(D["raw"] / "pav.vcf.gz", "wt") as f:
+        f.write("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t"
+                + "\t".join(vcf_samples) + "\n")
+        for c, p0, ref, alt, flt, opts in pav:
+            f.write(f"{c}\t{p0}\t.\t{ref}\t{alt}\t.\t{flt}\t.\tGT\t{pick(opts)}\n")
+    # ---- mock CHK for the A01 bridge
+    _write_lines(D["chk"] / "geno_samples.txt", vcf_samples)
+    np.savez(D["chk"] / "geno.npz", G=np.concatenate([geno[c][1] for c in ch]),
+             chrom=np.concatenate([np.full(n_snp[c], f"HC04_{c}") for c in ch]),
+             pos=np.concatenate([geno[c][0] for c in ch]))
+    nbA = -(-E2E_LEN["A01"] // BIN)
+    X = np.array([read_cworld_20k(D["cworld"] / s / f"{s}__HC04_A01--is120001--nt0--ids64001--ss1--immean.insulation",
+                                  nbA) for s in vcf_samples])
+    np.savez(D["chk"] / "is301.npz", X=X, S=np.array(vcf_samples))
+    cfg = dict(CHROMS=ch, NPERM_SCREEN=50, NPERM_EVAL=100, NBOOT=100, N_SPLITS=20, CV_NBOOT=50,
+               BRIDGE_EXPECT=None, EXPECT_SCREEN=[14 + len(E2E_EXTRA_L), len(E2E_EXTRA_L), len(E2E_EXTRA_L) - 3],
+               E2E_TEST=True, EXTRA_READ_ONLY=[str(I)],
+               CWORLD=str(D["cworld"]), FEAT_TAD=str(D["tad"]), S1_CHAIN=str(D["chain"]),
+               PAF_CACHE_RO=str(I / "paf_cache_absent"), LEGACY_JSON=str(I / "legacy_absent.json"), CHK=str(D["chk"]),
+               META=str(D["chk"] / "metadata301.tsv"), SNP_VCF_DIR=str(D["snp"]), STAGE0=str(D["stage0"]),
+               CLUSTERS=str(D["stage0"] / "clusters.tsv"), REARR_LD=str(D["stage0"] / "rearrangement_ld.tsv"),
+               INV_BED=str(D["raw"] / "INV_position.bed"), TRA_BED=str(D["raw"] / "TRA_position.bed"),
+               PAV_VCF=str(D["raw"] / "pav.vcf.gz"), TE_DIR=str(D["te"]), TE_LIB=str(D["te"] / "lib.TElib.fa"),
+               L128_FAI=str(D["raw"] / "l128.fai"))
+    return cfg, dict(n_snp=n_snp, first_pos={c: int(geno[c][0][0]) for c in ch})
+
+
+def _run_pipeline(root, cfg, tag, threads=4, timeout=1500):
+    import subprocess
+    cp = root / f"config_{tag}.json"
+    cp.write_text(json.dumps(cfg, indent=1))
+    out_root = root / f"out_{tag}"
+    out_root.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "RS_MINIMAP2", "RS_ZSTD")}
+    env.update(RS_CONFIG=str(cp), RS_OUT_ROOT=str(out_root), RS_E2E_SKIP_GATE="1", MPLCONFIGDIR=str(root / "mpl"),
+               OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONHASHSEED="0",
+               MPLBACKEND="Agg", PYTHONDONTWRITEBYTECODE="1")
+    pr = subprocess.run([sys.executable, "-s", os.path.join(HERE, "rs_pipeline.py"), "--threads", str(threads),
+                         "--out", "mini"], cwd=HERE, env=env, capture_output=True, text=True, timeout=timeout)
+    (root / f"log_{tag}.txt").write_text(pr.stdout + "\n----- stderr -----\n" + pr.stderr)
+    return pr, out_root / "mini"
+
+
+def test5():
+    rng = np.random.default_rng(5)
+    root = out_path("selftest", f"e2e_{os.getpid()}", ".keep").parent
+    t = time.time()
+    cfg, truth = build_e2e(root, rng)
+    t_build = time.time() - t
+    # negative: a missing per-chromosome SNP VCF must stop the run in the preflight, with no SUCCESS.json
+    bad = dict(cfg, SNP_VCF_DIR=str(root / "in" / "snp_absent"))
+    pr, out = _run_pipeline(root, bad, "neg", timeout=300)
+    check(pr.returncode != 0, "pipeline succeeded without SNP VCFs")
+    check("preflight" in pr.stderr and "HC04_A01_impute.vcf.gz" in pr.stderr, f"preflight message: {pr.stderr[-600:]}")
+    check(not (out / "SUCCESS.json").exists(), "SUCCESS.json written by a failed run")
+    # positive run
+    t = time.time()
+    pr, out = _run_pipeline(root, cfg, "pos")
+    t_run = time.time() - t
+    check(pr.returncode == 0, f"e2e pipeline rc={pr.returncode}: {pr.stderr[-3000:]}")
+    import rs_pipeline as RP
+    for f in RP.EXPECTED_OUTPUTS + ["SUCCESS.json", "run_summary.json", "controlA_roundtrip_29x26.tsv"]:
+        check((out / f).is_file() and (out / f).stat().st_size > 0, f"missing/empty output {f}")
+    succ = json.load(open(out / "SUCCESS.json"))
+    tel = succ["telemetry"]
+    for k in ("self_maxrss_gb", "children_maxrss_gb", "peak_tree_rss_sum_gb", "peak_tree_nproc", "wall_sec"):
+        check(k in tel, f"telemetry lacks {k}")
+    summ = json.load(open(out / "run_summary.json"))
+    for c in ("A01", "D01"):
+        check(summ["snp"][c]["n_snp"] == truth["n_snp"][c], f"{c} n_snp {summ['snp'][c]} != {truth['n_snp'][c]}")
+        z = np.load(out.parent / "cache" / "geno" / f"{c}.npz")
+        check(int(z["pos"][0]) == truth["first_pos"][c] - 1, f"{c} SNP pos is not 0-based")
+    ev = summ["events"]
+    check(ev["pav_vcf"]["n_multiallelic_records"] >= 2 and ev["pav_vcf"]["n_symbolic"] >= 1, f"PAV stats {ev}")
+    check(ev["minimap2"]["status"] == "ok" and ev["minimap2"]["n_with_hits"] >= 1, f"minimap2 {ev['minimap2']}")
+    check(ev["n_events_veto_union"] >= ev["n_events"] and ev["n_paf_merged"] >= 2, f"event counts {ev}")
+    from rs_common import CANONICAL_GRIDS
+    for g in CANONICAL_GRIDS:
+        gi = summ["cv"]["native_grid"][g]
+        check(gi["n_native_bins_mapped"] > 100, f"native grid {g} {gi}")
+    hdr1 = open(out / "table1_26chr_summary.tsv").readline().rstrip("\n").split("\t")
+    for k in ("ctrlA_n_fwd_mapped", "ctrlA_n_both_mapped", "ctrlA_pct_exact_of_fwd_median"):
+        check(k in hdr1, f"table1 lacks {k}")
+    t2 = open(out / "table2_multithreshold_bidirectional.tsv").read()
+    check("grid_native_cv" in t2 and "split_half_cv" in t2, "table2 lacks CV sections")
+    ca = [l.rstrip("\n").split("\t") for l in open(out / "controlA_roundtrip_29x26.tsv")]
+    ix = {h: i for i, h in enumerate(ca[0])}
+    for r in ca[1:]:
+        nf, nbm = int(r[ix["n_fwd_mapped"]]), int(r[ix["n_both_mapped"]])
+        check(nbm <= nf, "n_both_mapped > n_fwd_mapped")
+        if nf and nbm:                          # reverse failures count against the forward-mapped denominator
+            pe, pb = float(r[ix["pct_exact_of_fwd"]]), float(r[ix["pct_exact_of_both"]])
+            check(pe <= 100 * nbm / nf + 1e-6 and abs(pe - pb * nbm / nf) < 1e-3,
+                  f"Control A denominator is not n_fwd_mapped: {r}")
+    RESULTS["test5"] = dict(status="pass", build_sec=round(t_build, 1), pipeline_sec=round(t_run, 1),
+                            n_events=ev["n_events"], n_events_veto_union=ev["n_events_veto_union"],
+                            native_grid=summ["cv"]["native_grid"], telemetry={k: tel.get(k) for k in (
+                                "self_maxrss_gb", "children_maxrss_gb", "peak_tree_pss_gb", "peak_tree_rss_sum_gb")},
+                            workdir=str(root))
+
+
 def main():
     t0 = time.time()
     fails = []
-    for name, fn in (("test1", test1), ("test2", test2), ("test3", test3), ("test4", test4)):
+    for name, fn in (("test1", test1), ("test2", test2), ("test3", test3), ("test4", test4),
+                     ("test6", test6), ("test5", test5)):
         t = time.time()
         try:
             fn()

@@ -27,8 +27,10 @@ def write_report(out, summary, t1, t2, t3, t4, fig_info):
     for k, v in sc.items():
         L.append(f"- 筛选 {k}：宇宙 {v['universe']} bin，FDR<0.05 {v['fdr05']}，R²>0.30 {v['r2gt030']}，"
                  f"SVD 回退 {v['n_fallback']} 窗，q 单调 {v['q_monotone']}。")
-    L.append(f"- 对照 A（L128→own→L128 往返）：|Δbin|=0 中位 {_n(g['ctrlA_pct_exact_median'], 2)}%，"
-             f"≤1 中位 {_n(g['ctrlA_pct_le1_median'], 2)}%，最低 {_n(g['ctrlA_pct_exact_min'], 2)}%。")
+    L.append(f"- 对照 A（L128→own→L128 往返；分母为正向可映射 bin，反向失败计为不一致）：|Δbin|=0 中位 "
+             f"{_n(g['ctrlA_pct_exact_of_fwd_median'], 2)}%，≤1 中位 {_n(g['ctrlA_pct_le1_of_fwd_median'], 2)}%，"
+             f"最低 {_n(g['ctrlA_pct_exact_of_fwd_min'], 2)}%；辅助（分母为双向均可映射）|Δbin|=0 中位 "
+             f"{_n(g['ctrlA_pct_exact_of_both_median'], 2)}%（正向 {g['ctrlA_n_fwd_mapped']}，双向 {g['ctrlA_n_both_mapped']}）。")
     rb = [r for r in t1 if r["chrom"] != "genome"]
     pr = [float(r["ctrlB_pearson"]) for r in rb if r.get("ctrlB_pearson") is not None and math.isfinite(float(r["ctrlB_pearson"]))]
     if pr:
@@ -52,6 +54,16 @@ def write_report(out, summary, t1, t2, t3, t4, fig_info):
                      f"Δδ_asym={_n(r.get('asym_mean'))}（分割 2.5–97.5%：{_n(r.get('asym_p2.5'))}–{_n(r.get('asym_p97.5'))}；"
                      f"块自助 CI [{_n(r.get('asym_ci_boot_lo'))}, {_n(r.get('asym_ci_boot_hi'))}]），"
                      f"Δδ>0 比例 {_n(r.get('frac_asym_gt0'))}。")
+    for r in t2:
+        if r.get("section") == "grid_native_cv" and "|excess|" in str(r.get("set", "")):
+            L.append(f"- 原生网格反向检验 {r['set']}（bin 起源于 {r.get('grid')} 自身 20 kb 网格，经其反向 CIGAR 映射到 L128）："
+                     f"δ_fwd={_n(r.get('delta_fwd_mean'))}，δ_rev={_n(r.get('delta_rev_mean'))}，Δδ_asym={_n(r.get('asym_mean'))}"
+                     f"（块自助 CI [{_n(r.get('asym_ci_boot_lo'))}, {_n(r.get('asym_ci_boot_hi'))}]），Δδ>0 比例 "
+                     f"{_n(r.get('frac_asym_gt0'))}。")
+    L.append(f"- 原生网格样本量：{summary.get('cv', {}).get('native_grid')}。")
+    L.append("- 分半 CV 的置换零模型用分层内置换下 R² 期望的精确闭式解（即 N_perm→∞ 的极限），向量化计算，"
+             "没有蒙特卡洛噪声；选择与验证只用两半、两坐标都有效的 bin；选中 bin <10 或验证 ΔR² ≤0.005 记为 "
+             "unestimable_low_signal，点估计与块自助重抽样用同一规则。")
     L += ["", "## 4 TE 三层桥接（W ±100 kb，ΔL≥200）", ""]
     L.append(f"- 事件：{ {k: v for k, v in summary['events'].items() if not isinstance(v, dict)} }。")
     for r in t3:
@@ -67,15 +79,12 @@ def write_report(out, summary, t1, t2, t3, t4, fig_info):
             L.append(f"- OLS（R²>0.20，1 Mb 聚类稳健）{r.get('term')}：β={_n(r.get('beta'), 4)}，SE={_n(r.get('se'), 4)}，"
                      f"P={_n(r.get('p'), 4)}。")
     L += ["", "## 5 敏感性与 A01 桥", ""]
-    br = summary.get("bridge", {})
-    if "error" in br:
-        L.append(f"- A01 桥运行失败：{br['error']}。")
-    else:
-        for tag in ("266L", "252L_drop14L"):
-            r = br.get(tag, {})
-            L.append(f"- A01 桥 {tag}：n={r.get('n_bins')}，衰减={_n(r.get('attenuation'), 6)}。")
-        L.append(f"- 266L 复现旧值（n=426，0.816293）：{br.get('reproduced_266L')}；252L 软检查：{br.get('soft_check_252L')}；"
-                 f"is301 交叉检查最大差 {br.get('is301_crosscheck_max_abs_diff')}。")
+    br = summary.get("bridge") or {}
+    for tag in ("266L", "252L_drop14L"):
+        r = br.get(tag, {})
+        L.append(f"- A01 桥 {tag}：n={r.get('n_bins')}，衰减={_n(r.get('attenuation'), 6)}。")
+    L.append(f"- 266L 复现旧值（n=426，0.816293）：{br.get('reproduced_266L')}；252L 软检查：{br.get('soft_check_252L')}；"
+             f"is301 交叉检查最大差 {br.get('is301_crosscheck_max_abs_diff')}。")
     for r in t4:
         if r.get("section") == "cohort_x_screen" and r.get("set") == "FDR<0.05":
             L.append(f"- {r['cohort']} × {r['screen']}：n={r.get('n_bins')}，影子={_n(r.get('shadow'))} {_ci(r, 'shadow_ci')}"

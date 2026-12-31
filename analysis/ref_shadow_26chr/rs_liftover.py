@@ -127,8 +127,13 @@ class IntervalSet:
         self.s, self.e = ms, me
         self.cum = np.r_[0, np.cumsum(me - ms)]
 
+    def __len__(self):
+        return len(self.s)
+
     def cov_upto(self, x):
         x = np.asarray(x, np.int64)
+        if len(self.s) == 0:                       # empty set: nothing covered anywhere
+            return np.zeros(x.shape, np.int64)
         k = np.searchsorted(self.s, x, "right")
         full = self.cum[k]
         last = np.where(k > 0, self.e[np.maximum(k - 1, 0)], 0)
@@ -136,11 +141,13 @@ class IntervalSet:
         return full - over
 
     def covered(self, a, b):
+        if len(self.s) == 0:
+            return np.zeros(np.broadcast(np.asarray(a), np.asarray(b)).shape, np.int64)
         return self.cov_upto(b) - self.cov_upto(a)
 
     @property
     def total(self):
-        return int(self.cum[-1])
+        return int(self.cum[-1]) if len(self.cum) else 0
 
 
 def depth_ge(starts, ends, k):
@@ -156,6 +163,8 @@ def depth_ge(starts, ends, k):
 
 
 def per_bin_covered(iset, nb):
+    if nb <= 0:
+        return np.zeros(0, np.int64)
     edges = np.arange(nb + 1, dtype=np.int64) * BIN
     c = iset.cov_upto(edges)
     return np.diff(c)

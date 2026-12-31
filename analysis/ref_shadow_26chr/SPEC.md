@@ -141,3 +141,36 @@ telemetry, provenance), plus auxiliary TSV/JSON/NPZ.
 * SNP VCF 300 samples (no L128; 266 L); non-biallelic-SNP records dropped.
 * metadata 301 rows; cworld 4 kb insulation per sample; Features native IS 20 kb for
   30 samples; L128 fai 26 HC04_ chromosomes; 30 panEDTA2 GFFs + TElib.
+
+## 8 Revisions after the independent review (v1.1, 2026-12-31)
+
+* Paths: `snp_vcf_path(c)` = `SNP_VCF_DIR/HC04_<c>_impute.vcf.gz` (single prefix, accepts `A01` or `HC04_A01`).
+  `preflight_static()` (all SNP VCFs, L128 fai, metadata, clusters, rearrangement tables, PAV VCF, TElib, CHK
+  inputs) runs before any computation; `preflight_samples()` checks every cworld / native IS / GFF / PAF.
+* SNP coordinates: `pos = POS - 1` (0-based), bin = (POS - 1) // 20 kb in the formal pipeline (geno cache
+  `v2_pos0`); `stats['n_snp']` is asserted equal to the genotype row count.  The legacy A01 bridge keeps
+  `posall // 20000` on its own CHK arrays (verbatim port).
+* Empty inputs: `IntervalSet` queries on an empty set return 0; `block_counts`, `wmedian`, `shadow_summary`,
+  `cv_bootstrap`, `directional` return NaN with status `unestimable_low_signal` for empty / < 10 bins;
+  every event loader returns the canonical typed table (`empty_event_table`).
+* Control A: primary denominator = forward-mapped bins (`n_fwd_mapped`); a reverse failure counts as
+  non-exact; `n_both_mapped` / `pct_*_of_both` are auxiliary.  Table 1 reports both.
+* Native-grid reverse check: bins originate on L021's and H1389's OWN 20 kb grids (j), are lifted by the
+  reverse CIGAR map (t_j), and are paired with the L128 IS + SNP Gram at floor(t_j / 20 kb) and with every
+  sample's own IS at t_j; same splits as the L128-grid CV (table2 `grid_native_cv`).
+* Split-half CV: λ = max(σ², 0); one shared valid mask (both halves × both coordinates finite, ke ≥ 1)
+  for selection and validation; the unestimable rule (< 10 selected bins or selected-coordinate excess ≤ 0.005)
+  applies to point estimates and to every bootstrap resample.
+* PAV: per-ALT events after prefix/suffix anchor trimming; AF_a among called L samples (call rate ≥ 0.80,
+  0.01 ≤ AF_a ≤ 0.99); inserted ALT cores ≥ 50 bp are deduplicated and classified by one minimap2 run
+  (`-t` = allocated threads, timeout 3600 s, no pool alive); zero hits = 0.0, any failure raises.
+* Tier-3 veto: complete union of Source-1 (clusters + merged PAF) and Source-2 (PAV) events before dedup.
+  Painting everywhere: b_lo = max(0, (s - W) // 20 kb), b_hi = min(nb - 1, (e + W - 1) // 20 kb).
+* Gates: no exception swallowing in bridge / tables / figures; the 11 expected outputs must exist and be
+  non-empty, else non-zero exit and no SUCCESS.json (a stale one is deleted at start).
+* Telemetry (SUCCESS.json): RUSAGE_SELF + RUSAGE_CHILDREN maxrss / CPU, live Pss (smaps_rollup) and RSS sum
+  of the whole process tree, per step.  Per-chromosome raw IS arrays are released after the controls.
+* Null: the evaluation uses the exact closed-form within-stratum permutation expectation (the N_perm → ∞
+  limit of the Monte-Carlo mean); Monte-Carlo permutations are kept only for the screen FDR.
+* `RS_CONFIG` (JSON) may override input paths / chromosome list / resampling counts; used only by
+  self-test 5 (2-chromosome end-to-end run).  The formal job runs under `env -i` without it.

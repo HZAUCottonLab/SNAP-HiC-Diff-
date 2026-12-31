@@ -82,7 +82,7 @@ def fig1(out, t1, perchrom):
     ax[1].set_ylabel("Excess R2 (FDR<0.05 bins)")
     ax[1].legend(frameon=False)
     ax[1].set_title("b  Excess local-genotype R2 in both coordinates", loc="left")
-    ax[2].bar(x - 0.2, [_f(r.get("ctrlA_pct_exact_median")) for r in rows], 0.38, color=OI["green"], label="round-trip |dbin|=0")
+    ax[2].bar(x - 0.2, [_f(r.get("ctrlA_pct_exact_of_fwd_median")) for r in rows], 0.38, color=OI["green"], label="round-trip |dbin|=0")
     ax[2].bar(x + 0.2, [100 * _f(r.get("ctrlB_pearson")) for r in rows], 0.38, color=OI["purple"], label="cworld vs native r x100")
     ax[2].set_xticks(x, ch, rotation=90)
     ax[2].set_ylabel("%")

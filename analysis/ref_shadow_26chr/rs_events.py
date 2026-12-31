@@ -4,7 +4,9 @@ TE fractions (panEDTA2), and strictly exclusive 3-tier assignment of L128 20 kb 
 Event table (dict of numpy arrays, one row per event, L128 coordinates, 0-based half open):
   chrom (int16 CHROM_INDEX), s, e (insertions: e = s + 1), L (allele length difference, bp),
   te (TE fraction; NaN = unknown), te_max, source (0 clusters.tsv, 1 PAF CIGAR, 2 PAF gap, 3 PAV VCF),
-  kind (0 = D/ref_present, 1 = I/nonref_insert), n_carriers.
+  kind (0 = D/ref_present, 1 = I/nonref_insert), n_carriers, af (PAV allele frequency in L; NaN otherwise),
+  seq_id (PAV inserted ALT core sequence id; -1 otherwise).  Every loader / merger returns this full key set
+  (typed 0-length arrays when empty; see empty_event_table).
 """
 import gzip
 import os
@@ -15,11 +17,47 @@ from collections import defaultdict
 import numpy as np
 
 from rs_common import (BIN, CHROM_INDEX, CHROMS, CLUSTERS, MINIMAP2, NONTE_CLASSES, PAV_VCF, TE_LIB, bare_or_none,
-                       log, out_path, te_gff)
+                       expand_ranges, log, out_path, paint_bins, te_gff)
 from rs_liftover import IntervalSet
 
 TARGET_RE = re.compile(r'Target "?Motif:([^"\s]+)')
 SRC_CLUSTERS, SRC_PAF, SRC_GAP, SRC_PAV = 0, 1, 2, 3
+
+EV_TYPES = dict(chrom=np.int64, s=np.int64, e=np.int64, L=np.int64, te=np.float64, te_max=np.float64,
+                kind=np.int64, source=np.int64, n_carriers=np.int64, af=np.float64, seq_id=np.int64)
+EV_DEFAULT = dict(te=np.nan, te_max=np.nan, n_carriers=-1, af=np.nan, seq_id=-1, source=-1)
+
+
+def empty_event_table(with_sample=False):
+    """Canonical 0-row event table (every key, fixed dtype)."""
+    ev = {k: np.zeros(0, t) for k, t in EV_TYPES.items()}
+    if with_sample:
+        ev["sample"] = np.zeros(0, dtype=object)
+    return ev
+
+
+def _table(cols, with_sample=False):
+    """Typed event table from columns (lists or arrays); missing optional keys get their defaults."""
+    n = len(cols["s"]) if "s" in cols else 0
+    if n == 0:
+        return empty_event_table(with_sample)
+    ev = {}
+    for k, t in EV_TYPES.items():
+        if k in cols:
+            ev[k] = np.asarray(cols[k]).astype(t)
+        elif k in EV_DEFAULT:
+            ev[k] = np.full(n, EV_DEFAULT[k], t)
+        else:
+            raise KeyError(f"event table: missing required column {k}")
+        if len(ev[k]) != n:
+            raise ValueError(f"event table: column {k} has {len(ev[k])} rows, expected {n}")
+    if with_sample:
+        ev["sample"] = np.asarray(cols["sample"], dtype=object)
+    return ev
+
+
+def n_events(ev):
+    return 0 if ev is None else int(len(ev["s"]))
 
 
 # ----------------------------------------------------------------------------- TE annotation
@@ -88,12 +126,14 @@ def te_frac(iv, s, e):
 
 
 # ----------------------------------------------------------------------------- Source 1a: stage-0 clusters
-def load_clusters():
+def load_clusters(path=None):
     rows = defaultdict(list)
-    with open(CLUSTERS) as f:
+    with open(CLUSTERS if path is None else path) as f:
         hdr = f.readline().rstrip("\n").split("\t")
         ix = {h: i for i, h in enumerate(hdr)}
         for line in f:
+            if not line.strip():
+                continue
             a = line.rstrip("\n").split("\t")
             c = bare_or_none(a[ix["chrom_L128"]])
             if c is None:
@@ -114,9 +154,8 @@ def load_clusters():
             rows["te_max"].append(tf)
             rows["kind"].append(0 if a[ix["type"]] == "ref_present" else 1)
             rows["n_carriers"].append(ns)
-    ev = {k: np.array(v) for k, v in rows.items()}
-    ev["source"] = np.full(len(ev["s"]), SRC_CLUSTERS)
-    return ev
+            rows["source"].append(SRC_CLUSTERS)
+    return _table(rows)
 
 
 # ----------------------------------------------------------------------------- Source 1b: PAF CIGAR events
@@ -163,20 +202,25 @@ def paf_sample_events(s, chrom_res, te_ref, te_own):
             R["L"].append(np.array([L]))
             R["source"].append(np.array([SRC_GAP]))
     if not R:
-        return None
-    ev = {k: np.concatenate(v) for k, v in R.items()}
-    ev["sample"] = np.full(len(ev["s"]), s, dtype=object)
-    return ev
+        return empty_event_table(with_sample=True)
+    cols = {k: np.concatenate(v) for k, v in R.items()}
+    n = len(cols["s"])
+    cols["te_max"] = cols["te"]
+    cols["n_carriers"] = np.ones(n, np.int64)
+    cols["sample"] = np.full(n, s, dtype=object)
+    return _table(cols, with_sample=True)
 
 
 def merge_events(evs, tol_ins=100):
     """Merge events of the same kind that overlap (D) or whose junctions lie within tol_ins bp (I)
     across assemblies: span = union, L = max, te = carrier-mean, te_max = max, n_carriers = #samples."""
-    evs = [e for e in evs if e is not None and len(e["s"])]
+    evs = [e for e in evs if n_events(e)]
     if not evs:
-        return None
+        return empty_event_table()
     A = {k: np.concatenate([e[k] for e in evs]) for k in ("chrom", "s", "e", "L", "te", "kind", "source")}
-    smp = np.concatenate([e["sample"] for e in evs])
+    smp = np.concatenate([e["sample"] for e in evs]).astype(str)
+    _, scode_all = np.unique(smp, return_inverse=True)
+    scode_all = np.asarray(scode_all, np.int64).ravel()
     out = defaultdict(list)
     for kind, tol in ((0, 0), (1, tol_ins)):
         for ci in np.unique(A["chrom"]):
@@ -196,14 +240,12 @@ def merge_events(evs, tol_ins=100):
             gL = np.zeros(ng, np.int64)
             np.maximum.at(gL, gid, A["L"][o])
             te = A["te"][o]
-            cnt = np.bincount(gid, minlength=ng)
             tsum = np.bincount(gid, weights=np.nan_to_num(te, nan=0.0), minlength=ng)
             tfin = np.bincount(gid, weights=np.isfinite(te).astype(float), minlength=ng)
             tmax = np.full(ng, -np.inf)
             np.maximum.at(tmax, gid, np.nan_to_num(te, nan=-np.inf))
-            _, scode = np.unique(smp[o].astype(str), return_inverse=True)
-            pair = np.unique(gid.astype(np.int64) * 4096 + scode.ravel())
-            ncar = np.bincount(pair // 4096, minlength=ng)
+            pair = np.unique(gid.astype(np.int64) * 65536 + scode_all[o])
+            ncar = np.bincount(pair // 65536, minlength=ng)
             src = np.zeros(ng, np.int64)
             np.maximum.at(src, gid, A["source"][o])
             out["chrom"].append(np.full(ng, ci))
@@ -216,107 +258,153 @@ def merge_events(evs, tol_ins=100):
             out["kind"].append(np.full(ng, kind))
             out["n_carriers"].append(ncar)
             out["source"].append(src)
-    return {k: np.concatenate(v) for k, v in out.items()}
+    return _table({k: np.concatenate(v) for k, v in out.items()})
 
 
 # ----------------------------------------------------------------------------- Source 2: PAV VCF
-def _gt_code(x, cache):
-    """Number of non-reference alleles in a diploid GT (FORMAT fields after ':' ignored); -1 if missing."""
+def _gt_alleles(x, cache):
+    """Diploid GT -> (a1, a2) allele indices (FORMAT fields after ':' ignored); (-1, -1) if missing."""
     g = x.split(":", 1)[0].replace("|", "/").split("/")
-    if len(g) != 2 or "." in g or not all(p.isdigit() for p in g):
-        v = -1
+    if len(g) != 2 or not all(p.isdigit() for p in g):
+        v = (-1, -1)
     else:
-        v = (g[0] != "0") + (g[1] != "0")
+        v = (int(g[0]), int(g[1]))
     cache[x] = v
     return v
 
 
-def parse_pav_vcf(path=PAV_VCF, min_dl=50, min_callrate_L=0.80, af_lo=0.01, af_hi=0.99):
+def trim_alleles(ref, alt):
+    """Strip the shared prefix, then the shared suffix (never past the prefix).
+    Returns (prefix_len, ref_core, alt_core)."""
+    n = min(len(ref), len(alt))
+    p = 0
+    while p < n and ref[p] == alt[p]:
+        p += 1
+    r, a = ref[p:], alt[p:]
+    k = 0
+    m = min(len(r), len(a))
+    while k < m and r[-1 - k] == a[-1 - k]:
+        k += 1
+    if k:
+        r, a = r[:len(r) - k], a[:len(a) - k]
+    return p, r, a
+
+
+def parse_pav_vcf(path=None, min_dl=50, min_callrate_L=0.80, af_lo=0.01, af_hi=0.99, min_seq=50):
+    """Per-ALT events from the graph PAV VCF.
+
+    For every ALT allele a of a PASS record: anchors trimmed (shared prefix, then suffix), dL_a =
+    len(alt_core) - len(ref_core); kept when |dL_a| >= 50, the record's genotype call rate in L samples is
+    >= 0.80 and AF_a (copies of allele a / called L alleles) is within [0.01, 0.99].
+    Deletion: [pos0 + prefix, + len(ref_core)).  Insertion: junction s = pos0 + prefix, e = s + max(1,
+    len(ref_core)); its alt_core (if >= 50 bp and longer than ref_core) is stored once in `seqs` for the
+    minimap2 TE classification (identical cores share one seq_id)."""
     rows = defaultdict(list)
     seqs = {}
     gtc = {}
-    st = dict(n_records=0, n_pass=0, n_dl50=0, n_callrate=0, n_poly=0)
-    with gzip.open(path, "rt") as f:
+    st = dict(n_records=0, n_pass=0, n_alleles=0, n_symbolic=0, n_alleles_dl50=0, n_callrate_fail=0,
+              n_alleles_poly=0, n_multiallelic_records=0)
+    samples, isL = None, None
+    with gzip.open(PAV_VCF if path is None else path, "rt") as f:
         for line in f:
             if line.startswith("##"):
                 continue
             if line.startswith("#"):
                 samples = line.rstrip("\n").split("\t")[9:]
-                isL = np.array([s[0] == "L" for s in samples])
+                isL = np.array([x[0] == "L" for x in samples])
                 continue
             st["n_records"] += 1
             a = line.split("\t", 9)
             if a[6] != "PASS":
                 continue
             st["n_pass"] += 1
-            ref, alts = a[3], a[4].split(",")
-            diffs = [len(x) - len(ref) for x in alts]
-            j = int(np.argmax(np.abs(diffs)))
-            dl = abs(diffs[j])
-            if dl < min_dl:
-                continue
-            st["n_dl50"] += 1
             c = bare_or_none(a[0])
             if c is None:
                 continue
-            g = a[9].rstrip("\n").split("\t")
-            code = np.fromiter((gtc[x] if x in gtc else _gt_code(x, gtc) for x in g), np.int8, len(g))
-            called = code >= 0
-            if called[isL].mean() < min_callrate_L:
-                continue
-            st["n_callrate"] += 1
-            cl = code[called & isL]
-            af = float(cl.sum()) / (2 * len(cl)) if len(cl) else 0.0
-            if not (af_lo <= af <= af_hi):
-                continue
-            st["n_poly"] += 1
+            ref, alts = a[3], a[4].split(",")
+            if len(alts) > 1:
+                st["n_multiallelic_records"] += 1
             pos0 = int(a[1]) - 1
-            rows["chrom"].append(CHROM_INDEX[c])
-            rows["L"].append(dl)
-            rows["af"].append(af)
-            if diffs[j] < 0:
-                rows["kind"].append(0)
-                rows["s"].append(pos0)
-                rows["e"].append(pos0 + len(ref))
-                rows["seq_id"].append(-1)
-            else:
-                rows["kind"].append(1)
-                rows["s"].append(pos0)
-                rows["e"].append(pos0 + 1)
-                sq = alts[j]
-                sid = seqs.setdefault(sq, len(seqs))
-                rows["seq_id"].append(sid)
-    ev = {k: np.array(v) for k, v in rows.items()}
-    return ev, seqs, st
+            cand = []
+            for ai, alt in enumerate(alts, start=1):
+                st["n_alleles"] += 1
+                if alt.startswith("<") or alt in ("*", ".") or "[" in alt or "]" in alt:
+                    st["n_symbolic"] += 1
+                    continue
+                p, rc, ac = trim_alleles(ref, alt)
+                dl = len(ac) - len(rc)
+                if abs(dl) < min_dl:
+                    continue
+                st["n_alleles_dl50"] += 1
+                cand.append((ai, p, rc, ac, dl))
+            if not cand:
+                continue
+            g = a[9].rstrip("\n").split("\t")
+            al = np.array([gtc[x] if x in gtc else _gt_alleles(x, gtc) for x in g], np.int64).reshape(len(g), 2)
+            called = (al >= 0).all(1)
+            cL = called & isL
+            if isL.sum() == 0 or cL.sum() / isL.sum() < min_callrate_L:
+                st["n_callrate_fail"] += 1
+                continue
+            aL = al[cL].ravel()
+            cnt = np.bincount(aL, minlength=len(alts) + 1)
+            nall = 2 * int(cL.sum())
+            for ai, p, rc, ac, dl in cand:
+                af = float(cnt[ai]) / nall
+                if not (af_lo <= af <= af_hi):
+                    continue
+                st["n_alleles_poly"] += 1
+                s0 = pos0 + p
+                rows["chrom"].append(CHROM_INDEX[c])
+                rows["L"].append(abs(dl))
+                rows["af"].append(af)
+                rows["s"].append(s0)
+                if dl < 0:
+                    rows["kind"].append(0)
+                    rows["e"].append(s0 + len(rc))
+                    rows["seq_id"].append(-1)
+                else:
+                    rows["kind"].append(1)
+                    rows["e"].append(s0 + max(1, len(rc)))
+                    if len(ac) >= min_seq and len(ac) > len(rc):
+                        rows["seq_id"].append(seqs.setdefault(ac, len(seqs)))
+                    else:
+                        rows["seq_id"].append(-1)
+                rows["source"].append(SRC_PAV)
+    if samples is None:
+        raise RuntimeError(f"{path or PAV_VCF}: no #CHROM header")
+    return _table(rows), seqs, st
 
 
-def minimap2_te_frac(seqs, threads, tag):
-    """Fraction of each ALT sequence covered by panEDTA2 TE consensus hits (non-TE classes ignored).
-    Returns (frac array indexed by seq id; NaN if minimap2 failed, info dict)."""
-    frac = np.full(len(seqs), np.nan)
-    info = dict(n_seqs=len(seqs), minimap2=MINIMAP2, status="not_run")
+def minimap2_te_frac(seqs, threads, tag, timeout=3600):
+    """Fraction of each ALT core covered by panEDTA2 TE consensus hits (non-TE classes ignored).
+    Zero alignments -> 0.0.  A missing binary, non-zero exit or timeout raises RuntimeError (never a
+    fabricated value).  Temporary files live under OUT_ROOT/tmp with a per-run tag."""
+    frac = np.zeros(len(seqs))
+    info = dict(n_seqs=len(seqs), minimap2=MINIMAP2, threads=int(threads), timeout_s=int(timeout))
     if not seqs:
         info["status"] = "no_sequences"
         return frac, info
+    if not (os.path.isfile(MINIMAP2) and os.access(MINIMAP2, os.X_OK)):
+        raise RuntimeError(f"minimap2 not executable: {MINIMAP2}")
     fa = out_path("tmp", f"pav_alt_{tag}.fa")
     paf = out_path("tmp", f"pav_alt_{tag}.paf")
     with open(fa, "w") as f:
         for sq, i in seqs.items():
             f.write(f">s{i}\n{sq}\n")
-    cmd = [MINIMAP2, "-t", str(threads), "-c", "--secondary=yes", "-N", "50", "-k", "11", "-w", "5",
+    cmd = [MINIMAP2, "-t", str(max(1, int(threads))), "-c", "--secondary=yes", "-N", "50", "-k", "11", "-w", "5",
            "-m", "20", "-s", "30", "-p", "0.5", str(TE_LIB), str(fa)]
     info["cmd"] = " ".join(cmd)
     try:
         with open(paf, "w") as fo:
-            pr = subprocess.run(cmd, stdout=fo, stderr=subprocess.PIPE, timeout=2400)
-        info["returncode"] = pr.returncode
-        if pr.returncode != 0:
-            info["status"] = "failed"
-            info["stderr_tail"] = pr.stderr.decode(errors="replace")[-500:]
-            return frac, info
-    except (OSError, subprocess.TimeoutExpired) as e:
-        info["status"] = f"failed: {type(e).__name__}: {e}"
-        return frac, info
+            pr = subprocess.run(cmd, stdout=fo, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"minimap2 timed out after {timeout} s: {info['cmd']}") from e
+    except OSError as e:
+        raise RuntimeError(f"minimap2 could not run: {e}") from e
+    info["returncode"] = pr.returncode
+    if pr.returncode != 0:
+        raise RuntimeError(f"minimap2 exited {pr.returncode}: {pr.stderr.decode(errors='replace')[-800:]}")
     lens = np.zeros(len(seqs), np.int64)
     for sq, i in seqs.items():
         lens[i] = len(sq)
@@ -330,22 +418,20 @@ def minimap2_te_frac(seqs, threads, tag):
             if cls.split("/")[0] in NONTE_CLASSES:
                 continue
             hits[int(a[0][1:])].append((int(a[2]), int(a[3])))
-    frac[:] = 0.0
     for i, h in hits.items():
         iv = IntervalSet([x[0] for x in h], [x[1] for x in h])
         frac[i] = iv.total / max(1, lens[i])
     info.update(status="ok", n_with_hits=len(hits))
-    for p in (fa, paf):
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+    for pth in (fa, paf):
+        os.unlink(pth)
     return frac, info
 
 
 def drop_overlapping_source1(pav, s1, slop=500):
     """PAV rows overlapping (+-500 bp) a Source-1 event of similar size (ratio 0.5-2) are dropped."""
-    keep = np.ones(len(pav["s"]), bool)
+    keep = np.ones(n_events(pav), bool)
+    if not n_events(pav) or not n_events(s1):
+        return keep
     for ci in np.unique(pav["chrom"]):
         m = np.nonzero(pav["chrom"] == ci)[0]
         k = np.nonzero(s1["chrom"] == ci)[0]
@@ -365,40 +451,46 @@ def drop_overlapping_source1(pav, s1, slop=500):
     return keep
 
 
+def subset_events(ev, keep):
+    return {k: v[keep] for k, v in ev.items()}
+
+
 def concat_events(*evs):
-    evs = [e for e in evs if e is not None and len(e["s"])]
-    keys = ("chrom", "s", "e", "L", "te", "te_max", "kind", "source", "n_carriers")
-    out = {}
-    for k in keys:
-        out[k] = np.concatenate([np.asarray(e.get(k, np.full(len(e["s"]), np.nan)), float if k in ("te", "te_max") else np.int64)
-                                 for e in evs])
-    return out
+    evs = [e for e in evs if n_events(e)]
+    if not evs:
+        return empty_event_table()
+    cols = {}
+    for k, t in EV_TYPES.items():
+        cols[k] = np.concatenate([np.asarray(e[k], t) if k in e else np.full(n_events(e), EV_DEFAULT[k], t)
+                                  for e in evs])
+    return _table(cols)
 
 
 # ----------------------------------------------------------------------------- per-bin features & tiers
-def _expand(ev, genome, mask):
-    """(global bin index, event row) for every L128 bin overlapped by each selected event."""
+def paint(ev, genome, mask, w_bp):
+    """(global bin, event row) for every L128 bin b whose window [b*BIN - w_bp, (b+1)*BIN + w_bp)
+    overlaps the selected event [s, e): exact two-sided painting b_lo = max(0, (s - W) // BIN),
+    b_hi = min(nb - 1, (e + W - 1) // BIN)."""
     idx = np.nonzero(mask)[0]
     if len(idx) == 0:
         return np.zeros(0, np.int64), np.zeros(0, np.int64)
-    ci = ev["chrom"][idx].astype(int)
-    off = np.array([genome.off[CHROMS[c]] for c in range(len(CHROMS))])[ci]
-    nbc = np.array([genome.nb[CHROMS[c]] for c in range(len(CHROMS))])[ci]
-    b0 = np.minimum(ev["s"][idx] // BIN, nbc - 1)
-    b1 = np.minimum(np.maximum(ev["e"][idx] - 1, ev["s"][idx]) // BIN, nbc - 1)
-    n = (b1 - b0 + 1).astype(np.int64)
-    rep = np.repeat(np.arange(len(idx)), n)
-    within = np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
-    return off[rep] + b0[rep] + within, idx[rep]
+    offs = np.array([genome.off[c] for c in CHROMS], np.int64)
+    nbs = np.array([genome.nb[c] for c in CHROMS], np.int64)
+    ci = ev["chrom"][idx].astype(np.int64)
+    lo, hi = paint_bins(ev["s"][idx], ev["e"][idx], nbs[ci], int(w_bp))
+    flat, rows = expand_ranges(lo, hi)
+    return offs[ci][rows] + flat, idx[rows]
 
 
 def _window(genome, x, w, op):
-    """Sliding sum/max over +-w bins within each chromosome."""
+    """Sliding sum/max over +-w bins within each chromosome (used for flank multi-mapping features)."""
     out = np.zeros_like(x, dtype=float)
     for c in CHROMS:
         sl = genome.sl(c)
         v = x[sl].astype(float)
         n = len(v)
+        if n == 0:
+            continue
         if op == "sum":
             cs = np.r_[0, np.cumsum(v)]
             lo = np.maximum(np.arange(n) - w, 0)
@@ -411,44 +503,48 @@ def _window(genome, x, w, op):
     return out
 
 
-def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5):
-    """Strictly exclusive tiers per L128 bin.  NaN te_frac counts as 'unknown' (>= 0.10, < 0.80)."""
+def _te_eff(ev):
+    """NaN te_frac (only possible for stage-0 clusters with an unparsable value; minimap2 failures raise)
+    counts as 'unknown' = 0.5: >= 0.10 and < 0.80, i.e. Chimeric, never Tier1 or Tier2."""
     te = ev["te"]
-    tef = np.where(np.isfinite(te), te, 0.5)
+    return np.where(np.isfinite(te), te, 0.5)
+
+
+def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, veto_ev=None):
+    """Strictly exclusive tiers per L128 bin with exact two-sided painting (W = w_bins * 20 kb).
+    Tier3 veto: no event >= 50 bp of `veto_ev` (complete Source-1 + Source-2 union BEFORE dedup; defaults to
+    `ev`) within W_t3 = w_t3_bins * 20 kb."""
+    tef = _te_eff(ev)
     L = ev["L"]
     any50 = L >= 50
-    masks = dict(any50=any50,
-                 te10=any50 & (tef >= 0.10),
+    W = int(w_bins) * BIN
+    masks = dict(te10=any50 & (tef >= 0.10),
                  te80=(L >= dl_min) & (tef >= 0.80),
                  te50=(L >= dl_min) & (tef >= 0.50),
                  chim=any50 & (tef >= 0.10) & (tef < 0.80),
-                 nonte=(L >= dl_min) & (tef < 0.10))
+                 nonte=(L >= dl_min) & (tef < 0.10),
+                 any50=any50)
     cnt = {}
     for k, m in masks.items():
-        b, _ = _expand(ev, genome, m)
-        cnt[k] = np.bincount(b, minlength=genome.n).astype(float)
-    win = {k: _window(genome, v, w_t3_bins if k == "any50" else w_bins, "sum") for k, v in cnt.items()}
-    t1 = win["te80"] > 0
-    chim = ~t1 & (win["chim"] > 0)
-    t2 = ~t1 & ~chim & (win["te10"] == 0) & (win["nonte"] > 0)
-    t3 = win["any50"] == 0
+        b, _ = paint(ev, genome, m, W)
+        cnt[k] = np.bincount(b, minlength=genome.n).astype(float)[:genome.n]
+    V = ev if veto_ev is None else veto_ev
+    bv, _ = paint(V, genome, V["L"] >= 50, int(w_t3_bins) * BIN)
+    cnt["veto_any50"] = np.bincount(bv, minlength=genome.n).astype(float)[:genome.n]
+    t1 = cnt["te80"] > 0
+    chim = ~t1 & (cnt["chim"] > 0)
+    t2 = ~t1 & ~chim & (cnt["te10"] == 0) & (cnt["nonte"] > 0)
+    t3 = cnt["veto_any50"] == 0
     tier = np.full(genome.n, "Unassigned", dtype=object)
     tier[t3] = "Tier3_Pure_SNP"
     tier[t2] = "Tier2_NonTE_PAV"
     tier[chim] = "Chimeric_PAV"
     tier[t1] = "Tier1_TE_PAV"
-    assert not (t1 & t3).any() and not (t2 & t3).any() and not (chim & t3).any()
-    broad = win["te50"] > 0
-    # length features (all events >= 50 bp in the window)
-    b, r = _expand(ev, genome, any50)
+    if (t1 & t3).any() or (t2 & t3).any() or (chim & t3).any():
+        raise AssertionError("tier exclusivity violated (veto set must contain the tier event set)")
+    broad = cnt["te50"] > 0
+    b, r = paint(ev, genome, any50, W)
     mx = np.zeros(genome.n)
     np.maximum.at(mx, b, L[r].astype(float))
-    st_bins = np.zeros(genome.n)
-    idx = np.nonzero(any50)[0]
-    if len(idx):
-        ci = ev["chrom"][idx].astype(int)
-        off = np.array([genome.off[CHROMS[c]] for c in range(len(CHROMS))])[ci]
-        nbc = np.array([genome.nb[CHROMS[c]] for c in range(len(CHROMS))])[ci]
-        np.add.at(st_bins, off + np.minimum(ev["s"][idx] // BIN, nbc - 1), L[idx].astype(float))
-    return dict(tier=tier, tier1_broad=broad, max_dl=_window(genome, mx, w_bins, "max"),
-                sum_dl=_window(genome, st_bins, w_bins, "sum"), counts={k: v for k, v in win.items()})
+    sm = np.bincount(b, weights=L[r].astype(float), minlength=genome.n)[:genome.n]
+    return dict(tier=tier, tier1_broad=broad, max_dl=mx, sum_dl=sm, counts=cnt)
