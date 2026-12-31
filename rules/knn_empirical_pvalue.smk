@@ -26,6 +26,7 @@ rule validate_knn_background:
         window_bins=lambda w: get_scale_value(w, "window_bins"),
         step_bins=lambda w: get_scale_value(w, "step_bins"),
         knn_k_cap=config["knn_empirical_pvalue"]["knn_k"],
+        background_mode=config["knn_empirical_pvalue"].get("background_mode", "knn"),
     threads:
         4
     conda:
@@ -38,7 +39,8 @@ rule validate_knn_background:
           --resolution-bp {params.resolution} \
           --window-bins {params.window_bins} \
           --step-bins {params.step_bins} \
-          --knn-k-cap {params.knn_k_cap} --out "{output.audit}" > "{log}" 2>&1
+          --knn-k-cap {params.knn_k_cap} \
+          --background-mode {params.background_mode} --out "{output.audit}" > "{log}" 2>&1
         """
 
 

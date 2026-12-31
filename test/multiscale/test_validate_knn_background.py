@@ -148,6 +148,10 @@ def test_cli_writes_the_scale_audit(tmp_path):
     assert result.returncode == 0
     assert json.loads(audit.read_text()) == {
         "background_file": str(background.resolve()),
+        "background_mode": "knn",
+        "valid_rows": 1000,
+        "below_knn_floor": False,
+        "empirical_p_resolution": 1 / 1001,
         "observed_window_lengths_bp": [100000],
         "resolution_bp": 4000,
         "row_count": 1000,

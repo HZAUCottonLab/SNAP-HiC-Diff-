@@ -159,9 +159,9 @@ def get_sample_mcool(sample):
     Raises KeyError if sample not found in the active manifest.
     """
     if os.path.exists("data/manifest_mcool.tsv"):
-        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
+        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t", keep_default_na=False)
     else:
-        manifest = pd.read_csv(config["manifest"], sep="\t")
+        manifest = pd.read_csv(config["manifest"], sep="\t", keep_default_na=False)
     row = manifest[manifest["sample_id"] == sample].iloc[0]
     return row["cool_uri"]
 
@@ -183,7 +183,7 @@ CHROMS = config.get("chroms", [])
 # Samples loaded dynamically from manifest.tsv (avoid redundant config)
 MANIFEST_PATH = config.get("manifest", "data/manifest.tsv")
 if os.path.exists(MANIFEST_PATH):
-    SAMPLES = pd.read_csv(MANIFEST_PATH, sep="\t")["sample_id"].tolist()
+    SAMPLES = pd.read_csv(MANIFEST_PATH, sep="\t", keep_default_na=False)["sample_id"].tolist()
 else:
     SAMPLES = config.get("samples", [])
 

@@ -59,6 +59,7 @@ SCALE_COLUMNS = [
     "step_bins",
     "step_size_bp",
 ]
+NAMES = {name: str for name in ("comparison", "sample_a", "sample_b")}     # "null" and "NA" are names, not gaps
 WINDOW_COLUMNS = ["chrom", "window_id", "window_start", "window_end", "comparison"]
 # Read here and written unchanged, so that shallow windows stay visible downstream.
 PASS_THROUGH_COLUMNS = ["joint_valid_fraction"]
@@ -296,7 +297,7 @@ def prepare_background(args, query_df, knn_cfg):
         raise ValueError(
             f"query units must be listed in --exclude-accessions: {', '.join(not_excluded)}")
 
-    table = pd.read_csv(args.background, sep="\t")
+    table = pd.read_csv(args.background, sep="\t", converters=NAMES)
     _require(table, [*BACKGROUND_COLUMNS, "sample_a", "sample_b"], "Background")
     # Exclusion comes first: neither the scaler nor the tree may see the excluded rows.
     table, removed = exclude_units(table, units, excluded)
@@ -427,7 +428,7 @@ def main():
     if n_jobs < 1:
         raise ValueError("n_jobs must be positive")
 
-    query_df = pd.read_csv(args.input, sep="\t")
+    query_df = pd.read_csv(args.input, sep="\t", converters=NAMES)
     _require(query_df, [*WINDOW_COLUMNS, *PASS_THROUGH_COLUMNS, "sample_a", "sample_b", *COVARIATES], "Input")
     query_df = derive_scores(query_df, knn_cfg.get("derive_scores", {}))
     query_df = attach_scale_metadata(

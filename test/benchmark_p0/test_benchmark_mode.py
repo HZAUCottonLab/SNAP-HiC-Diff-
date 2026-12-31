@@ -132,7 +132,7 @@ def test_benchmark_mode_plans_calls_without_3dnetmod(plan):
     # Both samples' units leave the background without being written anywhere by hand.
     assert '--exclude-accessions "H1398,L134"' in text
     assert "config/benchmark_sample_units.tsv" in text and "H1398_vs_L134.background.json" in text
-    assert "--knn-k-cap 10000" in text
+    assert "--knn-k-cap 10000" in text and "--background-mode knn" in text
 
 
 def test_default_mode_plans_3dnetmod_at_4_and_20_kb_only(plan):

@@ -86,7 +86,7 @@ def main():
 
     log(f"Starting validation: {args.input}", sys.stdout)
 
-    manifest = pd.read_csv(args.input, sep="\t")
+    manifest = pd.read_csv(args.input, sep="\t", keep_default_na=False)
     log(f"Found {len(manifest)} samples in manifest", sys.stdout)
 
     import yaml

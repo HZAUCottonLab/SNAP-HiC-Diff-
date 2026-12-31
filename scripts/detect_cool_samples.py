@@ -37,7 +37,7 @@ def main():
         log_f.write("")
         print(f"[detect_cool_samples] Input: {args.input}")
 
-        df = pd.read_csv(args.input, sep="\t")
+        df = pd.read_csv(args.input, sep="\t", keep_default_na=False)
         df["action"] = df["cool_uri"].apply(detect_action)
 
         unknown = df[df["action"] == "UNKNOWN"]

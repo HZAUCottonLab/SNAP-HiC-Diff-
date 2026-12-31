@@ -381,6 +381,49 @@ def test_validator_requires_and_counts_tw_statistic(tmp_path):
         validator.validate_background(path, SCALE, 10_000)
 
 
+def test_the_floor_of_1000_rows_belongs_to_the_knn_mode(tmp_path):
+    path = tmp_path / "background.tsv"
+    table = metric_frame(800, 1, "A", "B")
+    table.loc[771:, "tw_statistic"] = np.nan
+    table.to_csv(path, sep="\t", index=False)
+    for mode in ({}, {"background_mode": "knn"}):
+        with pytest.raises(ValueError, match="valid KNN rows 771 is smaller than k 1000"):
+            validator.validate_background(path, SCALE, 10_000, **mode)
+    audit = validator.validate_background(path, SCALE, 10_000, "global_null")
+    assert (audit["row_count"], audit["valid_rows"], audit["below_knn_floor"]) == (800, 771, True)
+    assert audit["background_mode"] == "global_null" and audit["empirical_p_resolution"] == 1 / 772
+    with pytest.raises(ValueError, match="background_mode must be one of"):
+        validator.validate_background(path, SCALE, 10_000, "global")
+    metric_frame(1000, 1, "A", "B").to_csv(path, sep="\t", index=False)
+    assert validator.validate_background(path, SCALE, 10_000, "global_null")["below_knn_floor"] is False
+
+
+def test_a_global_null_background_without_a_complete_row_fails(tmp_path):
+    path = tmp_path / "background.tsv"
+    metric_frame(50, 1, "A", "B").assign(tw_statistic=np.nan).to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="no complete row"):
+        validator.validate_background(path, SCALE, 10_000, "global_null")
+
+
+def test_the_validator_command_takes_the_background_mode(tmp_path):
+    path, out = tmp_path / "background.tsv", tmp_path / "audit.json"
+    metric_frame(771, 1, "A", "B").to_csv(path, sep="\t", index=False)
+    command = [sys.executable, str(REPO / "scripts/validate_knn_background.py"), "--background", str(path), "--resolution-bp", "4000",
+               "--window-bins", "25", "--step-bins", "5", "--knn-k-cap", "10000", "--out", str(out)]
+    assert subprocess.run(command, capture_output=True).returncode != 0 and not out.exists()
+    done = subprocess.run([*command, "--background-mode", "global_null"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(out.read_text())["valid_rows"] == 771
+
+
+def test_samples_and_comparisons_called_null_or_na_are_names(cli):
+    query = metric_frame(20, 3, "null", "NA").assign(comparison="null")
+    query.to_csv(cli.root / "named.tsv", sep="\t", index=False)
+    done, table, _ = cli("named", query="named.tsv", exclude="HCT116")
+    assert done.returncode != 0 and table is None            # both are read as names, and no unit is registered for them
+    assert "samples missing from the sample unit table: NA, null" in done.stderr
+
+
 # ── repository wiring ────────────────────────────────────────────────────────
 
 def test_repository_sample_units_cover_the_cotton_pool():
