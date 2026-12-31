@@ -202,7 +202,8 @@ def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
     (fake / "hictk").write_text("#!/bin/sh\necho fake\n")
     (fake / "hictk").chmod(0o755)
     (tmp_path / "bash_env").write_text(f"export FROM_BASH_ENV=1 PATH={fake}:$PATH\n")
-    wrong = dict(PATH=f"{fake}:/usr/bin:/bin", BASH_ENV=str(tmp_path / "bash_env"), LD_LIBRARY_PATH=str(fake), LC_ALL="C")
+    wrong = dict(PATH=f"{fake}:/usr/bin:/bin", BASH_ENV=str(tmp_path / "bash_env"), LD_LIBRARY_PATH=str(fake), LC_ALL="C",
+                 NUMEXPR_NUM_THREADS="1", OMP_NUM_THREADS="3")
     done = subprocess.run(["bash", "-c", f"{before.replace(outdir, str(tmp_path))} {tmp_path}/probe.py {REPO}/scripts"],
                           env={"HOME": os.environ["HOME"], "USER": "me", "LOGNAME": "me", "CCS_JOB_ID": "77", **wrong},
                           capture_output=True, text=True)
@@ -214,7 +215,8 @@ def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
         expected = dict(PATH=f"{ms.load('first_scope')[0]['snaphic']}/bin:/usr/bin:/bin", LANG="en_US.UTF-8", USER="me",
                         CCS_JOB_ID="77", TMPDIR=f"{tmp_path}/tmp", OMP_NUM_THREADS="1")
         problems += [f"{name}: {key}={found.get(key)}" for key in expected if found.get(key) != expected[key]]
-        problems += [f"{name}: {key}" for key in ("BASH_ENV", "FROM_BASH_ENV", "LD_LIBRARY_PATH", "LC_ALL") if key in found]
+        problems += [f"{name}: {key}" for key in ("BASH_ENV", "FROM_BASH_ENV", "LD_LIBRARY_PATH", "LC_ALL",
+                                                 "NUMEXPR_NUM_THREADS") if key in found]
     assert not problems
 
 
@@ -233,6 +235,7 @@ def test_a_failed_job_is_resubmitted_with_the_jobs_that_wait_for_it(tmp_path):
     stub = tmp_path / "stub"
     stub.mkdir()
     (stub / "dsub").write_text(f"""#!/usr/bin/env bash
+echo "$OMP_NUM_THREADS$OPENBLAS_NUM_THREADS$MKL_NUM_THREADS$NUMEXPR_NUM_THREADS" > {stub}/threads
 printf '%s ' "$@" >> {stub}/calls; echo >> {stub}/calls
 echo "Submit job <$((40000000 + $(wc -l < {stub}/calls)))> successfully."
 """)
@@ -245,6 +248,7 @@ echo "Submit job <$((40000000 + $(wc -l < {stub}/calls)))> successfully."
         assert resubmit(*wrong).returncode == 2 and not (stub / "calls").exists()
     done = resubmit("5400", names[0])
     assert done.returncode == 0, done.stderr
+    assert (stub / "threads").read_text() == "1111\n"      # what programs on the login node get
     rows = [line.split("\t") for line in table.read_text().splitlines()][len(names):]
     # The other replicate of the pair and the other pair keep their jobs.
     assert rows == [["40000001", names[0], ""],

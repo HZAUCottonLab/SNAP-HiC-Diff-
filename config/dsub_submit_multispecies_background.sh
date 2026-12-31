@@ -44,6 +44,9 @@ case "$mode $#" in
     *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
 esac
 
+# From here on this is a login node, which is no place for thread pools. The jobs start from env -i and never see these.
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+
 # CPU and time limit of each kind of job. Limits hold for up to 150 Mb per pair; see docs/multispecies_background.md.
 declare -A cpu=([sample]=2 [pair]=4 [final]=8 [report]=8) limit=([sample]=2700 [pair]=1800 [final]=3600 [report]=1800)
 
