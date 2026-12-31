@@ -4,6 +4,12 @@ target_genome_bp: 2297180987       # 26 cotton chromosomes: 300M cis contacts ar
 reference_species: cotton          # enters the pool unchanged and is the measure for all others
 finished_run: drop10_h1410         # run of config/hc04_a01_clean_pool.yaml with the same cotton pairs
 input_sizes: config/multispecies_input_sizes.tsv   # bytes of every complete pairs file, from the download manifests
+download_manifests:                # hold the expected MD5; read only by the MD5 check
+  - /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/data/background_multispecies/manifest.tsv
+  - /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/data/benchmark_external/MANIFEST.tsv
+# Time limit of one replicate. cool and mcool: measured 404 to 435 s. Pairs files: seconds per GB (1e9 bytes) of input,
+# but at least text_least. text_per_gb is a guess; set it after the import of Arabidopsis.
+sample_seconds: {cool: 1200, mcool: 1200, hic: 2700, text_per_gb: 240, text_least: 1800}
 backend: fast                      # new replicates; one CWorld job of the reference backend takes 19 hours
 # final: 16 Snakemake slots on 8 allocated cores, as in the clean-pool runs
 cpu: {thin: 4, audit: 1, pair: 4, is: 2, final: 16, report: 8}
@@ -16,7 +22,7 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_5
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_6
     manifest: config/multispecies_pairs.tsv
   second_scope:                    # the first scope and more species
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_second_scope
@@ -24,5 +30,6 @@ runs:
     leave_out: [mESC_F123_Kubo_bio1_vs_bio2]    # may be too shallow after the MAPQ filter
   import_test:                     # first real import of a text file, whole Arabidopsis genome
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_import
+    test: true                     # --sample may be used
     manifest: config/multispecies_pairs_second.tsv
     assemblies: [TAIR10]

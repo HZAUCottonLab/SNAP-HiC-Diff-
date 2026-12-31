@@ -8,6 +8,8 @@
   pair RUN NAME      the window metrics of one replicate pair at the five scales
   final RUN          shared pool, leave-one-unit-out KNN, Meltron and candidate union of every pair
   report RUN         locus-level output with both null sets, and the result tables
+  prepare_md5 RUN    login node: new folder OUT_md5 for the next command
+  md5 RUN            compare the MD5 of all pairs files of a run with the download manifests
 
 A dataset is a row of the manifest (config/multispecies_pairs.tsv); docs/multispecies_background.md explains the
 columns, the balance rule and the read-outs. Every assembly has its own folder below OUT/groups, because one workflow
@@ -16,10 +18,14 @@ read. This program never submits jobs; config/dsub_submit_multispecies_backgroun
 """
 import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -52,14 +58,17 @@ COOLER_FORMATS, TEXT_FORMATS = ("cool", "mcool"), {"pairs": "4dn", "validpairs":
 # The rule of the cotton contacts: both ends MAPQ >= 10, and one pair per position. Public text files may lack either.
 MIN_MAPQ = 10
 # Reads a pairs file and writes the pairs to keep. The mapping quality is found by the names in the header of a 4DN file
-# and in columns 11 and 12 of HiC-Pro. Like HiC-Pro, it takes sorted pairs with the same two positions as duplicates;
-# 4DN files had theirs removed by pairtools.
+# and in columns 11 and 12 of HiC-Pro. Like HiC-Pro, it takes pairs with the same two positions as duplicates, whatever
+# their strands; 4DN files had theirs removed by pairtools. HiC-Pro sorts by both ends and compares neighbours. Here only
+# the first end has to be sorted: all second ends seen at the current first end are kept in memory.
+# Of several files, the header of the first one is passed on.
 TEXT_FILTER = r"""
 BEGIN { FS = OFS = "\t"; if (form == "validpairs") { q1 = 11; q2 = 12 } }
 /^#/ {
     if ($0 ~ /^#columns:/) { n = split($0, name, /[ \t]+/); for (i = 2; i <= n; i++) { if (name[i] == "mapq1") q1 = i - 1
                                                                                   if (name[i] == "mapq2") q2 = i - 1 } }
-    print; next
+    if (first) print
+    next
 }
 !q1 || !q2 || $q1 !~ /^[0-9]+$/ || $q2 !~ /^[0-9]+$/ { bad = "no mapping quality in line " NR; exit }
 { seen++ }
@@ -70,15 +79,27 @@ form == "validpairs" {
 }
 $q1 < min || $q2 < min { low++; next }
 form == "validpairs" {
-    if ($2 == k1 && $3 == k2 && $5 == k3 && $6 == k4) { twice++; next }
-    k1 = $2; k2 = $3; k3 = $5; k4 = $6
+    if ($2 != k1 || $3 != k2) { delete seconds; k1 = $2; k2 = $3 }
+    if (($5, $6) in seconds) { twice++; next }
+    seconds[$5, $6]
 }
 { print }
 END {
-    if (bad) { print bad > "/dev/stderr"; exit 3 }
+    if (bad) { print file ": " bad > "/dev/stderr"; exit 3 }
     printf "{\"min_mapq\": %d, \"pairs_read\": %.0f, \"below_min_mapq\": %.0f, \"duplicates\": %.0f}\n",
         min, seen, low, twice > report
 }
+"""
+# Runs gzip and the filter on one file after the other, into one hictk. The first failure ends the stream and, through
+# pipefail, the import. gzip -cdf also passes a file on that is not compressed.
+TEXT_IMPORT = r"""
+set -o pipefail
+form=$1 min=$2 work=$3 filter=$4 count=$5
+shift 5
+for ((i = 1; i <= count; i++)); do
+    gzip -cdf -- "${!i}" | LC_ALL=C awk -v form="$form" -v min="$min" -v first=$((i == 1)) -v file="${!i}" \
+        -v report="$work/text_filter.$i.json" "$filter" || exit
+done 2> "$work/text_filter.err" | "${@:count+1}"
 """
 FINISHED = "finished"                       # a replicate of the finished cotton run, linked and not computed again
 FORMATS = (*COOLER_FORMATS, "hic", *TEXT_FORMATS, FINISHED)
@@ -111,9 +132,13 @@ def read_manifest(path, assemblies=None):
                              f"same in all rows of assembly {row['assembly']}")
         if {row["format_a"], row["format_b"]} != {FINISHED} and genome[3]:
             raise ValueError(f"{row['pair_id']}: only one of the replicates comes from a finished run")
-    if len({source[1] for source in samples.values() if source[2] != FINISHED}) != sum(
-            source[2] != FINISHED for source in samples.values()):
-        raise ValueError("two replicates have the same input file")
+    files = []
+    for sample, (_, path, form, _) in samples.items():
+        if "," in path and form not in TEXT_FORMATS:
+            raise ValueError(f"{sample}: only {' and '.join(TEXT_FORMATS)} take several files")
+        files += [] if form == FINISHED else path.split(",")
+    if len(set(files)) != len(files):
+        raise ValueError("an input file occurs twice")
     units = exclusion_units(rows)
     return [{**row, "unit": units[row["sample_a"]]} for row in rows]
 
@@ -245,6 +270,16 @@ def build(run, groups):
         pilot.make_run_folders(group.settings, group.pairs, group.samples, group.out)
 
 
+def wanted_sizes(run, entry):
+    """{pairs file: bytes} of one replicate, from the download manifests."""
+    known = {row["path"]: int(row["bytes"]) for row in pilot.records(ROOT / run["input_sizes"])}
+    files = source_files(entry, [])
+    for path in files:
+        if path not in known:
+            raise ValueError(f"{path}: add its size to {run['input_sizes']}")
+    return {path: known[path] for path in files}
+
+
 def check_size(run, entry):
     """Refuse a pairs file that is not complete.
 
@@ -252,12 +287,18 @@ def check_size(run, entry):
     """
     if entry["format"] not in TEXT_FORMATS:
         return
-    wanted = {row["path"]: int(row["bytes"]) for row in pilot.records(ROOT / run["input_sizes"])}
-    path, size = entry["raw"], os.path.getsize(entry["raw"])
-    if path not in wanted:
-        raise ValueError(f"{path}: add its size to {run['input_sizes']}")
-    if size != wanted[path]:
-        raise ValueError(f"{path} is not complete: {size} of {wanted[path]} bytes")
+    for path, wanted in wanted_sizes(run, entry).items():
+        size = os.path.getsize(path)
+        if size != wanted:
+            raise ValueError(f"{path} is not complete: {size} of {wanted} bytes")
+
+
+def time_limit(run, entry):
+    """Seconds for the job of one replicate; for pairs files they follow the size of the complete input."""
+    limit = run["sample_seconds"]
+    if entry["format"] not in TEXT_FORMATS:
+        return limit[entry["format"]]
+    return max(limit["text_least"], math.ceil(sum(wanted_sizes(run, entry).values()) / 1e9 * limit["text_per_gb"]))
 
 
 def prepare(run, groups):
@@ -270,12 +311,59 @@ def prepare(run, groups):
     build(run, groups)
 
 
+def md5_folder(run):
+    """Apart from the folder of the run, which must not exist before the run is submitted."""
+    return {**run, "outdir": f"{run['outdir']}_md5"}
+
+
+def expected_md5(run):
+    """{file: MD5} from the two download manifests; a file without a published MD5 is missing here."""
+    found = {}
+    for path in run["download_manifests"]:
+        for row in pilot.records(path):
+            if "expected_md5" in row:
+                name, value = row["dest_path"], row["expected_md5"]
+            else:                           # the older manifest has it at the end of its notes
+                name, value = row["file_path"], row["notes"].rpartition("MD5 ")[2]
+            if re.fullmatch("[0-9a-f]{32}", value):
+                found[name] = value
+    return found
+
+
+def check_md5(run, groups, threads=8):
+    """One line per pairs file of the run: OK, FAILED, or NO_EXPECTED_MD5 if its source publishes none."""
+    expected, sizes = expected_md5(run), {}
+    for group in groups:
+        for entry in group.samples.values():
+            if entry["format"] in TEXT_FORMATS:
+                sizes.update(wanted_sizes(run, entry))
+
+    def check(path):
+        size = os.path.getsize(path) if os.path.isfile(path) else 0
+        if size != sizes[path]:
+            return "FAILED", f"{size} of {sizes[path]} bytes", path
+        with open(path, "rb") as handle:
+            value = hashlib.file_digest(handle, "md5").hexdigest()
+        if path not in expected:
+            return "NO_EXPECTED_MD5", value, path
+        return "OK" if value == expected[path] else "FAILED", value, path
+    states = []
+    with ThreadPoolExecutor(threads) as pool, open(Path(run["outdir"]) / "md5.tsv", "w", buffering=1) as out:
+        for line in pool.map(check, sorted(sizes, key=sizes.get, reverse=True)):    # largest first
+            states.append(line[0])
+            print(*line, sep="\t", file=out)
+            print(*line, sep="\t", flush=True)
+    print(f"[INFO] {len(states)} files: " + ", ".join(f"{states.count(s)} {s}" for s in sorted(set(states))))
+    if "FAILED" in states:
+        raise SystemExit(1)
+
+
 # ── import at 4 kb ───────────────────────────────────────────────────────────
 
 def source_files(entry, chroms):
-    """``{chrom}`` in the path of a cool file stands for one file per chromosome."""
+    """``{chrom}`` in the path of a cool file stands for one file per chromosome; pairs files are separated by commas."""
     path = entry["raw"]
-    return [path.replace("{chrom}", c) for c in chroms] if "{chrom}" in path else [path]
+    return [path.replace("{chrom}", c) for c in chroms] if "{chrom}" in path else path.split(",")
 
 
 def usable_resolution(resolutions, label):
@@ -318,14 +406,15 @@ def open_source(entry, sizes, work, threads):
             load = ["hictk", "load", "-", target, "--format", TEXT_FORMATS[form], "--chrom-sizes", table, "--bin-size",
                     BINSIZE, "--drop-unknown-chroms", "--transpose-lower-triangular-pixels", "--tmpdir", work,
                     "--threads", max(2, threads)]
-            # gzip -cdf also passes a file on that is not compressed; pipefail makes a truncated file an error.
-            done = subprocess.run(
-                ["bash", "-c", 'set -o pipefail; gzip -cdf -- "$1" | LC_ALL=C awk -v form="$2" -v min="$3" '
-                 '-v report="$4" "$5" | "${@:6}"', "import", str(path), form, str(MIN_MAPQ),
-                 str(Path(work) / "text_filter.json"), TEXT_FILTER, *map(str, load)], capture_output=True, text=True)
+            files = source_files(entry, [])
+            done = subprocess.run(["bash", "-c", TEXT_IMPORT, "import", form, str(MIN_MAPQ), str(work), TEXT_FILTER,
+                                   str(len(files)), *files, *map(str, load)], capture_output=True, text=True)
             if done.returncode:
-                # The first message is the cause; hictk goes on logging after it.
-                raise RuntimeError(f"import of {path} failed: {done.stderr[:900]} ... {done.stderr[-900:]}")
+                # hictk takes the end of the stream for the end of the file, so its log hides what went wrong before it.
+                before = (Path(work) / "text_filter.err").read_text()
+                own = "\n".join(line for line in done.stderr.splitlines() if "[info]" not in line)
+                raise RuntimeError(f"import of {path} failed.\ngzip and filter: {before[:2000].strip() or 'no message'}\n"
+                                   f"hictk: {own[-2000:].strip() or 'no error'}")
         if not is_cooler(str(target)):
             raise RuntimeError(f"hictk made no cooler of {path}")
         uris = dict.fromkeys(cooler.Cooler(str(target)).chromnames, str(target))
@@ -368,10 +457,10 @@ def import_sample(group, sample, threads):
         probability = thin_probability(genome, group.target)        # refuses a replicate below the density
         print(f"[INFO] {sample}: {genome} cis contacts, target {group.target}, keep {probability:.4f}", flush=True)
         names = [(group.source_names[c], c) for c in group.chroms]
-        filtered = Path(work) / "text_filter.json"
         files = [os.path.abspath(f) for f in source_files(entry, group.source_sizes)]
-        atomic_json(dict(sample_id=sample, format=entry["format"],
-                         text_filter=json.loads(filtered.read_text()) if filtered.exists() else None,
+        filtered = [json.loads((Path(work) / f"text_filter.{i + 1}.json").read_text()) for i in range(len(files))
+                    ] if entry["format"] in TEXT_FORMATS else None      # one record per file
+        atomic_json(dict(sample_id=sample, format=entry["format"], text_filter=filtered,
                          source_bin_size=int(cooler.Cooler(uris[names[0][0]]).binsize),
                          files=[dict(path=f, size=os.stat(f).st_size, mtime_ns=os.stat(f).st_mtime_ns) for f in files],
                          genome_bp=sum(group.sizes.values()), genome_cis=genome, target_cis=group.target,
@@ -660,7 +749,8 @@ def show_plan(run, groups):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["check", "jobs", "prepare", "sample", "pair", "final", "report"])
+    parser.add_argument("command", choices=["check", "jobs", "prepare", "sample", "pair", "final", "report",
+                                            "prepare_md5", "md5"])
     parser.add_argument("run", help="a run of config/multispecies_background.yaml")
     parser.add_argument("name", nargs="?", help="replicate for sample, pair_id for pair")
     args = parser.parse_args(argv)
@@ -669,15 +759,17 @@ def main(argv=None):
     run, groups = load(args.run)
     if args.command == "check":
         return show_plan(run, groups)
-    if args.command == "jobs":              # kind, name and the samples that have to be ready
+    if args.command == "jobs":              # kind, name, and the time limit or the samples it needs
         for group in (g for g in groups if not g.finished):
-            for sample in group.samples:
-                print("sample", sample, sep="\t")
+            for sample, entry in group.samples.items():
+                print("sample", sample, time_limit(run, entry), sep="\t")
             for pair in group.pairs:
                 print("pair", pair["pair_id"], pair["sample_a"], pair["sample_b"], sep="\t")
         return None
     if args.command == "prepare":
         return prepare(run, groups)
+    if args.command == "prepare_md5":
+        return pilot.prepare(md5_folder(run), None, None, probe=True)
     if socket.gethostname().startswith("cli"):
         raise RuntimeError("this is a login node; submit with config/dsub_submit_multispecies_background.sh")
     if args.command == "sample":
@@ -690,6 +782,8 @@ def main(argv=None):
         if group.finished:
             parser.error(f"{args.name} comes from the finished run")
         return run_pair(group, pair)
+    if args.command == "md5":
+        return check_md5(md5_folder(run), groups)
     if args.command == "final":
         return final(run, groups)
     return report(run, groups, run["cpu"]["report"])

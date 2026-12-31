@@ -16,9 +16,11 @@
 | `independence_group` | 材料或来源。相同的配对算同一单元，打分时一起去掉 |
 | `sample_a`、`input_a`、`format_a`，以及 `_b` | 重复名、文件和格式 |
 
-格式有 `cool`、`mcool`、`hic`、`pairs`（4DN）、`validpairs`（HiC-Pro）和 `finished`。`cool` 和 `mcool` 的路径可以写 `{chrom}`，表示每条染色体一个文件。`finished` 只用于棉花：直接链接已完成的 A 阶段和 B 阶段结果，不重算。
+格式有 `cool`、`mcool`、`hic`、`pairs`（4DN）、`validpairs`（HiC-Pro）和 `finished`。`cool` 和 `mcool` 的路径可以写 `{chrom}`，表示每条染色体一个文件。`pairs` 和 `validpairs` 可以写几个文件，用逗号隔开，依次过滤后合成一个矩阵。`finished` 只用于棉花：直接链接已完成的 A 阶段和 B 阶段结果，不重算。
 
-文本格式（`pairs`、`validpairs`）导入时先过滤：两端 MAPQ 都不低于 10，与棉花相同；`validpairs` 还按 HiC-Pro 的规则去重，即排好序的文件里两端位置都相同的相邻行只留一行。已经过滤或去重的文件不受影响。没有 MAPQ 列或没有排序的文件会报错。读入、因 MAPQ 去掉和去重的行数写在 `import/重复.json` 的 `text_filter` 里。`cool`、`mcool`、`hic` 里没有这些信息，不能补做。
+文本格式（`pairs`、`validpairs`）导入时先过滤：两端 MAPQ 都不低于 10，与棉花相同；`validpairs` 还按 HiC-Pro 的规则去重：两端的染色体和位置都相同的行只留第一行，**不比较链方向**，HiC-Pro 也不比较。HiC-Pro 先按两端排序再比较相邻行；这里只要求第一端排好序，同一个第一端出现过的第二端都记在内存里，所以重复行不相邻也能去掉。已经过滤或去重的文件不受影响。没有 MAPQ 列或第一端没有排序的文件会报错。读入、因 MAPQ 去掉和去重的行数按文件写在 `import/重复.json` 的 `text_filter` 里。`cool`、`mcool`、`hic` 里没有这些信息，不能补做。
+
+一个重复有几个文件时，**文件之间不去重**：它们是不同的文库，位置相同的两条不是 PCR 重复。4DN 的 `.mcool` 也是这样合并的。任何一个文件出错，整个导入失败，报错写明是哪个文件。
 
 每个文本文件的完整字节数要写进 `config/multispecies_input_sizes.tsv`（取自下载清单）。`prepare` 和导入都先核对大小，不符就报错。只靠 `gzip` 不够：4DN 的文件由很多压缩块组成，正好断在两块之间时 `gzip` 不报错。
 
@@ -52,8 +54,7 @@ config/dsub_submit_multispecies_background.sh --submit first_scope          # �
 - 染色体按长度选，接近 HC04_A01 的 119.5 Mb。人类沿用第一批的 chr12。
 - `independence_group` 按材料定：同一细胞系或同一来源的材料算一组，实验室不同但细胞系也不同的不合并。Bonev 的干细胞和神经前体细胞来自同一研究，是否同一细胞系没有核实，所以保守地合成一组。
 - 第一批的两对人类数据也在里面，这样最后的背景池含全部物种，能与第一批比较。`finished` 只支持棉花，所以它们要重算。
-- HFFc6 改用原始的 `.pairs.gz`，过滤规则与其他数据相同，所以它的结果会与第一批略有不同。
-- HCT116 仍用 `.mcool`，**没有 MAPQ >= 10 的过滤**。它的来源 pairs 只过滤到 MAPQ >= 1，bio1 由 3 个文件合成，bio2 由 4 个，而导入每个重复只读一个文件。它是第二批里唯一与棉花口径不同的数据。
+- HFFc6 和 HCT116 改用原始的 `.pairs.gz`，过滤规则与其他数据相同，所以它们的结果会与第一批略有不同。HCT116 的 bio1 由 3 个文库的文件合成，bio2 由 4 个。
 - `leave_out` 列出这次不算的配对，现在只有 F123：它的一个重复每 Mb 只有 138.0 K 个 cis 接触，MAPQ 过滤后可能低于目标 130.6 K。
 
 拟南芥每个尺度的窗口总数与 HC04_A01 接近（w25 为 5,949 比 5,974，w125 为 1,182 比 1,193），但分在 5 条染色体上，最短的 4 号染色体在 w125 只有 184 个。染色体末端被截短的窗口（不短于半个窗口）因此从 2 到 3 个增加到 10 到 15 个，在 w125 占 1.2%。窗口过滤的百分位在每条染色体内部计算，所以每条染色体各去掉约 10%，短染色体的阈值由较少的窗口决定。
@@ -64,16 +65,29 @@ config/dsub_submit_multispecies_background.sh --submit first_scope          # �
 config/dsub_submit_multispecies_background.sh --sample import_test Arabidopsis_WT_bio1
 ```
 
+`--sample` 只接受计划里写了 `test: true` 的运行，同一个重复只能提交一次；失败后用 `--resubmit`。测试的输出目录与正式运行分开，所以不会挡住 `--submit second_scope`，也不会混进去。
+
+全部下载完以后，用一个作业核对 MD5：
+
+```bash
+config/dsub_submit_multispecies_background.sh --md5 second_scope
+```
+
+它在单独的目录 `outputs/multispecies_bg_second_scope_md5` 里运行，8 个文件同时算，结果在 `md5.tsv`，每个文件一行：`OK`、`FAILED` 或 `NO_EXPECTED_MD5`。期望值取自两份下载清单。GEO 没有给拟南芥两个文件的 MD5，所以它们只能是 `NO_EXPECTED_MD5`，也就是只核对了大小。大小不符的文件不再读，直接记 `FAILED`。有 `FAILED` 时作业也失败；重查前把这个目录改名移开。导入本身只核对大小。
+
 ## 时间上限、环境和重投
 
 | 作业 | 核 | 上限（秒） | 依据 |
 |---|---|---|---|
-| 每个重复 `sample_*` | 2 | 2700 | 一个人类重复的 12 号染色体约 450 秒，平均只用约 1 核，内存 3.0 GB |
-| 每一对 `pair_*` | 4 | 1800 | 没有在真实规模上测过 |
-| `final` | 8 | 3600 | 同上 |
+| 每个重复 `sample_*`，`cool` 或 `mcool` | 2 | 1200 | 第一批实测 404 到 435 秒，内存 3.2 GB |
+| 每个重复 `sample_*`，`pairs` 或 `validpairs` | 2 | 每 GB 240，至少 1800 | **没有测过**；30 GB 是 7200 秒 |
+| 每个重复 `sample_*`，`hic` | 2 | 2700 | 没有测过 |
+| 每一对 `pair_*` | 4 | 900 | 第一批实测 234 和 266 秒 |
+| `final` | 8 | 3600 | 没有在真实规模上测过 |
 | `report` | 8 | 1800 | 同上 |
+| `md5` | 8 | 3600 | 没有测过；共 270 GB |
 
-第一批最坏 22.0 核时；每多一对，最坏多 5.0 核时。每核 5 GB 内存，所以 `sample` 的内存上限是 10 GB；`.hic` 和 pairs 的真实大文件没有测过；最大的 pairs 文件有 28 GB，2700 秒可能不够，要按 `import_test` 的实测速度重新定。
+最坏情况：第一批 16.7 核时，第二批 56.0 核时，`--dry-run` 的最后一行会打印。GB 指 10⁹ 字节的压缩文件，一个重复有几个文件时取总和。每 GB 的秒数是 `config/multispecies_background.yaml` 里的 `sample_seconds.text_per_gb`，`import_test` 跑完后按实测速度改。每核 5 GB 内存，所以 `sample` 的内存上限是 10 GB；`.hic` 和 pairs 的真实大文件没有测过。
 
 每个作业用 `env -i` 开始，只保留脚本里列出的变量，所以 `hictk` 和 joblib 的工作进程也不受登录环境影响。
 

@@ -5,8 +5,10 @@
 #                   comparisons with drop10_h1410 and of the backends, and one real replicate. All parts took about
 #                   2 core-hours; their limits add up to 4.5.
 #                   PART is one of unit, synthetic, cotton_only, backends and sample; without it all of them
-#   --sample RUN NAME  one replicate of a run, in the folder of the run, which is created if needed. For runs that test
-#                   an import; the folder of a full run must not exist before --submit
+#   --sample RUN NAME  one replicate of a run, in the folder of the run, which is created if needed. Only for runs with
+#                   "test: true" in the plan, and only once per replicate
+#   --md5 RUN       one job that compares the MD5 of all pairs files of the run with the download manifests, in a new
+#                   folder of its own, OUT_md5; result in md5.tsv there
 #   --submit RUN    after the review: create the output folder and submit one job per replicate, one per pair,
 #                   and the jobs final and report
 #   --resubmit RUN SECONDS JOB...  after a failure: submit these jobs again with this time limit, and with their usual
@@ -19,7 +21,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python="$(awk '$1 == "snaphic:" {print $2}' "$root/config/hc04_a01_d300m.yaml")/bin/python"
 mode="${1:-}" run="${2:-}"
 case "$mode $#" in
-    "--dry-run 2" | "--submit 2") ;;
+    "--dry-run 2" | "--submit 2" | "--md5 2") ;;
     "--sample 3") ;;
     "--test "*) run=sample_test parts=" ${*:2} " ;;
     "--resubmit "[4-9] | "--resubmit "[1-9][0-9]*)
@@ -41,18 +43,28 @@ case "$mode $#" in
         wait $! || other=$?
         tail -n 25 "$root/../logs/existing_tests.log"
         exit "$other" ;;
-    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
+    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --md5 RUN | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
 esac
 
 # From here on this is a login node, which is no place for thread pools. The jobs start from env -i and never see these.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
-# CPU and time limit of each kind of job. Limits hold for up to 150 Mb per pair; see docs/multispecies_background.md.
-declare -A cpu=([sample]=2 [pair]=4 [final]=8 [report]=8) limit=([sample]=2700 [pair]=1800 [final]=3600 [report]=1800)
+# CPU and time limit of each kind of job; see docs/multispecies_background.md. The limit of a sample depends on its input
+# (sample_seconds in the plan) and comes with the list of jobs. The others hold for up to 150 Mb per pair.
+declare -A cpu=([sample]=2 [pair]=4 [final]=8 [report]=8 [md5]=8) limit=([pair]=900 [final]=3600 [report]=1800 [md5]=3600)
 
-out="$(awk -v run="  $run:" 'index($0, run) == 1 {found = 1} found && $1 == "outdir:" {print $2; exit}' \
-    "$root/config/multispecies_background.yaml")"
+setting() {     # KEY  of this run in the plan
+    awk -v run="  $run:" -v key="$1:" '/^  [^ ]/ {found = index($0, run) == 1} found && $1 == key {print $2; exit}' \
+        "$root/config/multispecies_background.yaml"
+}
+out="$(setting outdir)"
 [[ -n "$out" ]] || { echo "unknown run: $run" >&2; exit 2; }
+if [[ "$mode" == --sample ]]; then
+    [[ "$(setting test)" == true ]] || { echo "--sample is only for runs with test: true, not for $run" >&2; exit 2; }
+    if [[ -f "$out/logs/dsub/submitted.tsv" ]] && cut -f 2 "$out/logs/dsub/submitted.tsv" | grep -qxF -- "sample_$3"; then
+        echo "sample_$3 was already submitted in $out; use --resubmit" >&2; exit 2
+    fi
+fi
 placeholder=10000000 core_seconds=0 fresh=none
 # submit NAME CPU SECONDS DEPENDENCY COMMAND...  sets job_id
 submit() {
@@ -86,6 +98,13 @@ OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_MAX_THREADS=2
 }
 stage() { echo "$python -B $out/code/scripts/multispecies_background.py $1 $run ${2:-}"; }
 
+if [[ "$mode" == --md5 ]]; then
+    command -v dsub > /dev/null || { echo "dsub is not on PATH" >&2; exit 1; }
+    "$python" -B "$root/scripts/multispecies_background.py" prepare_md5 "$run"
+    out+=_md5
+    submit md5 "${cpu[md5]}" "${limit[md5]}" "" "$(stage md5)"
+    exit
+fi
 jobs=""
 [[ "$mode" == --test ]] || jobs="$("$python" -B "$root/scripts/multispecies_background.py" jobs "$run")"
 if [[ "$mode" == --resubmit ]]; then
@@ -116,14 +135,15 @@ if [[ "$mode" == --test ]]; then
     exit
 fi
 if [[ "$mode" == --sample ]]; then
-    submit "sample_$3" "${cpu[sample]}" "${limit[sample]}" "" "$(stage sample "$3")"
+    seconds="$(awk -F '\t' -v name="$3" '$1 == "sample" && $2 == name {print $3}' <<< "$jobs")"
+    submit "sample_$3" "${cpu[sample]}" "$seconds" "" "$(stage sample "$3")"
     exit
 fi
 declare -A sample_job=()
 needed=""
-while IFS=$'\t' read -r kind name a b; do
+while IFS=$'\t' read -r kind name a b; do        # a: time limit of a sample, or first sample of a pair
     if [[ "$kind" == sample ]]; then
-        submit "sample_$name" "${cpu[sample]}" "${limit[sample]}" "" "$(stage sample "$name")"
+        submit "sample_$name" "${cpu[sample]}" "$a" "" "$(stage sample "$name")"
         sample_job[$name]=$job_id
     elif [[ "$kind" == pair ]]; then
         submit "pair_$name" "${cpu[pair]}" "${limit[pair]}" \

@@ -62,10 +62,13 @@ def test_the_second_scope_adds_pairs_of_the_same_density_and_length():
     first = ms.read_manifest(REPO / "config/multispecies_pairs.tsv")
     assert len(everything) == len(first) + 6
     changed = [old["pair_id"] for old, new in zip(first, everything) if old != new]
-    assert changed == ["HFFc6_bio1_vs_bio2"]            # read from its pairs files, which hold the mapping quality
+    # Read from their pairs files, which hold the mapping quality.
+    assert changed == ["HFFc6_bio1_vs_bio2", "HCT116_RAD21_UT_bio1_vs_bio2"]
     sizes = {entry["path"] for entry in ms.pilot.records(REPO / run["input_sizes"])}
-    assert sizes == {row[f"input_{side}"] for row in everything for side in "ab" if row[f"format_{side}"] == "pairs"
-                     or row[f"format_{side}"] == "validpairs"}
+    texts = [row[f"input_{side}"].split(",") for row in everything for side in "ab"
+             if row[f"format_{side}"] in ms.TEXT_FORMATS]
+    assert sizes == {path for files in texts for path in files}
+    assert sorted(map(len, texts)) == [1] * 14 + [3, 4]
     assert set(run["leave_out"]) < {row["pair_id"] for row in everything}
     human, plant, mouse = groups[1:]
     assert plant.chroms == ["chr1", "chr2", "chr3", "chr4", "chr5"] and list(plant.source_sizes) == list("12345")
@@ -76,6 +79,8 @@ def test_the_second_scope_adds_pairs_of_the_same_density_and_length():
     # Mouse stem cells and the progenitors made from them by the same laboratory are scored without each other.
     assert [p["unit"] for p in mouse.pairs] == ["mouse_ES_NPC_Bonev", "mouse_ES_NPC_Bonev", "mouse_P0_heart"]
     assert [g.assembly for g in ms.load("import_test")[1]] == ["TAIR10"]
+    outdirs = [ms.load(name)[0]["outdir"] for name in ms.yaml.safe_load(ms.PLAN.read_text())["runs"]]
+    assert len(set(outdirs)) == len(outdirs)            # so a replicate for a test is never in the folder of a full run
 
 
 def test_short_chromosomes_give_windows_at_every_scale():
@@ -97,7 +102,8 @@ def test_short_chromosomes_give_windows_at_every_scale():
 @pytest.mark.parametrize("change, problem", [
     (dict(pair_id="p1"), "pair_id occurs twice"), (dict(sample_b="c"), "two replicates"),
     (dict(format_a="bam"), "unknown format"), (dict(chroms="chr1"), "must be the same"),
-    (dict(sample_a="a"), "differently"), (dict(input_a="/x/a"), "same input file"), (dict(enzyme=""), "empty"),
+    (dict(sample_a="a"), "differently"), (dict(input_a="/x/a"), "input file occurs twice"),
+    (dict(input_a="/x/8,/x/9"), "several files"), (dict(enzyme=""), "empty"),
     (dict(format_a="finished"), "must be the same")])
 def test_a_faulty_manifest_is_refused(tmp_path, change, problem):
     import multispecies_background as ms
@@ -192,6 +198,108 @@ print(json.dumps(seen))
 
 
 @slow
+def test_the_time_limit_follows_the_size_of_the_pairs_files(tmp_path):
+    import multispecies_background as ms
+    (tmp_path / "sizes.tsv").write_text("path\tbytes\n/x/1\t20000000000\n/x/2\t10000000000\n/x/3\t1000000000\n")
+    run = dict(input_sizes=str(tmp_path / "sizes.tsv"),
+               sample_seconds=dict(cool=1, mcool=2, hic=3, text_per_gb=240, text_least=1800))
+    limits = [ms.time_limit(run, dict(raw=raw, format=form)) for raw, form in (
+        ("/x/a", "mcool"), ("/x/1,/x/2", "pairs"), ("/x/3", "validpairs"))]
+    assert limits == [2, 7200, 1800]
+
+
+def valid(first, second, quality=42, strands="++"):
+    return "\t".join(["r", *first.split(":"), strands[0], *second.split(":"), strands[1], "300", "f", "f", str(quality),
+                      "42"]) + "\n"
+
+
+def text_import(ms, work, form, files):
+    """The filter alone, with cat in place of hictk."""
+    work.mkdir()
+    done = subprocess.run(["bash", "-c", ms.TEXT_IMPORT, "import", form, "10", str(work), ms.TEXT_FILTER,
+                           str(len(files)), *map(str, files), "cat"], capture_output=True, text=True)
+    counts = [json.loads(path.read_text()) for path in sorted(work.glob("text_filter.*.json"))]
+    return done.returncode, done.stdout, (work / "text_filter.err").read_text(), counts
+
+
+def test_duplicates_need_not_be_neighbours(tmp_path):
+    import multispecies_background as ms
+    kept = [valid("1:50", "1:100"), valid("1:50", "1:200"), valid("1:50", "2:100"), valid("1:60", "1:100"),
+            valid("2:50", "2:100")]
+    lines = [kept[0], valid("1:50", "1:300", quality=9), kept[1], valid("1:50", "1:100", strands="-+"), kept[2],
+             valid("1:50", "1:200"), kept[3], kept[4], valid("2:50", "2:100")]
+    (tmp_path / "a").write_text("".join(lines))
+    code, text, _, counts = text_import(ms, tmp_path / "work", "validpairs", [tmp_path / "a"])
+    assert code == 0 and text == "".join(kept)
+    assert counts == [dict(min_mapq=10, pairs_read=9, below_min_mapq=1, duplicates=3)]
+    # Between two files nothing is removed, and the second may start again at the first chromosome.
+    code, text, _, counts = text_import(ms, tmp_path / "work2", "validpairs", [tmp_path / "a"] * 2)
+    assert code == 0 and text == "".join(kept * 2) and len(counts) == 2
+
+
+def test_the_cause_of_a_refused_file_is_kept(tmp_path):
+    import multispecies_background as ms
+    header = "## pairs format v1.0\n#columns: readID chr1 pos1 chr2 pos2 strand1 strand2 mapq1 mapq2\n"
+    good, bad, cut = (tmp_path / name for name in ("good.gz", "bad.gz", "cut.gz"))
+    pair = ".\t1\t5\t1\t9\t+\t-\t10\t42\n"
+    good.write_bytes(gzip.compress((header + pair).encode()))
+    bad.write_bytes(gzip.compress(b"## pairs format v1.0\n" + pair.encode()))
+    cut.write_bytes(good.read_bytes()[:-9])
+    assert text_import(ms, tmp_path / "0", "pairs", [good, good])[:2] == (0, header + pair * 2)
+    for number, (files, problem) in enumerate((([good, bad], f"{bad}: no mapping quality in line 2"),
+                                               ([bad, good], f"{bad}: no mapping quality in line 2"),
+                                               ([good, cut], f"{cut}: unexpected end of file"),
+                                               ([cut, good], f"{cut}: unexpected end of file"),
+                                               ([good, tmp_path / "none.gz"], "No such file"))):
+        code, _, message, _ = text_import(ms, tmp_path / f"w{number}", "pairs", files)
+        assert code != 0 and problem in message
+
+
+def test_the_md5_check_names_every_file(tmp_path, capsys):
+    import multispecies_background as ms
+    files = {name: tmp_path / name for name in ("good", "changed", "short", "unknown")}
+    for number, path in enumerate(files.values()):
+        path.write_text(f"file {number}")
+    value = {name: ms.hashlib.md5(path.read_bytes()).hexdigest() for name, path in files.items()}
+    (tmp_path / "sizes").write_text("path\tbytes\n" + "".join(
+        f"{path}\t{7 if name == 'short' else 6}\n" for name, path in files.items()))
+    (tmp_path / "one").write_text("dest_path\texpected_md5\n" + "".join(
+        f"{files[name]}\t{md5}\n" for name, md5 in (("good", value["good"]), ("changed", "0" * 32), ("unknown", "NONE"))))
+    (tmp_path / "two").write_text(f"file_path\tnotes\n{files['short']}\tsome text; MD5 {value['short']}\n")
+    run = dict(outdir=str(tmp_path), input_sizes=str(tmp_path / "sizes"),
+               download_manifests=[str(tmp_path / "one"), str(tmp_path / "two")])
+    group = type("Group", (), dict(samples={
+        "a": dict(raw=f"{files['good']},{files['changed']}", format="pairs"),
+        "b": dict(raw=f"{files['short']},{files['unknown']}", format="validpairs"), "c": dict(raw="/x", format="mcool")}))
+    with pytest.raises(SystemExit):
+        ms.check_md5(run, [group], 2)
+    found = {Path(path).name: (state, note) for state, note, path in (
+        line.split("\t") for line in (tmp_path / "md5.tsv").read_text().splitlines())}
+    assert found == dict(good=("OK", value["good"]), changed=("FAILED", value["changed"]),
+                         short=("FAILED", "6 of 7 bytes"), unknown=("NO_EXPECTED_MD5", value["unknown"]))
+    assert "4 files: 2 FAILED, 1 NO_EXPECTED_MD5, 1 OK" in capsys.readouterr().out
+
+
+def test_a_replicate_is_submitted_alone_only_once_and_only_for_a_test(tmp_path):
+    shutil.copytree(REPO / "config", tmp_path / "repo/config")
+    (tmp_path / "repo/scripts").symlink_to(REPO / "scripts", target_is_directory=True)
+    plan = tmp_path / "repo/config/multispecies_background.yaml"
+    plan.write_text(plan.read_text().replace("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs", str(tmp_path)))
+    out, stub = tmp_path / "multispecies_bg_test_import", tmp_path / "stub"
+    (out / "logs/dsub").mkdir(parents=True)
+    (out / "logs/dsub/submitted.tsv").write_text("20000001\tsample_Arabidopsis_WT_bio1\t\n")
+    stub.mkdir()
+    (stub / "dsub").write_text(f"#!/bin/sh\ntouch {stub}/called\n")
+    (stub / "dsub").chmod(0o755)
+    for run, sample, problem in (("second_scope", "Arabidopsis_WT_bio1", "only for runs with test: true"),
+                                 ("first_scope", "HFFc6_bio1", "only for runs with test: true"),
+                                 ("import_test", "Arabidopsis_WT_bio1", "already submitted")):
+        done = subprocess.run(["bash", str(tmp_path / "repo" / SUBMIT), "--sample", run, sample], capture_output=True,
+                              text=True, env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path)})
+        assert done.returncode == 2 and problem in done.stderr
+    assert not (stub / "called").exists() and not (tmp_path / "multispecies_bg_second_scope").exists()
+
+
 def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
     """The command of a real job, with a probe in place of the program, started from a shell with wrong settings."""
     import multispecies_background as ms
@@ -263,7 +371,7 @@ echo "Submit job <$((40000000 + $(wc -l < {stub}/calls)))> successfully."
                     ["40000003", "final", "40000002=SUCCEEDED&&20000006=SUCCEEDED"],
                     ["40000004", "report", "40000003=SUCCEEDED"]]
     calls = (stub / "calls").read_text().splitlines()
-    assert [call.split("-T ")[1].split()[0] for call in calls] == ["5400", "1800", "3600", "1800"]
+    assert [call.split("-T ")[1].split()[0] for call in calls] == ["5400", "900", "3600", "1800"]
     assert resubmit("7200", "report").returncode == 0       # the last job of a name counts
     assert table.read_text().splitlines()[-1] == "40000005\treport\t40000003=SUCCEEDED"
 
@@ -379,7 +487,7 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
         assert list(uris) == list(SIZES)
         seen[form] = cooler.Cooler(uris["1"]).binsize
         if form in ms.TEXT_FORMATS:
-            kept = json.loads((work / "text_filter.json").read_text())
+            kept = json.loads((work / "text_filter.1.json").read_text())
             assert kept["min_mapq"] == 10 and kept["below_min_mapq"] >= 2 * len(table.iloc[::9])
             assert (kept["duplicates"] > 0) == (form == "validpairs")
             assert kept["pairs_read"] - kept["below_min_mapq"] - kept["duplicates"] == len(table)
@@ -396,12 +504,36 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
     for (name, lines), problem in zip(faulty.items(), ("not sorted", "no mapping quality")):
         (tmp_path / name).write_text("".join(lines))
         (tmp_path / f"work_{name}").mkdir()
-        with pytest.raises(RuntimeError, match=problem):
+        with pytest.raises(RuntimeError, match=problem):       # nothing of a bad file is accepted, and the cause is told
             ms.open_source(dict(raw=str(tmp_path / name), format="validpairs"), SIZES, tmp_path / f"work_{name}", 2)
     with pytest.raises(ValueError, match="another assembly"):
         ms.open_source(dict(raw=str(inputs["cool"]), format="cool"), {**SIZES, "2": 4_000_001}, tmp_path, 2)
     with pytest.raises(ValueError, match="lacks chromosomes"):
         ms.open_source(dict(raw=str(inputs["cool"]), format="cool"), {**SIZES, "3": 5}, tmp_path, 2)
+
+
+@slow
+def test_two_pairs_files_give_the_matrix_of_their_concatenation(tmp_path, own_environment):
+    import multispecies_background as ms
+    whole = Path(write_pairs(contacts(1, 20_000), tmp_path / "whole.pairs"))
+    lines = gzip.decompress(whole.read_bytes()).splitlines(keepends=True)
+    header = [line for line in lines if line.startswith(b"#")]
+    # Both files hold some pairs, as two libraries may.
+    parts = [lines[len(header):60_000], lines[50_000:]]
+    both, one, two = (tmp_path / f"{name}.pairs.gz" for name in ("both", "one", "two"))
+    for path, text in ((both, header + parts[0] + parts[1]), (one, header + parts[0]), (two, header + parts[1])):
+        path.write_bytes(gzip.compress(b"".join(text), 1))
+
+    def load(*files):
+        work = Path(tempfile.mkdtemp(dir=tmp_path))
+        uris = ms.open_source(dict(raw=",".join(map(str, files)), format="pairs"), SIZES, work, 2)
+        return cooler.Cooler(uris["1"]).pixels()[:]
+    wanted, found = load(both), load(one, two)
+    assert len(lines) > 70_000 and wanted["count"].sum() > 60_000
+    pd.testing.assert_frame_equal(found, wanted)
+    two.write_bytes(two.read_bytes()[:-2000])
+    with pytest.raises(RuntimeError, match="two.pairs.gz: unexpected end of file"):
+        load(one, two)
 
 
 @slow
