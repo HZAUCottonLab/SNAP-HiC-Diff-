@@ -3,3 +3,35 @@
 
 # Pipeline outputs
 results/
+
+# Reference Shadow 26chr: runtime outputs, caches and any data/binary files are never committed
+outputs/
+__pycache__/
+*.pyc
+*.npz
+*.npy
+*.pkl
+*.paf
+*.paf.*
+*.vcf
+*.vcf.*
+*.bcf
+*.bam
+*.bai
+*.cram
+*.fa
+*.fa.*
+*.fasta
+*.fastq*
+*.gff
+*.gff3
+*.gz
+*.zst
+*.bw
+*.hic
+*.cool
+*.mcool
+*.h5
+*.rds
+*.png
+*.pdf
