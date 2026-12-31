@@ -14,6 +14,7 @@ stage C creates its files in the new folder. This program never submits jobs;
 config/dsub_submit_hc04_a01_clean_pool.sh does.
 """
 import argparse
+import ast
 import contextlib
 from fractions import Fraction
 from functools import lru_cache
@@ -44,6 +45,14 @@ HIGH = 0.10
 READOUT_SCALES = ("w25", "w50")
 MARKER = "summary/PASSED.json"
 WINDOW_KEYS = ["chrom", "window_id", "window_start", "window_end", "comparison"]
+# All that decides a draw of the size control, besides its source files; see accept_draws.
+DRAW_FILES = ["scripts/compute_knn_empirical_pvalue.py", "scripts/knn_background.py", "config/config.yaml",
+              "config/hc04_a01_d300m.yaml", "config/hc04_a01_d300m.inputs.tsv", "config/hc04_a01_excluded_pairs.tsv",
+              "config/confirmatory_null_pairs.tsv", "config/benchmark_sample_units.tsv"]
+DRAW_DEFINITIONS = {
+    "scripts/hc04_a01_rerun.py": ["THRESHOLDS", "excluded_accessions", "load_run", "size_control_files", "dropped",
+                                  "pool", "score", "attainable", "shares", "control_task", "size_control"],
+    "scripts/hc04_a01.py": ["CHROM", "SCALES", "UNITS", "records", "load_plan", "pool_file", "pair_file", "read_pair"]}
 SHARE_KEYS = ["scale", "pair_id", "metric", "threshold"]
 
 
@@ -148,7 +157,7 @@ def prepare(names):
             raise FileExistsError(f"output folder already exists: {settings['outdir']}")
     for name, (settings, pairs, rows, source, everyone) in loaded.items():
         pilot.prepare(settings, pairs, rows, probe=True)        # clone of HEAD, provenance and Rscript only
-        if name == "size_control":
+        if name in ("size_control", "compare"):
             files = {str(path): True for path in size_control_files(source, pairs)}
         else:
             files = {str(source / f): read for f, read in link_upstream(settings, pairs, rows, source).items()}
@@ -209,6 +218,7 @@ def check_rules(settings, pairs):
 
 
 def final(settings, pairs, rows, source):
+    pilot.check_shell(settings, "final")
     with guarded(settings, source):
         pilot.write_pools(settings, pairs)
         check_rules(settings, pairs)
@@ -258,6 +268,7 @@ def positive_control(settings, pairs, source):
     """All pools and the first pair up to its candidate union, byte for byte; then the path of the size control."""
     out, pair, results, trial = Path(settings["outdir"]), pairs[0], [], []
     removed = dropped({p["unit"] for p in pairs}, pair["unit"], 10, 0)      # seed 0 is no registered draw
+    pilot.check_shell(settings, "final")
     with guarded(settings, source):
         pilot.write_pools(settings, pairs)
         check_rules(settings, pairs[:1])
@@ -283,6 +294,9 @@ def positive_control(settings, pairs, source):
         shares_before = read_run(out, pairs[:1], settings["chrom_bp"], source)[0]
         if list(read_draws(out, [0], shares_before, len(pairs) - 1 - len(removed))) != [0]:
             raise RuntimeError("the trial draw was not read back")
+        clean = load_run("drop10")[1]
+        accepted = accept_draws(read_run(source, clean, settings["chrom_bp"], source)[0], clean, pairs, source)
+        print(f"[INFO] {len(accepted[0])} draws of the finished size control are valid for this commit")
     table = pd.DataFrame(results, columns=["result", "identical"])
     pilot.write_table(table, out / "summary/positive_control.tsv")
     print(table.to_string(index=False))
@@ -447,6 +461,50 @@ def read_draws(out, seeds, before, n_background_pairs):
     return draws
 
 
+def definitions(path):
+    """{name: syntax tree} of the functions and constants of a program; comments and layout do not count."""
+    found = {}
+    for node in ast.parse(Path(path).read_text()).body:
+        names = [node.name] if isinstance(node, ast.FunctionDef) else [
+            target.id for target in getattr(node, "targets", []) if isinstance(target, ast.Name)]
+        found.update(dict.fromkeys(names, ast.dump(node)))
+    return found
+
+
+def accept_draws(before, pairs, everyone, source):
+    """The draws of the finished size control, and the record of why another commit may use them.
+
+    The size control is not repeated. Its folder must hold the registered commit, the files and definitions that make
+    a draw must be the same there and here, and so must the source files and the accessions dropped for every pair.
+    """
+    config = yaml.safe_load(RUNS.read_text())
+    folder, commit = Path(config["runs"]["size_control"]["outdir"]), config["runs"]["size_control"]["commit"]
+    if json.loads((folder / pilot.PROVENANCE).read_text())["commit"] != commit:
+        raise RuntimeError(f"{folder} does not come from the registered commit {commit}")
+    changed = [name for name in DRAW_FILES if sha256(folder / "code" / name) != sha256(ROOT / name)]
+    for name, wanted in DRAW_DEFINITIONS.items():
+        old, new = definitions(folder / "code" / name), definitions(ROOT / name)
+        changed += [f"{name}: {item}" for item in wanted if item not in old or old[item] != new.get(item)]
+    old = yaml.safe_load((folder / "code/config/hc04_a01_clean_pool.yaml").read_text())
+    changed += [key for key in ("size_control_seeds", "size_control_scales") if old[key] != config[key]]
+    now = input_table({str(path): True for path in size_control_files(source, pairs)})
+    sums = pd.read_csv(folder / "summary/input_checksums.tsv", sep="\t")
+    if not now.equals(pd.read_csv(folder / "inputs.tsv", sep="\t")) or list(sums["path"]) != list(now["path"]) \
+            or list(sums["sha256"]) != [sha256(path) for path in now["path"]]:
+        changed.append("source files")
+    if changed:
+        raise RuntimeError(f"the draws of commit {commit} do not belong to this code: {', '.join(changed)}")
+    draws = read_draws(folder, config["size_control_seeds"], before, len(pairs) - 1)
+    units, own = {p["unit"] for p in everyone}, {p["pair_id"]: p["unit"] for p in pairs}
+    for seed, table in draws.items():
+        for pair_id, removed in table[["pair_id", "removed"]].drop_duplicates().itertuples(index=False):
+            if removed != ",".join(dropped(units, own[pair_id], len(everyone) - len(pairs), seed)):
+                raise RuntimeError(f"draw {seed} dropped other accessions for {pair_id}")
+    return draws, dict(folder=str(folder), draws_commit=commit, identical_files=DRAW_FILES,
+                       identical_definitions=DRAW_DEFINITIONS, n_source_files=len(now),
+                       sha256={str(seed): sha256(draw_file(folder, seed)) for seed in draws})
+
+
 def statistics(values):
     return {"median": float(values.median()), "sd": float(values.std(ddof=1)), "max": float(values.max())}
 
@@ -498,16 +556,18 @@ def comparison(runs, sets, draws, n_planned):
 
 
 def compare():
-    settings, clean, _, source, _ = load_run("drop10")
+    settings, clean, _, source, everyone = load_run("drop10")
     sensitivity, fewer, *_ = load_run("drop10_h1410")
-    control, seeds = load_run("size_control")[0], yaml.safe_load(RUNS.read_text())["size_control_seeds"]
-    summary = Path(control["outdir"]) / "summary"
+    own, seeds = load_run("compare")[0], yaml.safe_load(RUNS.read_text())["size_control_seeds"]
+    summary = Path(own["outdir"]) / "summary"
     folders = {"before": (source, clean), "drop10": (settings["outdir"], clean),
                "drop10_h1410": (sensitivity["outdir"], fewer)}
     ids, ids_fewer = ([p["pair_id"] for p in pairs] for pairs in (clean, fewer))
-    with guarded(control, source):          # repeats the check that a killed size control could not finish
+    with guarded(own, source):
         runs = {name: read_run(out, pairs, settings["chrom_bp"], source) for name, (out, pairs) in folders.items()}
-        draws = read_draws(control["outdir"], seeds, runs["before"][0], len(clean) - 1)
+        draws, record = accept_draws(runs["before"][0], clean, everyone, source)
+        commit = json.loads((Path(own["outdir"]) / pilot.PROVENANCE).read_text())["commit"]
+        atomic_json({**record, "compare_commit": commit}, summary / "draws_provenance.json")
         table = comparison(runs, {str(len(ids)): (ids, ["before", "drop10"]),
                                   str(len(ids_fewer)): (ids_fewer, ["before", "drop10", "drop10_h1410"])},
                            draws, len(seeds))
@@ -516,7 +576,9 @@ def compare():
                               summary / f"{name}.tsv")
         pilot.write_table(table, summary / "comparison.tsv")
     print(table.to_string(index=False, float_format=lambda value: f"{value:.4g}", na_rep="-"))
-    print(f"[INFO] {len(draws)} of {len(seeds)} random draws are complete. Range, median and rank among them only "
+    print(f"[INFO] The random draws come from commit {record['draws_commit']}, this table from {commit}; why they may "
+          f"be compared is recorded in {summary}/draws_provenance.json.\n"
+          f"[INFO] {len(draws)} of {len(seeds)} random draws are complete. Range, median and rank among them only "
           "describe; no significance is claimed.\n"
           "[INFO] A lower raw share alone is no improvement: k and with it the attainable share differ between the "
           "runs. The pooled share of p <= 0.05 is near 5% by construction. Read the spread between pairs. No "
@@ -532,7 +594,7 @@ def main(argv=None):
     parser.add_argument("--cores", type=int, default=4, help="Snakemake cores, or processes of size-control")
     parser.add_argument("--max-seconds", type=int, default=1200, help="size-control starts nothing new after this")
     args = parser.parse_args(argv)
-    known = {"prepare": ("positive_control", "drop10", "drop10_h1410", "size_control"),
+    known = {"prepare": ("positive_control", "drop10", "drop10_h1410", "size_control", "compare"),
              "final": ("drop10", "drop10_h1410")}.get(args.command, ())
     if bool(args.runs) != bool(known) or not set(args.runs) <= set(known) or (
             args.command == "final" and len(args.runs) != 1):

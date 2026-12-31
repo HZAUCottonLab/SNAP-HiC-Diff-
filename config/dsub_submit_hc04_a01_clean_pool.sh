@@ -5,7 +5,7 @@
 #   --submit    after the review: create the folders of the real runs and submit them; needs a test job
 #               that passed at the commit checked out here
 # A new folder must not exist yet. Every job has a hard time limit (dsub -T, seconds), so all of them together,
-# with the test job that already ran, cannot take more than 10 allocated core-hours.
+# with the jobs that already ran, cannot take more than 10 allocated core-hours.
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -19,6 +19,13 @@ mode="$*"
 case "$mode" in
     --dry-run | --test | --submit) ;;
     --on-node)      # the test job itself; tests that need git are left out, because not every node has it
+        # What the job got from the scheduler before this script raised SHLVL by one, and what a shell opened by a
+        # main run of commit 319a8c6 found in that environment.
+        level=$((SHLVL - 1))
+        echo "[INFO] job environment: SHLVL=$level, stdin $(readlink /proc/self/fd/0), set:" \
+            $(env | grep -oE '^(SSH_[A-Z]+|BASH_ENV|ENV|BASH_FUNC_[^=]+)=' | tr '=' ' ')
+        echo "[INFO] shell of commit 319a8c6 found:" $(SHLVL=$level PATH="${python%/*}:/usr/bin:/bin" "$python" -c \
+            'import subprocess; subprocess.run(["/bin/bash", "-c", "command -v python Rscript"])')
         export PYTHONDONTWRITEBYTECODE=1
         cd "$root"
         tests=0 control=0
@@ -26,9 +33,19 @@ case "$mode" in
             -k "not test_submission_chains_the_stages and not test_submitted_probe_command_runs_here" \
             test/benchmark_p0/test_hc04_a01.py test/benchmark_p0/test_hc04_a01_rerun.py \
             > "$root/../logs/pytest.log" 2>&1 &
-        "$python" -B scripts/hc04_a01_rerun.py positive-control --cores 4 || control=$?
+        # In the environment that broke the main runs, whatever this job was submitted from.
+        env SHLVL=0 SSH_CLIENT="${SSH_CLIENT:-test}" SSH_CONNECTION="${SSH_CONNECTION:-test}" \
+            BASH_ENV="$HOME/.bashrc" "$python" -B scripts/hc04_a01_rerun.py positive-control --cores 4 || control=$?
         wait $! || tests=$?
         tail -n 40 "$root/../logs/pytest.log"
+        # The test of the environment must fail with the code of commit 319a8c6. For information, no condition.
+        old="$TMPDIR/old_code"
+        mkdir -p "$old/test/benchmark_p0"
+        ln -s "$(outdir size_control)/code/scripts" "$(outdir size_control)/code/config" "$old/"
+        cp test/benchmark_p0/test_hc04_a01_rerun.py "$old/test/benchmark_p0/"
+        echo "[INFO] test of the environment with the code of commit 319a8c6:"
+        (cd "$old" && "$python" -B -m pytest -q -p no:cacheprovider --basetemp "$TMPDIR/pytest_old" --tb=line \
+            -k submitting_shell test/benchmark_p0/test_hc04_a01_rerun.py 2>&1 | tail -n 12) || true
         echo "[INFO] exit codes: tests $tests, positive control $control"
         ((tests == 0 && control == 0)) || exit 1
         "$python" -B scripts/hc04_a01_rerun.py mark-passed
@@ -37,7 +54,8 @@ case "$mode" in
 esac
 
 placeholder=10000000 core_seconds=0
-used=$((4 * 189))     # the first test job, 43884292
+# Two test jobs, 43884292 and 43884371; the failed main runs 43884375 and 43884376; the size control 43884377.
+used=$((4 * (189 + 184) + 8 * (234 + 221) + 8 * 507))
 # submit RUN NAME CPU SECONDS DEPENDENCY COMMAND...  sets job_id; the job logs into the folder of RUN
 submit() {
     local out name="$2" message
@@ -71,16 +89,15 @@ if [[ "$mode" != --submit ]]; then
 fi
 if [[ "$mode" != --test ]]; then
     # Refuses unless the test job left its success marker for this commit.
-    [[ "$mode" == --dry-run ]] || prepare drop10 drop10_h1410 size_control
+    [[ "$mode" == --dry-run ]] || prepare drop10 drop10_h1410 compare
     # Stage C used 5.4 of its 16 cores on average, so 8 cores are allocated for the same 16 Snakemake slots.
     needed=""
     for run in drop10 drop10_h1410; do
         submit "$run" "$run" 8 1200 "" "$(rerun "$run" final "$run" --cores 16)"
         needed+="$job_id=SUCCEEDED&&"
     done
-    submit size_control size_control 8 1500 "" "$(rerun size_control size-control --cores 8 --max-seconds 1200)"
-    # ENDED: the draws finished before a kill at the time limit are used as well.
-    submit size_control compare 1 600 "$needed$job_id=ENDED" "$(rerun size_control compare)"
+    # The size control is finished and is not repeated; compare checks that its draws are still valid.
+    submit compare compare 1 600 "${needed%&&}" "$(rerun compare compare)"
 fi
 if [[ "$mode" == --dry-run ]]; then
     awk -v s="$core_seconds" -v u="$used" \

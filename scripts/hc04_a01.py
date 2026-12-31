@@ -243,18 +243,48 @@ def prepare(settings, pairs, rows, probe=False):
 
 # ── stages ───────────────────────────────────────────────────────────────────
 
+KEPT = ("HOME", "USER", "LOGNAME", "CCS_JOB_ID")    # all that a stage takes over from the submitting shell
+
+
 def environment(settings, stage):
+    """The whole environment of the subprocesses of a stage.
+
+    Bash reads ~/.bashrc, which puts the conda base in front of PATH, also for ``bash -c`` if SSH_CLIENT is set or
+    stdin is a socket, and SHLVL is not above 0; and it reads BASH_ENV and exported functions. So only KEPT is taken
+    over, and SHLVL is set.
+    """
     out = Path(settings["outdir"])
     first = {"is": f"{settings['cworld']}/bin", "final": out / "bin"}.get(stage)
     path = [first, f"{settings['snaphic']}/bin", "/usr/bin", "/bin"]
-    keep = {key: value for key, value in os.environ.items()
-            if not key.startswith(("PYTHON", "PERL", "R_LIBS", "CONDA"))}
-    return {**keep, "PATH": os.pathsep.join(str(p) for p in path if p), "TMPDIR": str(out / "tmp"),
+    keep = {key: os.environ[key] for key in KEPT if key in os.environ}
+    return {**keep, "SHLVL": "1", "LANG": "en_US.UTF-8",
+            "PATH": os.pathsep.join(str(p) for p in path if p), "TMPDIR": str(out / "tmp"),
             VARIABLE: str(out / PROVENANCE),
             "XDG_CACHE_HOME": str(out / "tmp/cache"), "MPLCONFIGDIR": str(out / "tmp/mpl"),
             "PYTHONDONTWRITEBYTECODE": "1",
             **dict.fromkeys(("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"), "1"),
             "OMP_MAX_ACTIVE_LEVELS": "1", "NUMEXPR_MAX_THREADS": "256"}
+
+
+def check_shell(settings, stage):
+    """Stop unless a shell opened by Snakemake's own function finds the programs and R packages of this stage."""
+    env = environment(settings, stage)
+    wanted = {name: shutil.which(name, path=env["PATH"]) for name in ("python", "Rscript")}
+    if stage == "final":
+        wanted["Rscript"] = str(Path(settings["outdir"]) / "bin/Rscript")
+    wanted = {name: path for name, path in wanted.items() if path}
+    commands = [f"echo {name}=$(command -v {name})" for name in wanted]
+    if stage == "final":
+        packages = re.findall(r"require\((\w+)\)", (ROOT / "scripts/vendor/meltron/Meltron.R").read_text())
+        commands.append("Rscript -e '" + "; ".join(f"library({name})" for name in packages) + "'")
+    opened = "import sys; from snakemake.shell import shell; shell(sys.argv[1])"
+    done = subprocess.run([f"{settings['snaphic']}/bin/python", "-I", "-c", opened, "; ".join(commands)], env=env,
+                          capture_output=True, text=True)
+    found = dict(re.findall(r"^(python|Rscript)=(.*)$", done.stdout, re.M))
+    if done.returncode or found != wanted:
+        raise RuntimeError(f"a shell of Snakemake does not have the programs of stage {stage}: expected {wanted}, "
+                           f"found {found}; exit code {done.returncode}\n{done.stderr[-2000:]}")
+    print(f"[INFO] shells of stage {stage} use {found}", flush=True)
 
 
 def thin_command(settings, row):
@@ -346,6 +376,7 @@ def planned_rules(settings, stage, name, targets):
 
 def snakemake(settings, stage, name, targets, allowed=()):
     """Build the targets; with ``allowed``, Snakemake itself runs no rule besides those."""
+    check_shell(settings, stage)
     command, run, env, _ = planned_rules(settings, stage, name, targets)
     limit = ["--allowed-rules", *sorted(allowed)] if allowed else []
     subprocess.run([*command, *limit, "--", *map(str, targets)], cwd=run, env=env, check=True)

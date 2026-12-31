@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import socket
 import subprocess
 import sys
 
@@ -26,7 +28,8 @@ def test_runs_have_the_registered_pairs():
     for name, roles in (("positive_control", {"tuning": 6, "calibration": 26}),
                         ("drop10", {"tuning": 4, "calibration": 18}),
                         ("drop10_h1410", {"tuning": 4, "calibration": 17}),
-                        ("size_control", {"tuning": 4, "calibration": 18})):
+                        ("size_control", {"tuning": 4, "calibration": 18}),
+                        ("compare", {"tuning": 4, "calibration": 18})):
         settings, pairs, rows, source, _ = rerun.load_run(name)
         assert Counter(p["role"] for p in pairs) == roles and set(rows) == set(rerun.samples_of(pairs))
         assert source.name == pilot.RUN_NAME and Path(settings["outdir"]).name != pilot.RUN_NAME
@@ -286,7 +289,7 @@ def test_real_runs_need_the_marker_of_the_same_commit(passed, monkeypatch):
         rerun.require_passed("def")
     monkeypatch.setattr(rerun.pilot, "git", lambda *command: "def")
     with pytest.raises(RuntimeError, match="HEAD is def"):
-        rerun.prepare(["drop10", "drop10_h1410", "size_control"])
+        rerun.prepare(["drop10", "drop10_h1410", "compare"])
     assert not (out.parent / "drop10").exists()
 
 
@@ -308,11 +311,121 @@ def test_snakemake_itself_is_limited_to_stage_c(monkeypatch, tmp_path):
     import hc04_a01_rerun as rerun
     calls = []
     monkeypatch.setattr(pilot, "planned_rules", lambda *args: (["snakemake", "-p"], tmp_path, {}, set()))
+    monkeypatch.setattr(pilot, "check_shell", lambda settings, stage: None)
     monkeypatch.setattr(pilot.subprocess, "run", lambda command, **options: calls.append(command))
     pilot.snakemake({}, "final", "final", ["target"], rerun.STAGE_C)
     pilot.snakemake({}, "final", "final", ["target"])
     assert calls == [["snakemake", "-p", "--allowed-rules", *sorted(rerun.STAGE_C), "--", "target"],
                      ["snakemake", "-p", "--", "target"]]
+
+
+def program(path, text="#!/bin/sh\n"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.fixture
+def wrong_shell(tmp_path, monkeypatch):
+    """A home whose .bashrc puts other programs first, as conda init does; nothing leads bash to it yet."""
+    for name in ("python", "Rscript"):
+        program(tmp_path / "wrong" / name)
+    (tmp_path / ".bashrc").write_text(f'export PATH="{tmp_path}/wrong:$PATH"\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in [n for n in os.environ if n.startswith(("SSH_", "BASH_FUNC_")) or n in ("BASH_ENV", "ENV", "SHLVL")]:
+        monkeypatch.delenv(name)
+    return tmp_path
+
+
+@pytest.mark.parametrize("bad", [
+    {"SSH_CLIENT": "x"}, {"SSH_CLIENT": "x", "SHLVL": "0"}, {"BASH_ENV": ".bashrc", "SHLVL": "3"},
+    {"BASH_FUNC_python%%": "() { :; }"}, "socket"])
+def test_the_submitting_shell_cannot_change_the_programs(wrong_shell, monkeypatch, bad):
+    """Fails with commit 319a8c6, whose main runs took Python and R from the conda base."""
+    import hc04_a01 as pilot
+    settings = {"outdir": str(wrong_shell / "out"), "snaphic": str(wrong_shell / "right"), "cworld": "/none"}
+    expected = [program(wrong_shell / "right/bin/python"), program(wrong_shell / "out/bin/Rscript")]
+    for name, value in (bad.items() if bad != "socket" else ()):
+        monkeypatch.setenv(name, str(wrong_shell / value) if name == "BASH_ENV" else value)
+    with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()) as stdin:
+        found = subprocess.run(["/bin/bash", "-c", "command -v python Rscript"], capture_output=True, text=True,
+                               stdin=stdin if bad == "socket" else subprocess.DEVNULL,
+                               env=pilot.environment(settings, "final")).stdout.split()
+    assert found == expected
+
+
+def test_a_wrong_shell_stops_before_the_first_step(wrong_shell, monkeypatch, capsys):
+    import hc04_a01 as pilot
+    settings, out = pilot.load_plan()[0], wrong_shell / "out"
+    settings = {**settings, "outdir": str(out)}
+    rscript = out / "bin/Rscript"
+    (out / "tmp").mkdir(parents=True)
+    program(rscript, f'#!/bin/sh\nexec {settings["meltron"]}/bin/Rscript "$@"\n')
+    pilot.check_shell(settings, "final")
+    assert f"{settings['snaphic']}/bin/python" in capsys.readouterr().out
+    pilot.check_shell(settings, "is")
+    right = pilot.environment
+    monkeypatch.setattr(pilot, "environment", lambda *args: {**right(*args), "BASH_ENV": str(wrong_shell / ".bashrc")})
+    for call in (lambda: pilot.check_shell(settings, "final"), lambda: pilot.snakemake(settings, "final", "final", [])):
+        with pytest.raises(RuntimeError, match="wrong/python"):
+            call()
+    monkeypatch.setattr(pilot, "environment", right)
+    program(rscript, "#!/bin/sh\necho 'there is no package called dplyr' >&2\nexit 1\n")
+    with pytest.raises(RuntimeError, match="no package called dplyr"):
+        pilot.check_shell(settings, "final")
+
+
+def test_draws_of_another_commit_need_the_same_code_and_inputs(tmp_path, monkeypatch):
+    """A copy of this code stands for the finished size control; every change that touches a draw is refused."""
+    import hc04_a01 as pilot
+    import hc04_a01_rerun as rerun
+    pairs = [dict(pair_id=name, unit=name) for name in "abc"]
+    everyone = [*pairs, *(dict(pair_id=f"x{i}", unit=f"x{i}") for i in range(10))]
+    folder, values = tmp_path / "control", {"a": 0.02, "b": 0.10, "c": 0.30}
+    (tmp_path / "input").write_text("data")
+    config = yaml.safe_load(rerun.RUNS.read_text())
+    config["runs"]["size_control"].update(outdir=str(folder), commit="abc")
+    (tmp_path / "runs.yaml").write_text(yaml.safe_dump(config))
+    for name in [*rerun.DRAW_FILES, *rerun.DRAW_DEFINITIONS, "config/hc04_a01_clean_pool.yaml"]:
+        (folder / "code" / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / name, folder / "code" / name)
+    monkeypatch.setattr(rerun, "RUNS", tmp_path / "runs.yaml")
+    monkeypatch.setattr(rerun, "size_control_files", lambda *args: [tmp_path / "input"])
+    (folder / pilot.PROVENANCE).write_text('{"commit": "abc"}')
+    inputs = rerun.input_table({str(tmp_path / "input"): True})
+    pilot.write_table(inputs, folder / "inputs.tsv")
+    pilot.write_table(inputs.drop(columns="read").assign(sha256=rerun.sha256(tmp_path / "input")),
+                      folder / "summary/input_checksums.tsv")
+    units = {p["unit"] for p in everyone}
+    draw = shares(values, draw=1)
+    draw["removed"] = [",".join(rerun.dropped(units, unit, 10, 1)) for unit in draw["pair_id"]]
+    pilot.write_table(draw, rerun.draw_file(folder, 1))
+
+    def accept():
+        return rerun.accept_draws(shares(values), pairs, everyone, tmp_path)
+    draws, record = accept()
+    assert list(draws) == [1] and record["draws_commit"] == "abc" and list(record["sha256"]) == ["1"]
+    program_copy = folder / "code/scripts/hc04_a01_rerun.py"
+    for path, old, new, message in (
+            (program_copy, "def check_rules(", "# a comment\ndef check_rules(", None),
+            (program_copy, "permutation(sorted(units))", "permutation(list(units))", "dropped"),
+            (program_copy, "THRESHOLDS = (0.05", "THRESHOLDS = (0.04", "THRESHOLDS"),
+            (folder / "code/scripts/knn_background.py", "n // 50", "n // 40", "knn_background.py"),
+            (folder / "code/config/hc04_a01_clean_pool.yaml", "[w25, w50]", "[w25]", "size_control_scales"),
+            (folder / "summary/input_checksums.tsv", rerun.sha256(tmp_path / "input"), "0", "source files"),
+            (folder / pilot.PROVENANCE, "abc", "def", "registered commit"),
+            (rerun.draw_file(folder, 1), ",".join(rerun.dropped(units, "a", 10, 1)), "x1", "other accessions")):
+        text = path.read_text()
+        assert old in text
+        path.write_text(text.replace(old, new))
+        if message is None:
+            accept()
+        else:
+            with pytest.raises(RuntimeError, match=message):
+                accept()
+        path.write_text(text)
+    accept()
 
 
 def shares(values, k=1999, **keys):
@@ -398,15 +511,15 @@ def test_dry_run_stays_within_ten_core_hours_and_writes_nothing():
     *lines, last = done.stdout.splitlines()
     jobs = {job[job.index("-n") + 1]: job for job in map(shlex.split, lines)}
     assert list(jobs) == [f"hc04a01_{n}" for n in
-                          ("clean_pool_test", "drop10", "drop10_h1410", "size_control", "compare")]
+                          ("clean_pool_test", "drop10", "drop10_h1410", "compare")]
     hours = {name: int(job[job.index("-R") + 1].removeprefix("cpu=")) * int(job[job.index("-T") + 1]) / 3600
              for name, job in jobs.items()}
     assert hours["hc04a01_clean_pool_test"] <= 0.67
-    total = sum(hours.values()) + 4 * 189 / 3600         # with the first test job, 43884292
+    total = sum(hours.values()) + (4 * (189 + 184) + 8 * (234 + 221 + 507)) / 3600       # with the finished jobs
     assert total <= 10 and f"{total:.2f} allocated" in last
     assert jobs["hc04a01_compare"][jobs["hc04a01_compare"].index("-D") + 1] == \
-        "10000002=SUCCEEDED&&10000003=SUCCEEDED&&10000004=ENDED"
-    folders = ("positive_control", "drop10", "drop10_h1410", "size_control", "size_control")
+        "10000002=SUCCEEDED&&10000003=SUCCEEDED"
+    folders = ("positive_control", "drop10", "drop10_h1410", "compare")
     for folder, job in zip(folders, jobs.values()):
         assert job[job.index("-o") + 1].startswith(runs[folder]["outdir"] + "/logs/dsub/")
         assert f"{runs[folder]['outdir']}/code/" in job[-1]

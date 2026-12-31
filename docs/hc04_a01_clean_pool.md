@@ -2,6 +2,14 @@
 
 Written on 2026-12-31, before any of the real runs was submitted. Revised on the same day after a review of commit 4bd5e3c; no real run had started, so every changed definition below was still fixed before any result was seen. In 10 cotton accessions the two replicates carry different large inversions, so their differences are not pure noise. The project owner decided to take these pairs out of the background pool and the calibration list. Only stage C (`final`: pool, leave-one-accession-out KNN, Meltron, candidate union, summary) is computed again. Everything upstream comes from the finished run `outputs/hc04_a01_d300m_upstream_cal_r2` (commit f71808c), which is only read.
 
+## First submission, failed
+
+On 2026-12-31 the real runs were submitted at commit 319a8c6. Both main runs, 43884375 (`drop10`) and 43884376 (`drop10_h1410`), stopped in the first Meltron steps because their shells took `python` and `Rscript` from the conda base, which lacks the R packages. No candidate region and no comparison was made. **The folders `outputs/hc04_a01_d300m_drop10` and `outputs/hc04_a01_d300m_drop10_h1410` have failed and must not be used:** their KNN tables come from shells of the same kind and may have been computed with the wrong Python. They are kept as they are. The repeats go to `hc04_a01_d300m_drop10_r2`, `hc04_a01_d300m_drop10_h1410_r2` and `hc04_a01_d300m_drop10_compare`. Pairs, read-outs, thresholds and k are unchanged.
+
+`bash -c`, which Snakemake uses for every step, reads `~/.bashrc` if `SSH_CLIENT` is set or its standard input is a socket, and `SHLVL` is not above 0. `conda init` in that file puts the base in front of PATH. The jobs passed `SSH_CLIENT` on. A test job runs inside one more bash script, which raises `SHLVL`; this can hide the fault. The first lines of the log of the test job show what the scheduler really hands over.
+
+Now the subprocesses of a stage take over only `HOME`, `USER`, `LOGNAME` and `CCS_JOB_ID` from the submitting shell; everything else, `SHLVL` and `LANG` included, is set by `environment()` in `scripts/hc04_a01.py`. Before the first step, and again before each Snakemake call, a shell opened by Snakemake's own function must find the expected `python` and `Rscript` and load the R packages of Meltron; the job stops otherwise. The positive control runs with the variables that cause the fault.
+
 ## Pairs
 
 The exclusions are the tables named in `config/hc04_a01_clean_pool.yaml`. The original program `scripts/hc04_a01.py` knows nothing of them and still requires its 32 pairs.
@@ -44,7 +52,7 @@ So the share of p <= 0.001 could fall by half in `drop10_h1410` from rounding al
 
 *Added after the review, before any real run.* Before anything is compared, `compare` requires that the windows (chromosome, id, start, end, pair) and the windows with a finite p-value of each metric are the same as in the finished run and not empty, and it stops otherwise. Counts and denominators of every pair are in `summary/pair_shares.tsv` and `summary/pair_coverage.tsv`; p-values are read back without rounding, so ties are real ties.
 
-**The pooled share of p <= 0.05 is near 5% by construction and is not evidence of improvement.** The spread between pairs is what can change. A result without improvement is a valid result, and no read-out is added afterwards to find one. `compare` prints one table with these read-outs and writes it to `summary/comparison.tsv` in the folder of the size control.
+**The pooled share of p <= 0.05 is near 5% by construction and is not evidence of improvement.** The spread between pairs is what can change. A result without improvement is a valid result, and no read-out is added afterwards to find one. `compare` prints one table with these read-outs and writes it to `summary/comparison.tsv` in `hc04_a01_d300m_drop10_compare`.
 
 ## Size control
 
@@ -52,7 +60,15 @@ So the share of p <= 0.001 could fall by half in `drop10_h1410` from rounding al
 
 The control compares **only with `drop10`**, not with `drop10_h1410`, whose pool is smaller by one more pair. The table therefore shows the draws only for the 22 pairs. No Meltron step runs, so the control **does not cover the candidate coverage**.
 
-After 1200 seconds nothing new starts; the scores that already run may still take some seconds of the 300 left. Each draw is written to `summary/draws/seed_XX.tsv` as soon as it is complete, so a job killed at its limit leaves its complete draws usable and nothing of an incomplete one. `compare` starts when the size control has ended in any way, uses the complete draws and states their number as n/19. The limit depends on time only, never on a result.
+After 1200 seconds nothing new starts. Each draw is written to `summary/draws/seed_XX.tsv` as soon as it is complete, so a job killed at its limit leaves its complete draws usable. The limit depends on time only, never on a result.
+
+**The size control is finished and is not repeated:** job 43884377 at commit 319a8c6, all 19 draws. It calls Python by its full path and computes in that process and its workers without opening a shell, so the fault above did not touch it. `compare` runs at a later commit. It accepts the draws of this one registered commit only, and only if
+
+- the files that decide a draw are the same byte for byte, and the functions and constants that decide it have the same syntax tree (`DRAW_FILES` and `DRAW_DEFINITIONS` in `scripts/hc04_a01_rerun.py`),
+- seeds, scales and the accessions dropped for every pair are the same,
+- the source files still have the size, time stamp and SHA-256 that the size control recorded.
+
+It stops otherwise. Both commits, the compared items and the SHA-256 of every draw are written to `summary/draws_provenance.json` next to the table. The test job makes the same check.
 
 ## What the smaller pool changes besides
 
@@ -70,7 +86,7 @@ The number of neighbours k is 2% of the background, at least 1000. It falls from
 
 ## Protection of the finished run
 
-Every upstream file is a link of its own; folders in which stage C writes are real folders in the new output. `inputs.tsv` holds path, size and time stamp of every linked file. The job checks them, writes the SHA-256 of the files that stage C reads to `summary/input_checksums.tsv`, and compares all of it again at its end, also when the work has failed. A job killed by the scheduler cannot do that; for the size control `compare` repeats the check. A job stops if a link to the finished run is not a registered single file, or if Snakemake plans any rule besides the four of stage C. The real execution has the same limit through `--allowed-rules`.
+Every upstream file is a link of its own; folders in which stage C writes are real folders in the new output. `inputs.tsv` holds path, size and time stamp of every linked file. The job checks them, writes the SHA-256 of the files that stage C reads to `summary/input_checksums.tsv`, and compares all of it again at its end, also when the work has failed. A job killed by the scheduler cannot do that. A job stops if a link to the finished run is not a registered single file, or if Snakemake plans any rule besides the four of stage C. The real execution has the same limit through `--allowed-rules`.
 
 `git diff f71808c..46f827a` changes more on this path than the driver and the rules compute_IS, compute_gap_qc and sliding_window: also `Snakefile` (a BLAS thread limit, active only with `parallel.single_thread_blas`, which only pair jobs set), comments in `config/config.yaml`, and `cpu.pair`. By reading, none of it changes stage C. The positive control tests it: with nothing excluded, the pools of all five scales and the KNN table, Meltron table and candidate union of one pair (H1394) must be identical to the finished run byte for byte, and the function of the size control must give the same p-values at w25 and w50.
 
@@ -78,13 +94,14 @@ Every upstream file is a link of its own; folders in which stage C writes are re
 
 | Job | Cores | Time limit | Hard cap, core-hours |
 |---|---|---|---|
-| first test job 43884292, finished after 189 s | 4 | | 0.21 (used) |
-| second test job: unit tests and positive control | 4 | 600 s | 0.67 |
+| finished: test jobs 43884292 and 43884371 | 4 | | 0.41 (used) |
+| failed: main runs 43884375 and 43884376 | 8 | | 1.01 (used) |
+| finished: size control 43884377 | 8 | | 1.13 (used) |
+| test job: unit tests and positive control | 4 | 600 s | 0.67 |
 | `drop10` | 8 | 1200 s | 2.67 |
 | `drop10_h1410` | 8 | 1200 s | 2.67 |
-| size control | 8 | 1500 s | 3.33 |
 | compare | 1 | 600 s | 0.17 |
-| all | | | 9.71 |
+| all | | | 8.72 |
 
 The first run used 5.4 of its 16 cores on average, so the two runs get 8 cores for 16 Snakemake slots. A job that reaches its limit is stopped and has to be discussed, because a repeat would exceed the cap of 10.
 
@@ -94,4 +111,4 @@ bash config/dsub_submit_hc04_a01_clean_pool.sh --test      # unit tests and posi
 bash config/dsub_submit_hc04_a01_clean_pool.sh --submit    # the real runs, only after the review
 ```
 
-`--submit` refuses to start if one of the three output folders exists, or unless the test job has passed **at the commit that is checked out**. The test job writes `summary/PASSED.json` with its commit only if the unit tests and the positive control both ended with exit code 0 and all 18 expected results are present once and identical. Any later commit, also one that changes only text, needs a new test job. The folder of the first test is kept; it has no such marker and is not used.
+`--submit` refuses to start if one of the three output folders exists, or unless the test job has passed **at the commit that is checked out**. The test job writes `summary/PASSED.json` with its commit only if the unit tests and the positive control both ended with exit code 0 and all 18 expected results are present once and identical. Any later commit, also one that changes only text, needs a new test job. The folders of the earlier tests are kept and are not used.
