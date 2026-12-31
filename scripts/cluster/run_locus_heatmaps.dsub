@@ -1,0 +1,174 @@
+#!/bin/bash
+#DSUB -n SNAPHiCDiff_locus_heatmaps
+#DSUB -R 'cpu=2'
+#DSUB -q arm
+#DSUB -aa
+#DSUB -o logs/cluster/locus_heatmaps_driver_%J.out
+#DSUB -e logs/cluster/locus_heatmaps_driver_%J.err
+
+# Submit this driver on a compute node:
+# dsub -q arm -aa -R 'cpu=2' bash scripts/cluster/run_locus_heatmaps.dsub \
+#   comparison source_outdir output_outdir config_yaml render
+# Modes: render (normal incremental run), repair (also retry incomplete jobs),
+# prune (update manifests and prune), preview (read-only Snakemake dry run).
+set -euo pipefail
+export PATH=/share/home/xhhuang24/biosoft/miniconda3/bin:$PATH
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPARISON="${1:?usage: run_locus_heatmaps.dsub comparison source_outdir output_outdir config_yaml mode}"
+SOURCE_OUTDIR="${2:?missing source_outdir}"
+OUTPUT_OUTDIR="${3:?missing output_outdir}"
+CONFIG_YAML="${4:?missing config_yaml}"
+MODE="${5:?missing mode: render / repair / prune / preview}"
+
+SNAKEMAKE_DRY_ARGS=()
+case "${DRY_RUN:-0}" in
+    0|"") ;;
+    1) SNAKEMAKE_DRY_ARGS=(-n -p) ;;
+    *) echo 'ERROR: DRY_RUN must be 0 or 1' >&2; exit 2 ;;
+esac
+SNAKEMAKE_MODE_ARGS=()
+case "$MODE" in
+    render|prune) ;;
+    repair) SNAKEMAKE_MODE_ARGS=(--rerun-incomplete) ;;
+    preview) SNAKEMAKE_DRY_ARGS=(-n -p) ;;
+    *) echo 'ERROR: mode must be render, repair, prune or preview' >&2; exit 2 ;;
+esac
+
+# Linked worktrees share the already-built parent environment store. Compute
+# workers are offline; this driver never creates or upgrades an environment.
+find_shared_conda() {
+    local dir="$1"
+    while [[ "$dir" != "/" ]]; do
+        if compgen -G "${dir}/.snakemake/conda/*_/bin/python" > /dev/null; then
+            printf '%s/.snakemake/conda' "$dir"
+            return 0
+        fi
+        dir="$(dirname "$dir")"
+    done
+    return 1
+}
+if [[ -n "${CONDA_PREFIX_DIR:-}" ]]; then
+    SHARED_CONDA_PREFIX="$CONDA_PREFIX_DIR"
+elif ! SHARED_CONDA_PREFIX="$(find_shared_conda "$WORKDIR")"; then
+    echo "ERROR: no built conda environment found above ${WORKDIR}" >&2
+    exit 1
+fi
+cd "$WORKDIR"
+PREBUILT_ENVIRONMENT="$(python3 - "$WORKDIR" "$SHARED_CONDA_PREFIX" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+from locus_heatmap_workflow import prebuilt_heatmap_environment
+try:
+    print(prebuilt_heatmap_environment(sys.argv[1], sys.argv[2]))
+except (OSError, ValueError) as error:
+    print(f"ERROR: {error}", file=sys.stderr)
+    raise SystemExit(1)
+PY
+)"
+SNAKEMAKE_PAIRS_ARGS=()
+if [[ -n "${PAIRS_FILE:-}" ]]; then
+    SNAKEMAKE_PAIRS_ARGS=("locus_heatmap_pairs_file=$PAIRS_FILE")
+fi
+RESOLUTION="$(python3 - "$CONFIG_YAML" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as handle:
+    print(yaml.safe_load(handle)["resolution"])
+PY
+)"
+REPORT="${OUTPUT_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/locus_heatmaps/prune_report.tsv"
+export CONDA_OFFLINE=true CONDA_ENVS_PATH="$SHARED_CONDA_PREFIX"
+printf 'Comparison: %s\nSource: %s\nReport: %s\nPrebuilt environment: %s\n' "$COMPARISON" "$SOURCE_OUTDIR" "$REPORT" "$PREBUILT_ENVIRONMENT"
+run_snakemake() {
+    snakemake "${SNAKEMAKE_DRY_ARGS[@]}" "${SNAKEMAKE_MODE_ARGS[@]}" \
+    --snakefile "$WORKDIR/Snakefile.locus_heatmap" \
+    --executor cluster-generic --use-conda --conda-prefix "$SHARED_CONDA_PREFIX" \
+    --local-cores 1 --cores 1 --jobs 2 \
+    --configfile "$CONFIG_YAML" \
+    --config "outdir=$OUTPUT_OUTDIR" "locus_heatmap_source_outdir=$SOURCE_OUTDIR" "${SNAKEMAKE_PAIRS_ARGS[@]}" \
+    --latency-wait 180 --keep-going \
+    --cluster-generic-submit-cmd "bash config/dsub_submit.sh {threads} {rulename}" \
+    --cluster-generic-status-cmd "bash config/dsub_status.sh" \
+    --cluster-generic-cancel-cmd dkill --cluster-generic-cancel-nargs 1 \
+    "$@"
+}
+if [[ ${#SNAKEMAKE_DRY_ARGS[@]} -gt 0 ]]; then
+    run_snakemake -- "$REPORT"
+    printf 'preview finished. Report target: %s\n' "$REPORT"
+else
+    HEATMAP_ROOT="$(dirname "$REPORT")"
+    BATCHES="${HEATMAP_ROOT}/batches.tsv"
+    SNAPSHOT="${HEATMAP_ROOT}/effective_config.json"
+    AUDIT_REPORT="${HEATMAP_ROOT}/audit_report.json"
+    # Refresh the checkpoint and scientific configuration before reading identities.
+    run_snakemake -- "$BATCHES"
+    # Snakemake freshness can miss changed IS bytes when input mtimes are
+    # restored. Re-select before discovering owners, including an empty set.
+    ANNOTATED="${SOURCE_OUTDIR}/multiscale/r${RESOLUTION}/${COMPARISON}/is_change/${COMPARISON}_is_change_loci.boundary_annotated.tsv"
+    if "$PREBUILT_ENVIRONMENT/bin/python" "$WORKDIR/scripts/filter_locus_heatmap.py" \
+        --annotated "$ANNOTATED" --config "$SNAPSHOT" \
+        --summary "$HEATMAP_ROOT/locus_filter_summary.json" --check-inputs; then
+        SELECTION_EXIT=0
+    else
+        SELECTION_EXIT=$?
+    fi
+    if [[ $SELECTION_EXIT -eq 2 ]]; then
+        run_snakemake --forcerun filter_locus_heatmap -- "$BATCHES"
+    elif [[ $SELECTION_EXIT -ne 0 ]]; then
+        echo "ERROR: selection input check failed; drawing stopped" >&2
+        exit "$SELECTION_EXIT"
+    fi
+    mapfile -t MANIFESTS < <("$PREBUILT_ENVIRONMENT/bin/python" - "$BATCHES" "$HEATMAP_ROOT" <<'PY'
+import sys
+from pathlib import Path
+import pandas as pd
+table = pd.read_csv(sys.argv[1], sep="\t", dtype=str, keep_default_na=False)
+for batch in sorted(set(table["batch_id"])):
+    print(Path(sys.argv[2]) / f"batch_{batch}.manifest.tsv")
+PY
+)
+    if [[ ${#MANIFESTS[@]} -gt 0 ]]; then
+        run_snakemake -- "${MANIFESTS[@]}"
+    fi
+    run_audit() {
+        "$PREBUILT_ENVIRONMENT/bin/python" "$WORKDIR/scripts/audit_locus_heatmaps.py" \
+            --batches "$BATCHES" --manifests "${MANIFESTS[@]}" --config "$SNAPSHOT" \
+            --root "$HEATMAP_ROOT" --report "$AUDIT_REPORT"
+    }
+    if run_audit; then
+        AUDIT_EXIT=0
+    else
+        AUDIT_EXIT=$?
+    fi
+    if [[ $AUDIT_EXIT -ne 0 ]]; then
+        if [[ $AUDIT_EXIT -ne 2 || "$MODE" != repair ]]; then
+            echo "ERROR: heatmap audit failed (exit $AUDIT_EXIT); pruning stopped" >&2
+            exit "$AUDIT_EXIT"
+        fi
+        # Exit 2 is expected for missing artifacts; malformed/fatal receipts stop.
+        REPAIR_TARGETS="$("$PREBUILT_ENVIRONMENT/bin/python" - "$AUDIT_REPORT" "$BATCHES" "$HEATMAP_ROOT" <<'PY'
+import json, sys
+from pathlib import Path
+import pandas as pd
+receipt = json.loads(Path(sys.argv[1]).read_text())
+known = set(pd.read_csv(sys.argv[2], sep="\t", dtype=str)["batch_id"])
+batches = receipt.get("missing_batch_ids")
+if (receipt.get("complete") is not False or receipt.get("repairable") is not True
+        or receipt.get("fatal_errors") != [] or not isinstance(batches, list)
+        or not batches or not set(batches) <= known):
+    raise SystemExit("ERROR: invalid or fatal audit receipt; refusing repair")
+for batch in sorted(set(batches)):
+    print(Path(sys.argv[3]) / f"batch_{batch}.manifest.tsv")
+PY
+)"
+        mapfile -t REPAIR_MANIFESTS <<< "$REPAIR_TARGETS"
+        run_snakemake --force -- "${REPAIR_MANIFESTS[@]}"
+        run_audit
+    fi
+    # Force just this report: a new orphan does not change DAG input mtimes.
+    run_snakemake --force -- "$REPORT"
+    printf 'execution finished. Report: %s\n' "$REPORT"
+fi

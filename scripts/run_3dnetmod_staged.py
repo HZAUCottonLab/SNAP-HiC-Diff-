@@ -222,7 +222,8 @@ def source_records(code_dir, checks=None, production=False):
     records = [artifact(path, checks) for path in files]
     wrappers = [SCRIPT, SCRIPT.parent / "tad_window_inputs.py", SCRIPT.parent / "run_3dnetmod.py", SCRIPT.parent / "tad_boundaries.py"]
     if production:
-        wrappers += [SCRIPT.parent / name for name in ("prepare_tad_staged.py", "tad_from_mcool.py", "tad_config.py", "tad_d_config.py", "tad_errors.py")]
+        wrappers += [SCRIPT.parent / name for name in ("prepare_tad_staged.py", "staged_backend/tad_from_mcool.py", "staged_backend/__init__.py",
+                         "tad_config.py", "tad_d_config.py", "tad_errors.py")]
     else:
         wrappers.append(SCRIPT.parent / "benchmark_3dnetmod_staged.py")
     for path in wrappers:

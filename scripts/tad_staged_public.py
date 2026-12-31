@@ -141,7 +141,8 @@ def qualification(config, config_path, source, identity, key, leaf, outputs, rea
     expected_run = (Path(cfg.run_root) / sample / signal / label / "D").resolve()
     if Path(actual["run_dir"]).resolve() != expected_run or settings.parent != expected_run:
         raise ValueError("unknown legacy run/settings location")
-    code = Path(cfg.code_dir).resolve()
+    # Qualification reads the original legacy settings and their source paths.
+    code = Path(config["tad"]["code_dir"]).resolve()
     read_settings = settings_module(code, "read_settings")
     expected_path = directory / "legacy-expected" / key / "settings.txt"
     render_settings(expected_path, sample=sample, resolution=resolution, d_config=cfg.d,
@@ -186,7 +187,7 @@ def qualification(config, config_path, source, identity, key, leaf, outputs, rea
 def context(config, config_path, source_identity):
     from run_3dnetmod_staged import artifact
     return dict(effective_tad=json.loads(json.dumps(config["tad"])), config=artifact(config_path), source=source_identity,
-                implementation=[artifact(cluster.REPO / name) for name in ("scripts/tad_staged_config.py", "scripts/tad_boundaries.py", "rules/tad.smk")])
+                implementation=[artifact(cluster.REPO / name) for name in ("scripts/tad_staged_config.py", "scripts/tad_boundaries.py", "rules/tad.smk", "rules/tad_staged_main.smk")])
 
 
 def boundary_matches(source, key, bed, boundary, work):

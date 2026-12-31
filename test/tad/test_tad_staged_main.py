@@ -119,8 +119,12 @@ def main_case(tmp_path):
     for name in ("tad_staged_core.smk", "tad_staged.smk"):
         shutil.copyfile(PROJECT / "rules" / name, fixture / "rules" / name)
     for name in ("cworld_is_config.py", "window_scale_config.py", "tad_config.py", "tad_d_config.py", "tad_errors.py",
+                 "is_boundary_config.py", "is_boundary_errors.py", "is_change_config.py",
+                 "knn_screen.py", "knn_background.py", "locus_heatmap_config.py", "locus_heatmap_workflow.py",
+                 "locus_heatmap_tracks.py", "locus_heatmap_common.py", "convert_cworld_IS_to_meltron_IS.py",
                  "tad_staged_config.py", "tad_from_mcool.py", "tad_window_inputs.py", "run_3dnetmod.py", "benchmark_3dnetmod_staged.py"):
         shutil.copyfile(PROJECT / "scripts" / name, fixture / "scripts" / name)
+    shutil.copytree(PROJECT / "scripts/staged_backend", fixture / "scripts/staged_backend")
     spec = importlib.util.spec_from_file_location("recovery_fixture_text", PROJECT / "test/tad/test_tad_staged_workflow_recovery.py")
     recovery = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recovery)
@@ -159,7 +163,7 @@ def main_case(tmp_path):
     cfg["tad_staged"] = dict(phase="preparation", root=str(fixture / "results/runs/staged"),
         science_python=sys.executable, production_config=str(production_config), launch_nonce=nonce,
         run_keys=["/".join((sample, signal, label)) for sample in ("S1", "S2")
-                  for signal in ("raw", "balanced") for label in ("4kb", "8kb", "20kb")],
+                  for signal in ("raw", "balanced") for label in ("4kb", "20kb")],
         controller_lease=dict(receipt=str(lease_path), lock=str(lock_path), nonce=nonce))
     config_path.write_text(yaml.safe_dump(cfg))
     # The real main default file must leave method absent; CLI invocation selects
@@ -231,7 +235,7 @@ def plan_science(case):
     targets = []
     for sample in ("S1", "S2"):
         for signal in ("raw", "balanced"):
-            for label in ("4kb", "8kb", "20kb"):
+            for label in ("4kb", "20kb"):
                 key = "/".join((sample, signal, label))
                 root = Path(cfg["root"]) / key
                 receipt = case["runner"].plan_resume(root / "input/manifest.json", root)
@@ -396,7 +400,7 @@ def test_native_preparation_is_separate_and_shares_original_source_scale(main_ca
     prepare(case)
     cfg = case["config"]["tad_staged"]
     scales = list((Path(cfg["root"]) / "scales").glob("*/*/scale.json"))
-    assert len(scales) == 3  # same full source across both samples, one per resolution
+    assert len(scales) == 2  # same full source across both samples, one per resolution
     assert not list(Path(cfg["root"]).glob("*/*/*/prepare/manifest.json"))
 
 
@@ -408,7 +412,7 @@ def test_actual_main_multirun_isolation_shared_cpu_and_public_recovery(main_case
     cfg = case["config"]["tad_staged"]
     for sample in ("S1", "S2"):
         for signal in ("raw", "balanced"):
-            for resolution in (4000, 8000, 20000):
+            for resolution in (4000, 20000):
                 label = str(resolution // 1000) + "kb"
                 assert (out / "tads" / f"{sample}.{label}.{signal}.3dnetmod.bed").read_text() == f"{sample}:{signal}:{resolution}\n"
                 root = Path(cfg["root"]) / sample / signal / label

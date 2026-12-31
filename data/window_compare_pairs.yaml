@@ -1,6 +1,7 @@
 # Window Compare Pairs Configuration
 # Define sample pairs for comparison
 # Format: comparison name, sample_a, sample_b
+# Optional display labels short_name_a and short_name_b apply only to locus figures.
 
 comparisons:
   - name: "H1398_vs_L134"

@@ -22,6 +22,9 @@ REQUIRED_D_KEYS = {
 }
 
 
+TAD_RESOLUTIONS = (4000, 20000)
+
+
 @dataclass(frozen=True)
 class TadSettings:
     resolutions: tuple
@@ -35,6 +38,7 @@ class TadSettings:
     excluded_chromosomes: tuple
     d: dict
     method: str = "legacy"
+    enabled: bool = True
 
 
 def parse_tad_settings(config):
@@ -63,9 +67,17 @@ def _parse_tad_settings(config):
     if method not in ("legacy", "staged"):
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.method must be legacy or staged")
 
-    if set(resolutions) != {4000, 8000, 20000} or len(resolutions) != 3:
-        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions must be 4000,8000,20000")
-    if any(resolution not in config["convert"]["resolutions"] for resolution in resolutions):
+    enabled = section.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.enabled must be boolean")
+    # Without 3DNetMod no TAD layer is read, so the layers need not exist.
+    if enabled and (any(type(r) is not int for r in resolutions)
+                    or tuple(sorted(resolutions)) != TAD_RESOLUTIONS):
+        raise TadConfigError(
+            "ERROR[TAD_CONFIG_INVALID] tad.resolutions must be "
+            + ",".join(map(str, TAD_RESOLUTIONS))
+        )
+    if enabled and any(resolution not in config["convert"]["resolutions"] for resolution in resolutions):
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.resolutions require convert.resolutions")
     if set(signals) != {"raw", "balanced"} or len(signals) != 2:
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] tad.signals must be raw,balanced")
@@ -86,16 +98,21 @@ def _parse_tad_settings(config):
     bad_region_bed = section.get("bad_region_bed")
     if badregionfilter and not bad_region_bed:
         raise TadConfigError("ERROR[TAD_CONFIG_INVALID] bad_region_bed is required")
+    code_dir = section["code_dir"]
+    if method == "staged":
+        from staged_backend import staged_code_dir
+        code_dir = staged_code_dir(code_dir)
     return TadSettings(
         resolutions=tuple(sorted(resolutions)),
         signals=tuple(signal for signal in ("raw", "balanced") if signal in signals),
         threads=threads,
         parameter_set=parameter_set,
         run_root=section["run_root"],
-        code_dir=section["code_dir"],
+        code_dir=code_dir,
         badregionfilter=badregionfilter,
         bad_region_bed=bad_region_bed,
         excluded_chromosomes=tuple(excluded),
         d=d,
         method=method,
+        enabled=enabled,
     )

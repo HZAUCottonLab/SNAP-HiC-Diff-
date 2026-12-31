@@ -1,18 +1,12 @@
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 校验绝缘变化分析阈值、距离带、有效数据要求及精修设置。
-
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from cworld_is_config import ConfigError, CworldISSettings
+from knn_screen import reject_replaced_keys
 
 
 _BAND_NAMES = ("small", "medium", "large")
 _SCALAR_KEYS = (
-    "raw_knn_pvalue_threshold",
     "meltron_score_threshold",
     "merge_gap_bp",
     "context_bp",
@@ -26,10 +20,8 @@ _SCALAR_KEYS = (
     "broad_percentile",
     "spatial_cluster_tolerance_bp",
     "min_primary_scale_bands",
-    "diagnostic_plot_top_n",
 )
 _FRACTION_KEYS = (
-    "raw_knn_pvalue_threshold",
     "min_local_valid_fraction",
     "flank_fraction_of_scale",
     "min_flank_valid_fraction",
@@ -44,7 +36,6 @@ _POSITIVE_INTEGER_KEYS = (
     "spatial_cluster_tolerance_bp",
     "min_primary_scale_bands",
 )
-_NONNEGATIVE_INTEGER_KEYS = ("diagnostic_plot_top_n",)
 
 
 @dataclass(frozen=True)
@@ -52,7 +43,6 @@ class ISChangeSettings:
     resolution_bp: int
     scales_bp: tuple
     scale_bands: dict[str, tuple]
-    raw_knn_pvalue_threshold: float
     meltron_score_threshold: float
     merge_gap_bp: int
     context_bp: int
@@ -71,6 +61,15 @@ class ISChangeSettings:
 
 def _is_number(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float))
+
+
+def diagnostic_plot_limit(raw: Mapping[str, Any]) -> int:
+    diagnostic_limit = raw.get("diagnostic_plot_top_n", 50)
+    if (isinstance(diagnostic_limit, bool)
+            or not isinstance(diagnostic_limit, int)
+            or diagnostic_limit < 0):
+        raise ConfigError("diagnostic_plot_top_n must be a non-negative integer")
+    return diagnostic_limit
 
 
 def validate_is_change_config(
@@ -97,10 +96,7 @@ def validate_is_change_config(
         value = raw[key]
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ConfigError(f"{key} must be a positive integer")
-    for key in _NONNEGATIVE_INTEGER_KEYS:
-        value = raw[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ConfigError(f"{key} must be a non-negative integer")
+    diagnostic_plot_limit(raw)
     if raw["min_primary_scale_bands"] != 2:
         raise ConfigError("min_primary_scale_bands must equal exactly two")
     if raw["context_bp"] < max(cworld_settings.is_distances_bp):
@@ -131,10 +127,12 @@ def parse_is_change_settings(
         raw = config["is_change"]
     except (KeyError, TypeError) as exc:
         raise ConfigError("is_change is required") from exc
+    reject_replaced_keys(config)
     validate_is_change_config(raw, cworld_settings)
     return ISChangeSettings(
         resolution_bp=cworld_settings.source_resolution_bp,
         scales_bp=tuple(cworld_settings.is_distances_bp),
         scale_bands={name: tuple(scales) for name, scales in raw["scale_bands"].items()},
+        diagnostic_plot_top_n=diagnostic_plot_limit(raw),
         **{key: raw[key] for key in _SCALAR_KEYS},
     )
