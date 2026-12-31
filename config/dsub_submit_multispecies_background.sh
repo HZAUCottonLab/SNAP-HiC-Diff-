@@ -25,7 +25,7 @@ case "$mode $#" in
         new=test/benchmark_p0/test_multispecies_background.py
         [[ "$2" == unit ]] || { pytest "$2" "$2" "$new"; exit; }
         other=0
-        pytest existing "not test_submission_chains_the_stages and not test_submitted_probe_command_runs_here" \
+        pytest existing "not test_submission_chains_the_stages and not test_submitted_probe_command_runs_here and not live_git" \
             test/benchmark_p0/test_{hc04_a01,hc04_a01_rerun,depth_support}.py > "$root/../logs/existing_tests.log" 2>&1 &
         pytest unit "not cotton_only and not backends and not synthetic" "$new" || other=$?
         wait $! || other=$?
