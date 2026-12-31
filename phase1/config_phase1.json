@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "seed": 71031,
+  "train": [
+    "L021",
+    "L070",
+    "L128",
+    "L129",
+    "L134",
+    "L158",
+    "L201",
+    "L209",
+    "L227",
+    "L230",
+    "L248",
+    "L289",
+    "L339",
+    "L347"
+  ],
+  "merged": [
+    "L021",
+    "L129",
+    "L201",
+    "L209"
+  ],
+  "external": [
+    "L027",
+    "L113",
+    "L149",
+    "L211",
+    "L251",
+    "L282",
+    "L284",
+    "L285",
+    "L302",
+    "L305",
+    "L326",
+    "L328"
+  ],
+  "other_paf": [
+    "L319",
+    "H1389",
+    "H1394",
+    "H1396",
+    "H1398",
+    "H1405",
+    "H1406",
+    "H1408",
+    "H1409",
+    "H1410",
+    "H1412",
+    "H1420",
+    "H1422",
+    "H1427",
+    "H1429",
+    "H1436"
+  ],
+  "yy": [
+    "J668_Rep1",
+    "J668_Rep2",
+    "YY1_Rep1",
+    "YY1_Rep2"
+  ],
+  "sn": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python",
+  "pt": "/share/home/xhhuang24/biosoft/miniconda3/bin/python3",
+  "v3": "vendor_snap/scripts",
+  "bin": 4000,
+  "epochs": 15,
+  "windows": 16384,
+  "batch": 64,
+  "depth": 285000000,
+  "frozen_max_iter": 5000,
+  "frozen_tolerance": 0.0001,
+  "scales": [
+    8,
+    15,
+    23,
+    30,
+    38,
+    45,
+    53,
+    60,
+    68,
+    75
+  ],
+  "out_dir": "/share/home/xhhuang24/project/PanTE/pansnap_phase1/result_v1",
+  "pool_dir": "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/raw",
+  "tuning": [
+    "H1394",
+    "H1406",
+    "H1436",
+    "L113"
+  ],
+  "reserve": [
+    "L027",
+    "L284",
+    "L302",
+    "L328"
+  ],
+  "excluded_replicate_nulls": [
+    "L128",
+    "L134",
+    "L158",
+    "L201",
+    "L211",
+    "L230",
+    "L251",
+    "L282",
+    "L289",
+    "L319",
+    "H1410"
+  ],
+  "packed_samples": [
+    "H1394",
+    "H1406",
+    "H1436",
+    "L113",
+    "H1395",
+    "H1396",
+    "H1397",
+    "H1398",
+    "H1409",
+    "H1410",
+    "L021",
+    "L070",
+    "L129",
+    "L149",
+    "L209",
+    "L227",
+    "L248",
+    "L285",
+    "L305",
+    "L326",
+    "L339",
+    "L347",
+    "L128",
+    "L134",
+    "L158",
+    "L201",
+    "L211",
+    "L230",
+    "L251",
+    "L282",
+    "L289",
+    "L319"
+  ],
+  "lr": 0.0006,
+  "clean_calibration_21": [
+    "H1394",
+    "H1395",
+    "H1396",
+    "H1397",
+    "H1398",
+    "H1406",
+    "H1409",
+    "H1436",
+    "L021",
+    "L070",
+    "L113",
+    "L129",
+    "L149",
+    "L209",
+    "L227",
+    "L248",
+    "L285",
+    "L305",
+    "L326",
+    "L339",
+    "L347"
+  ],
+  "clean_ref_mcool": {
+    "H1394": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1394_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1394_rep2.mcool"
+    ],
+    "H1395": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1395_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1395_rep2.mcool"
+    ],
+    "H1396": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1396_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1396_rep2.mcool"
+    ],
+    "H1397": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1397_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1397_rep2.mcool"
+    ],
+    "H1398": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1398_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1398_rep2.mcool"
+    ],
+    "H1406": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1406_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1406_rep2.mcool"
+    ],
+    "H1409": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1409_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1409_rep2.mcool"
+    ],
+    "H1436": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1436_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/H1436_rep2.mcool"
+    ],
+    "L021": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L021_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L021_rep2.mcool"
+    ],
+    "L070": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L070_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L070_rep2.mcool"
+    ],
+    "L113": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L113_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L113_rep2.mcool"
+    ],
+    "L129": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L129_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L129_rep2.mcool"
+    ],
+    "L149": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L149_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L149_rep2.mcool"
+    ],
+    "L209": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L209_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L209_rep2.mcool"
+    ],
+    "L227": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L227_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L227_rep2.mcool"
+    ],
+    "L248": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L248_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L248_rep2.mcool"
+    ],
+    "L285": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L285_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L285_rep2.mcool"
+    ],
+    "L305": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L305_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L305_rep2.mcool"
+    ],
+    "L326": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L326_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L326_rep2.mcool"
+    ],
+    "L339": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L339_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L339_rep2.mcool"
+    ],
+    "L347": [
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L347_rep1.mcool",
+      "/share/home/xhhuang24/project/PanTE/compare_mtx_v2/rawdata/{chrom}/L347_rep2.mcool"
+    ]
+  }
+}

@@ -1,0 +1,112 @@
+"""Compute-node v3 window screen. Use frozen visibility on the contact band."""
+import sys
+import numpy as np
+import pandas as pd
+from scipy.ndimage import gaussian_filter
+from sklearn.neighbors import BallTree
+from p1_common import CFG, V3, require
+
+sys.path.insert(0,str(V3))
+import compute_window_pair_covariates as cov
+import knn_background as background
+import compute_knn_empirical_pvalue as kn
+from compare_gaussian_smoothed_windows import compute_window_metrics
+from compare_iced_windows_tw import tracy_widom_difference
+
+WIDTHS = (25,50,75,100,125)
+
+
+def square(source,start,width):
+    band,w,index = source
+    z = index[start:start+width]
+    i,j = np.minimum(z[:,None],z),np.maximum(z[:,None],z)
+    d = j-i
+    valid = (z>=0)&(z<min(len(w),len(band)))
+    good = valid[:,None]&valid[None,:]&(d>0)&(d<=band.shape[1])
+    raw = np.full(d.shape,np.nan)
+    raw[good] = band[i[good],d[good]-1]
+    visibility = np.ones(len(z),dtype=float)
+    visibility[valid] = w[z[valid]]
+    balanced = raw/(visibility[:,None]*visibility)
+    weights = gaussian_filter(good.astype(float),1.)
+    smooth = gaussian_filter(np.nan_to_num(balanced),1.)/weights.clip(1e-10)
+    smooth[~good] = np.nan
+    return (np.nansum(raw)*.5e6/CFG["depth"],(raw>0).mean(),balanced,smooth)
+
+
+def covariates(qc,width):
+    # The pandas scalar implementation is the oracle for each vectorized batch.
+    a,b,u,v = qc.T
+    a,b = np.maximum(a,1e-10),np.maximum(b,1e-10)
+    values = np.column_stack((2*a*b/(a+b),abs(np.log2(a/b)),(u+v)/2))
+    def table(rep,cpm,nz):
+        return pd.DataFrame([dict(sample="q_rep"+rep,chrom="ch",window_id=0,
+                                  raw_sum_cpm=cpm[0],nz_frac=nz[0])])
+    row = dict(sample="q_vs_q",chrom="ch",window_id=0,window_start=0,window_end=width*4000)
+    ref = cov.compute_covariate(row,table("1",a,u),table("2",b,v),"raw_sum_cpm","nz_frac",.01)
+    require(np.allclose(values[0],[ref[k] for k in ("EC","IB","SP")]),"v3 covariate drift")
+    return values
+
+
+def windows(left,right,ej,width):
+    starts = np.arange(0,len(ej)-width+1,width//5)
+    qc = np.empty((len(starts),4))
+    scores = np.full((len(starts),5),np.nan)
+    for i,t in enumerate(starts):
+        a,u,A,X = square(left,t,width)
+        b,v,B,Y = square(right,t,width)
+        qc[i] = a,b,u,v
+        z = compute_window_metrics(X,Y)
+        if np.isfinite(z["MSE"]):
+            scores[i] = (z["MSE"],1-z["SSIM"],1-z["Spearman"],1-z["NCC"],
+                         tracy_widom_difference(A,B,10,.5)[0])
+    valid = np.isfinite(ej)
+    sums = np.r_[0,np.where(valid,ej,0.).cumsum(dtype=float)]
+    counts = np.r_[0,valid.cumsum()]
+    n = counts[starts+width]-counts[starts]
+    mean = np.where(n>0,(sums[starts+width]-sums[starts])/n.clip(1),np.nan)
+    return np.column_stack((starts,covariates(qc,width),mean,scores))
+
+
+class Screen:
+    """One genome-wide same-scale BallTree per channel and tuning split."""
+    def __init__(self,pool,pan):
+        self.cols = slice(1,5 if pan else 4)
+        pool = pool[np.isfinite(pool[:,self.cols]).all(1)&np.isfinite(pool[:,5:]).all(1)]
+        self.k = background.dynamic_k(len(pool))
+        require(len(pool)>=self.k, f"KNN support {len(pool)}")
+        self.scaler = [kn.robust_scaler_fit(v) for v in pool[:,self.cols].T]
+        self.tree = BallTree(self.scale(pool))
+        self.scores = np.ascontiguousarray(pool[:,5:].T)
+
+    def scale(self,rows):
+        return np.column_stack([kn.robust_scaler_transform(v,*p)
+                                for v,p in zip(rows[:,self.cols].T,self.scaler)])
+
+    def select(self,rows):
+        selected = np.zeros(len(rows),bool)
+        ok = np.flatnonzero(np.isfinite(rows[:,self.cols]).all(1)&np.isfinite(rows[:,5:]).any(1))
+        for start in range(0,len(ok),128):
+            ix = ok[start:start+128]
+            idx = self.tree.query(self.scale(rows[ix]),k=self.k,return_distance=False,sort_results=False)
+            for j,bg in enumerate(self.scores):
+                value = rows[ix,5+j]
+                p = (1+(bg[idx]>=value[:,None]).sum(1))/(self.k+1)
+                selected[ix] |= np.isfinite(value)&(p<.05)
+        return rows[selected,0].astype(int)
+
+
+def meltron(a,b,regions,ntests):
+    """Best of the two one-sided Meltron.R KS scores, tied observations grouped."""
+    track = np.zeros(len(a))
+    for w,starts in regions.items():
+        for i in starts:
+            x,y = (np.sort(v[i:i+w][np.isfinite(v[i:i+w])]) for v in (a,b))
+            m,n = len(x),len(y)
+            if min(m,n)<w*a.shape[1]/2:
+                continue
+            values = np.sort(np.r_[x,y])
+            d = np.max(abs(x.searchsorted(values,"right")/m-y.searchsorted(values,"right")/n))
+            score = round(max(0.,2*m*n/(m+n)*d*d/np.log(10)-np.log10(max(1,ntests[w]))),2)
+            np.maximum(track[i:i+w],score,out=track[i:i+w])
+    return track
