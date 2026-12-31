@@ -325,7 +325,7 @@ def open_source(entry, sizes, work, threads):
                  str(Path(work) / "text_filter.json"), TEXT_FILTER, *map(str, load)], capture_output=True, text=True)
             if done.returncode:
                 # The first message is the cause; hictk goes on logging after it.
-                raise RuntimeError(f"import of {path} failed: {done.stderr[:400]} ... {done.stderr[-400:]}")
+                raise RuntimeError(f"import of {path} failed: {done.stderr[:900]} ... {done.stderr[-900:]}")
         if not is_cooler(str(target)):
             raise RuntimeError(f"hictk made no cooler of {path}")
         uris = dict.fromkeys(cooler.Cooler(str(target)).chromnames, str(target))

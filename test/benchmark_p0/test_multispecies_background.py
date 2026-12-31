@@ -3,6 +3,7 @@
 The tests marked ``slow`` run the workflow and belong on a compute node; MULTISPECIES_SLOW=1 switches them on.
 """
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import json
 import os
 from pathlib import Path
@@ -407,10 +408,11 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
 def test_an_incomplete_pairs_file_is_refused(tmp_path, own_environment):
     import multispecies_background as ms
     table = contacts(1, 2_000)
-    first, second = (Path(write_pairs(part, tmp_path / f"{name}.pairs")) for name, part in (
-        ("first", table.iloc[:9000]), ("second", table.iloc[9000:])))
-    whole = tmp_path / "whole.pairs.gz"         # two gzip blocks, as in a file of 4DN, which has thousands
-    whole.write_bytes(first.read_bytes() + second.read_bytes())
+    whole = Path(write_pairs(table, tmp_path / "whole.pairs"))
+    lines = gzip.decompress(whole.read_bytes()).splitlines(keepends=True)
+    # Two gzip blocks; a file of 4DN has thousands.
+    first, second = gzip.compress(b"".join(lines[:9000])), gzip.compress(b"".join(lines[9000:]))
+    whole.write_bytes(first + second)
     sizes = tmp_path / "sizes.tsv"
     sizes.write_text(f"path\tbytes\n{whole}\t{whole.stat().st_size}\n")
     run, entry = dict(input_sizes=str(sizes)), dict(raw=str(whole), format="pairs")
@@ -420,10 +422,10 @@ def test_an_incomplete_pairs_file_is_refused(tmp_path, own_environment):
         work = Path(tempfile.mkdtemp(dir=tmp_path))
         return ms.open_source(entry, SIZES, work, 2)
     load()
-    whole.write_bytes(first.read_bytes() + second.read_bytes()[:-2000])
+    whole.write_bytes(first + second[:-2000])
     with pytest.raises(RuntimeError, match="unexpected end of file"):
         load()
-    whole.write_bytes(first.read_bytes())
+    whole.write_bytes(first)
     load()                                      # gzip sees nothing wrong, hence the size
     with pytest.raises(ValueError, match="not complete"):
         ms.check_size(run, entry)
