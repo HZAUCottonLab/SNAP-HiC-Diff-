@@ -56,12 +56,17 @@ def test_the_second_scope_adds_pairs_of_the_same_density_and_length():
     import multispecies_background as ms
     run, groups = ms.load("second_scope")
     assert [(g.species, g.assembly, len(g.pairs)) for g in groups] == [
-        ("cotton", "HC04", 21), ("arabidopsis", "TAIR10", 1), ("mouse", "mm10", 3), ("human", "hg38", 1)]
+        ("cotton", "HC04", 21), ("human", "hg38", 3), ("arabidopsis", "TAIR10", 1), ("mouse", "mm10", 3)]
     everything = ms.read_manifest(REPO / run["manifest"])
     first = ms.read_manifest(REPO / "config/multispecies_pairs.tsv")
-    assert everything[:len(first)] == first and len(everything) == len(first) + 6
+    assert len(everything) == len(first) + 6
+    changed = [old["pair_id"] for old, new in zip(first, everything) if old != new]
+    assert changed == ["HFFc6_bio1_vs_bio2"]            # read from its pairs files, which hold the mapping quality
+    sizes = {entry["path"] for entry in ms.pilot.records(REPO / run["input_sizes"])}
+    assert sizes == {row[f"input_{side}"] for row in everything for side in "ab" if row[f"format_{side}"] == "pairs"
+                     or row[f"format_{side}"] == "validpairs"}
     assert set(run["leave_out"]) < {row["pair_id"] for row in everything}
-    plant, mouse, human = groups[1:]
+    human, plant, mouse = groups[1:]
     assert plant.chroms == ["chr1", "chr2", "chr3", "chr4", "chr5"] and list(plant.source_sizes) == list("12345")
     assert (plant.target, mouse.target, human.target) == (15_559_899, 355_939_047, 403_312_127)
     for group in groups:
