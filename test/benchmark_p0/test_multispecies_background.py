@@ -318,7 +318,7 @@ def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
     (fake / "hictk").chmod(0o755)
     (tmp_path / "bash_env").write_text(f"export FROM_BASH_ENV=1 PATH={fake}:$PATH\n")
     wrong = dict(PATH=f"{fake}:/usr/bin:/bin", BASH_ENV=str(tmp_path / "bash_env"), LD_LIBRARY_PATH=str(fake), LC_ALL="C",
-                 NUMEXPR_NUM_THREADS="1", OMP_NUM_THREADS="3")
+                 NUMEXPR_NUM_THREADS="777", OMP_NUM_THREADS="3")
     done = subprocess.run(["bash", "-c", f"{before.replace(outdir, str(tmp_path))} {tmp_path}/probe.py {REPO}/scripts"],
                           env={"HOME": os.environ["HOME"], "USER": "me", "LOGNAME": "me", "CCS_JOB_ID": "77", **wrong},
                           capture_output=True, text=True)
@@ -330,8 +330,9 @@ def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
         expected = dict(PATH=f"{ms.load('first_scope')[0]['snaphic']}/bin:/usr/bin:/bin", LANG="en_US.UTF-8", USER="me",
                         CCS_JOB_ID="77", TMPDIR=f"{tmp_path}/tmp", OMP_NUM_THREADS="1")
         problems += [f"{name}: {key}={found.get(key)}" for key in expected if found.get(key) != expected[key]]
-        problems += [f"{name}: {key}" for key in ("BASH_ENV", "FROM_BASH_ENV", "LD_LIBRARY_PATH", "LC_ALL",
-                                                 "NUMEXPR_NUM_THREADS") if key in found]
+        problems += [f"{name}: {key}" for key in ("BASH_ENV", "FROM_BASH_ENV", "LD_LIBRARY_PATH", "LC_ALL") if key in found]
+        # joblib gives its workers a value of its own, the cores divided by the workers.
+        problems += [f"{name}: NUMEXPR_NUM_THREADS"] if found.get("NUMEXPR_NUM_THREADS") == "777" else []
     assert not problems
 
 
