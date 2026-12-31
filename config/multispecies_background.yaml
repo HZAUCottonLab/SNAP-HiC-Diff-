@@ -15,5 +15,5 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_2
     manifest: config/multispecies_pairs.tsv

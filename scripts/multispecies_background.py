@@ -302,14 +302,15 @@ def import_sample(group, sample, threads):
     os.environ.update(PATH=env["PATH"], TMPDIR=env["TMPDIR"])
     with tempfile.TemporaryDirectory(dir=out / "tmp", prefix=f"import-{sample}-") as work:
         uris = open_source(entry, group.source_sizes, work, threads)
-        counts = dict(zip(uris, Parallel(n_jobs=threads)(delayed(cis_contacts)(u, [c]) for c, u in uris.items())))
+        counted = Parallel(n_jobs=threads)(delayed(cis_contacts)(uri, [chrom]) for chrom, uri in uris.items())
+        counts = {chrom: int(count) for chrom, count in zip(uris, counted)}
         genome = sum(counts.values())
         probability = thin_probability(genome, group.target)        # refuses a replicate below the density
         print(f"[INFO] {sample}: {genome} cis contacts, target {group.target}, keep {probability:.4f}", flush=True)
         names = [(group.source_names[c], c) for c in group.chroms]
         files = [os.path.abspath(f) for f in source_files(entry, group.source_sizes)]
         atomic_json(dict(sample_id=sample, format=entry["format"],
-                         source_bin_size=cooler.Cooler(uris[names[0][0]]).binsize,
+                         source_bin_size=int(cooler.Cooler(uris[names[0][0]]).binsize),
                          files=[dict(path=f, size=os.stat(f).st_size, mtime_ns=os.stat(f).st_mtime_ns) for f in files],
                          genome_bp=sum(group.sizes.values()), genome_cis=genome, target_cis=group.target,
                          probability=probability, target_per_mb=group.target / sum(group.sizes.values()) * 1e6,

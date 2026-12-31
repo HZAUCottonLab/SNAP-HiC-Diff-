@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Submit the window background from several species (scripts/multispecies_background.py).
 #   --dry-run RUN   print every dsub command with placeholder job ids and the worst-case core-hours; writes nothing
-#   --test          create the folder of the run sample_test; submit the unit tests with a synthetic genome, the
-#                   comparisons with drop10_h1410 and of the backends, and one real replicate; at most 2 core-hours
+#   --test [PART..] create the folder of the run sample_test; submit the unit tests with a synthetic genome, the
+#                   comparisons with drop10_h1410 and of the backends, and one real replicate; at most 2 core-hours.
+#                   PART is one of unit, synthetic, cotton_only, backends and sample; without it all of them
 #   --submit RUN    after the review: create the output folder and submit one job per replicate, one per pair,
 #                   and the jobs final and report
 # Every job has a hard time limit (dsub -T, seconds). A job starts only when the jobs it needs have succeeded.
@@ -13,7 +14,7 @@ python="$(awk '$1 == "snaphic:" {print $2}' "$root/config/hc04_a01_d300m.yaml")/
 mode="${1:-}" run="${2:-}"
 case "$mode $#" in
     "--dry-run 2" | "--submit 2") ;;
-    "--test 1") run=sample_test ;;
+    "--test "*) run=sample_test parts=" ${*:2} " ;;
     "--on-node 2")      # part of the tests, run from the clone in the output folder
         export PYTHONDONTWRITEBYTECODE=1
         cd "$root"
@@ -26,11 +27,11 @@ case "$mode $#" in
         other=0
         pytest existing "not test_submission_chains_the_stages and not test_submitted_probe_command_runs_here" \
             test/benchmark_p0/test_{hc04_a01,hc04_a01_rerun,depth_support}.py > "$root/../logs/existing_tests.log" 2>&1 &
-        pytest unit "not cotton_only and not backends" "$new" || other=$?
+        pytest unit "not cotton_only and not backends and not synthetic" "$new" || other=$?
         wait $! || other=$?
         tail -n 25 "$root/../logs/existing_tests.log"
         exit "$other" ;;
-    *) echo "Usage: $0 --dry-run RUN | --test | --submit RUN" >&2; exit 2 ;;
+    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --submit RUN" >&2; exit 2 ;;
 esac
 
 # CPU and time limit of each kind of job. Limits hold for up to 150 Mb per pair; see docs/multispecies_background.md.
@@ -68,10 +69,12 @@ if [[ "$mode" != --dry-run ]]; then
 fi
 if [[ "$mode" == --test ]]; then
     script="$out/code/config/dsub_submit_multispecies_background.sh"
-    submit test_unit 4 740 "" "bash $script --on-node unit"
-    submit test_cotton_only 4 330 "" "bash $script --on-node cotton_only"
-    submit test_backends 4 330 "" "bash $script --on-node backends"
-    submit test_sample 4 400 "" "$(stage sample HFFc6_bio1)"
+    for part in unit:360 synthetic:480 cotton_only:330 backends:330 sample:300; do
+        name="${part%:*}" command="bash $script --on-node ${part%:*}"
+        [[ "$parts" == "  " || "$parts" == *" $name "* ]] || continue
+        [[ "$name" != sample ]] || command="$(stage sample HFFc6_bio1)"
+        submit "test_$name" 4 "${part#*:}" "" "$command"
+    done
     exit
 fi
 declare -A sample_job=()
