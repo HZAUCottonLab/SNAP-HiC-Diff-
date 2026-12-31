@@ -154,7 +154,31 @@ def near_peaks(points, peaks, tolerance):
 
 
 def average_precision(labels, scores):
-    """Area under the precision-recall curve as a step sum; tied scores enter together."""
+    """Step sum of the precision-recall curve over the unique scores, as average_precision_score of scikit-learn.
+
+    A group of tied scores enters as one threshold: sum of (recall_g - recall_(g-1)) * precision_g. Infinite scores are
+    ordinary values here, so all boundaries without a call (-inf) are one last group and their file order cannot matter.
+    """
+    labels, scores = np.asarray(labels, bool), np.asarray(scores, float)
+    if labels.shape != scores.shape or labels.ndim != 1:
+        raise ValueError("labels and scores must be two vectors of one length")
+    if np.isnan(scores).any():
+        raise ValueError("average precision needs scores without NaN")
+    if not labels.any():
+        return np.nan
+    order = np.argsort(-scores, kind="stable")
+    labels, scores = labels[order], scores[order]
+    last = np.append(np.flatnonzero(scores[1:] != scores[:-1]), len(scores) - 1)
+    hits = np.cumsum(labels)[last]
+    precision, recall = hits / (last + 1), hits / labels.sum()
+    return float((np.diff(np.append(0, recall)) * precision).sum())
+
+
+def average_precision_legacy(labels, scores):
+    """The formula up to contract v1.2.1, kept unchanged as a control for A1_auprc_legacy; never judged.
+
+    It pools finite ties only: -inf minus -inf is NaN, so boundaries without a call are ranked one by one in file order.
+    """
     labels, scores = np.asarray(labels, bool), np.asarray(scores, float)
     if not labels.any():
         return np.nan
@@ -178,7 +202,8 @@ def cobound_auprc(baseline, calls, ctcf, rad21, tolerance=None):
             near = (group["point_bp"] - baseline["point_bp"].iloc[index]).abs() <= tolerance
             if near.any():
                 scores[index] = group.loc[near, "score"].max()
-    return {"auprc": average_precision(truth, scores), "prevalence": float(truth.mean()) if len(truth) else np.nan,
+    return {"auprc": average_precision(truth, scores), "auprc_legacy": average_precision_legacy(truth, scores),
+            "prevalence": float(truth.mean()) if len(truth) else np.nan,
             "n": len(baseline)}
 
 

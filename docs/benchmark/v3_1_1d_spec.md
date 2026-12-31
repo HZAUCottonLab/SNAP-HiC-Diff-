@@ -1,6 +1,6 @@
 # SNAP-HiC-Diff v3.1 设计规格：纯 1D 打分、近端缺口屏蔽、零对照定标门槛
 
-- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1 修订（2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 6.2、8.2 和 8.4 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
+- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1 和 1.2.2 修订（均为 2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 5.1、5.3、6.2、8.2、8.4 和 8.7 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
 - 前一版：`docs/benchmark/ebmg_gls_peak_caller_spec.md`（v3）。本文没有写到的部分沿用 v3。
 - 标记：**[规定]** 实现必须照做；**[推导]** 由几何或现有常数得出；**[已曝光]** 来自 v1.1.6 确认归档，只能解释原因，不能当作确认证据；**[暂定]** 可以在写明的时间点设定一次。
 
@@ -184,6 +184,14 @@ null 的 top_200 中，近缺口调用从 22 降到 1。若改为 1–5 个 bin 
 
 候选表不得按 $t^*$ 截断。`cobound_auprc` 给没有候选峰的边界记 $-\infty$，截断会直接压低 AUPRC；`operating_sets` 的 equal-FPR 门槛也要用到全部候选峰。
 
+**同分并列 [规定，1.2.2]**。A1_auprc 按唯一分数逐组累加，与 scikit-learn 的 `average_precision_score` 相同：
+
+$$\mathrm{AP}=\sum_g (R_g-R_{g-1})\,P_g$$
+
+$g$ 从高分到低分遍历唯一分数，$R_g$ 和 $P_g$ 是取到第 $g$ 组为止的召回率和精确率。同分的边界一次性整组计入；没有候选峰的边界都是 $-\infty$，合为最后一组。因此结果与边界在文件中的先后无关。分数为 NaN 时报错。
+
+1.2.1 及以前的公式只合并有限的同分值。两个 $-\infty$ 相减得到 NaN，代码因此把未命中的边界逐个排名，次序就是坐标次序。旧公式原样保留为 `A1_auprc_legacy`，与 A1_auprc 并列报告，不参与判定。所有 A1_auprc 门槛和配对 bootstrap 只用新公式。
+
 **top_K 的对称性 [规定]**。包括 v3.1 在内，所有工具的 top_K 都从 `called_default` 行取。`metrics_evaluator.py::operating_sets()` 不改动，也不为 v3.1 开单独路径。默认调用少于 K 个时按现有 `shortage_rule` 报告实际数量，不补足。只给一个工具放宽 top_K 的来源，会让它在其他工具受默认门槛约束时独享更长的候选表。
 
 因此改变 $t^*$ 不影响 A1_auprc、equal-FPR 和位点 FDR 的输入，但可以缩短 top_K；仍在 top_K 中的调用次序不变。
@@ -223,7 +231,7 @@ $$
 - $\alpha$ 是同条件重复之间的**经验调用率**，不是 FDR，也不保证新样本对低于 0.005。人类只有 3 个 tuning 对；棉花登记了 6 个，但名单尚未确定（6.1 节）。
 - 参数与门槛来自同一批 tuning 对，所以拟合内的调用率偏乐观。`fit-null` 必须另做留一对检验：去掉第 $j$ 对，重新拟合参数和门槛，再报告第 $j$ 对的调用率。该结果只报告，不用于重选 $\alpha$。
 - 物种、实验方法、D*、IS 尺度或 `location_source` 不同时，不得借用 $t^*$。调用时必须给出查询的样本、样本登记表和 D*；任何一项不匹配就报错退出，**不得退回 1.5**，也不输出没有定标的调用。
-- 实验方法不同只有一个例外 [规定，1.2.1]：`fit-null` 给出已登记的 `--cross-protocol-waiver <编号>` 和 `--target-protocol`。不给编号时照旧报错。目前只登记了 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，只用于门 U2（8.4 节）。物种、D*、IS 尺度和 `location_source` 没有豁免。
+- 实验方法不同只有一个例外 [规定，1.2.1]：`fit-null` 给出已登记的 `--cross-protocol-waiver <编号>` 和 `--target-protocol`。不给编号时照旧报错。编号、物种、tuning 方法和目标方法写死在 `ebmg_v31_caller.py` 的 `WAIVERS` 中；编号未登记、物种不符或方向颠倒都报错，读取零参数时再查一次 [规定，1.2.2]。目前只登记了 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，只用于门 U2（8.4 节）。物种、D*、IS 尺度和 `location_source` 没有豁免。
 - HCT116 null 在 v3_1d 下的 equal-FPR 门槛为 3.096（0.005）和 4.077（0.001）[已曝光]。实现者不得用这两个值核对或调整 $t^*$。
 - 随目标率下降，$t^*$ 不得下降，调用集合必须逐级包含。
 
@@ -341,7 +349,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 - **`locus_fdr.py`**：**不改动**。`load_pair` 读取 20 kb 表的全部行，从不读取 `called_default`；这一隔离写入契约并由单元测试锁定。v3 与 v3.1 的零参数文件不同，现有的 `null_params_sha256` 身份检查已经拒绝混用，这一点也由测试锁定。`dense-ebmg` 读不了 v3.1 的参数文件；v3.1 的 S6 支持属于 v3.2。
 - **`metrics_evaluator.py`**：**不改动**（5.1 节）。
 
-## 8. 预注册验证方案（契约 1.2.1）
+## 8. 预注册验证方案（契约 1.2.2）
 
 ### 8.1 曝光账目
 
@@ -372,7 +380,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 | 编号 | 检查 | 通过条件 |
 |---|---|---|
 | R1 | 不变量 | 每个保留峰与 v3_1d 的位置和方向相同，$\lvert\Delta z\rvert\le10^{-9}$；每个消失的峰都有排除原因 |
-| R2 | A1_auprc | 每折 ≥ v2 + 0.03，且 ≥ v3_1d − 0.02 |
+| R2 | A1_auprc（5.1 节的并列公式，三个找峰器都重算） | 每折 ≥ v2 + 0.03，且 ≥ v3_1d − 0.02；同时报告 `A1_auprc_legacy` |
 | R3 | equal-FPR 0.001 调用数 | 每折 ≥ v2 的 2.5 倍（v3_1d 为 2.85 和 3.01 倍） |
 | R4 | HCT116 null 默认调用率 | 点估计 ≤ 0.010，即 $2\alpha$；同时报告精确点估计（调用数和分母）与 95% CI（v2 为 0.0124，v3 为 0.0451） |
 | R5 | E4 | 默认调用、top_200 和 equal-FPR 0.005 在两折与 null 中，五个主层的观察/期望 95% 下限均 ≤ 1.5；两个范围都要满足 |
@@ -415,6 +423,7 @@ E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定�
 - **深度口径**：`per_chrom`，只计 chr2 的顺式接触。抽稀后只用顺式接触重新做 ICE。
 - **辅助臂隔离 [规定]**：两臂的目录、作业链和零参数都分开。辅助臂的样本对 QC 未通过或 ICE 不收敛时，写 `aux_status.json`，`status` 为 `qc_blocked`，并附原始报错和 QC 数值。它不得中止、改变或作废主臂的 `verdict.tsv`。
 - **跨方法豁免 [规定]**：编号 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，允许用 in situ Hi-C 的 tuning 对给 Dilution Hi-C 的查询定标，只用于门 U2。豁免是否成立由数据检验：UT 两个重复与查询同方法，它们的默认调用率超过 0.010 时门 U2 不通过。CHESS 的参考对（`G1E-ER4_midG1`）同样是 in situ，也在豁免范围内。
+- **留出矩阵 [规定，1.2.2]**：抽稀或均衡失败、来源或深度不符、20 kb 上 ICE 不收敛时，本臂报错停止，不记为“不可判定”。使用前用 `cis_depth.verify_matched` 核对。
 - **tuning 单元**：`fit-null` 要求每个 `exclusion_unit` 只用一次，所以三对分别登记为 `G1E-ER4_earlyG1`、`G1E-ER4_midG1` 和 `G1E-ER4_lateG1`。这偏离了“细胞系加基因型”的单元定义：三对的文库不同，但来自同一细胞系和同一研究，不是独立细胞系。因此 $t_j$ 之间的差异可能低估无关样本之间的差异。
 - **零参数的其他要求不变**：同深度，只用 chr2 拟合；不得含任何 CTCF-AID 文库，不得借用人类参数；任何一对未通过 `pair_qc.py` 时，该臂不能运行。
 - **限制**：单条染色体约有 9,000 个 20 kb 单位，$k_j$ 约为 45，5 Mb 区块约 36 个，所以区间会比全基因组宽。结论只写作“在 chr2 上确认”，不外推为全基因组结果。差异检出只在一个生物学重复中判定，第二个重复在主臂中只用于留出 ATA。mm10 的 `G1_sequence` 只取 UCSC gap 表，没有扫描 FASTA 中的 N；背景只含 chr2 和 3 个样本对，Meltron 输入标为探索性。
@@ -428,7 +437,7 @@ E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定�
 | v2（主要） | `call_rep1` 的 A1_auprc ≥ v2 + 0.03；null（UT 两个重复）默认调用率点估计 ≤ 0.010，并报告 95% CI；E4 同 R5；top_200 ATA 配对差值 95% 下限 ≥ −0.03（单折）。没有足够边界或留出得分时记为“不可判定”，不算通过 |
 | `cooltools_delta_BS`（必须报告） | 给出 A1_auprc、equal-FPR 0.001 与 0.005 调用数、top_200 ATA 的配对差值和 95% CI。某项 CI 下限 > 0 才能声称该项更好 |
 
-对 `cooltools_delta_BS` 不能预设 v3.1 会赢。已曝光数据中它的 A1_auprc 更高（0.711/0.692 对 0.664/0.644），equal-FPR 0.005 的调用也更多（11,672/9,447 对 6,385/5,776）；equal-FPR 0.001 时两折互有胜负（5,286/3,698 对 4,979/4,214）。若 U2 重复这一结果，论文必须写明 v3.1 的检出能力不高于这条简单基线，其价值限于已定标的默认调用。缩小这一差距是 v3.2 的任务，不得在 v3.1 中为此改动寻峰下限或方差尺度。
+对 `cooltools_delta_BS` 不能预设 v3.1 会赢。已曝光数据中它的 A1_auprc 更高（0.711/0.692 对 0.664/0.644，均为旧公式的值，即 `A1_auprc_legacy`），equal-FPR 0.005 的调用也更多（11,672/9,447 对 6,385/5,776）；equal-FPR 0.001 时两折互有胜负（5,286/3,698 对 4,979/4,214）。若 U2 重复这一结果，论文必须写明 v3.1 的检出能力不高于这条简单基线，其价值限于已定标的默认调用。缩小这一差距是 v3.2 的任务，不得在 v3.1 中为此改动寻峰下限或方差尺度。
 
 ### 8.5 替换 v2 的条件
 
@@ -436,9 +445,23 @@ R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把�
 
 ### 8.6 契约条目
 
-正式条目（当前为 1.2.1）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
+正式条目（当前为 1.2.2）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
 
 果蝇的回归检查只报告结果，不设通过条件，因为目前没有同方法、已拟合的果蝇零参数。
+
+### 8.7 契约 1.2.2：开跑前的修订
+
+跨模型审计查的是代码和合成数据测试。批准时没有任何 v3.1 零参数、调用表或判定。
+
+| 项目 | 修订 |
+|---|---|
+| A1_auprc | 改用同分并列公式，并列报告 `A1_auprc_legacy`（5.1 节） |
+| CHESS 参考对 | 门 U2 的代码原先误取 `G1E-ER4_earlyG1`，改为登记的 `G1E-ER4_midG1` |
+| 深度匹配 | `cis_depth.py` 先查深度比再均衡，`depth.json` 最后写入；失败时不留 `depth.json` 和 `.mcool`。留出矩阵失败会使本臂停止 |
+| 豁免登记 | 只接受已登记的编号、物种和方向（5.3 节） |
+| 资源 | 门 U2 四个 cell 各用 12 核，合计 48 核；门 R 三个、U1 两个 cell 各用 16 核。两个 shell 驱动脚本提交的作业都按每核 5000 MB 申请内存。`--dry-run` 只在计算节点运行 |
+
+v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较。门 A 和门 B 依据这些值得出的判定没有重算。输出目录名和豁免编号不变，仍带 `v1_2_1`。
 
 ## 9. 实现与测试计划
 
@@ -450,12 +473,14 @@ R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把�
 | `scripts/pair_qc.py`（新） | 6.2 节的指标、上限与排除表接口；不导入任何找峰器 |
 | `scripts/call_is_change_loci.py` | 增加 `v3_1_1d` 分支与新列；v2 和 v3 分支不动 |
 | `scripts/benchmark/adapters/snap_adapter.py` | 读取 v3.1 列、`called_default` 和合格单位 |
-| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.1 |
+| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.2 |
+| `scripts/benchmark/metrics_evaluator.py` | 1.2.2：`average_precision` 合并全部同分组，旧公式留作 `average_precision_legacy`；`operating_sets()` 不动 |
+| `scripts/benchmark/cis_depth.py` | 1.2.2：先查深度比再均衡，新增 `verify_matched` |
 | `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_1/` |
 | `scripts/benchmark/v31_u2_mouse.py`、`v31_u2_mouse.sh`（新） | 门 U2 的两臂，写入 `outputs/v3_1_u2_mouse_v1_2_1/`；`--dry-run` 只检查元数据 |
 | `config/mouse_u2_tuning_null_pairs.tsv`（新）、`config/benchmark_sample_units.tsv` | G1E-ER4 的 3 个 tuning 对和 8 个新文库 |
 
-不改：`scripts/ebmg_gls_caller.py`、`scripts/boundary_strength_state.py`、`scripts/is_change_detection.py`、`scripts/locus_fdr.py`、`scripts/benchmark/metrics_evaluator.py`。
+不改：`scripts/ebmg_gls_caller.py`、`scripts/boundary_strength_state.py`、`scripts/is_change_detection.py`、`scripts/locus_fdr.py`。
 
 v3.1 目前只能从命令行运行。Snakemake 流程（`rules/is_change.smk`）和热图来源检查不接受 `v3_1_1d`，会报错退出；等 v3.1 通过门 R 后再接入。
 

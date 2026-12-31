@@ -171,7 +171,7 @@ def test_r_submit_sends_one_job_and_leaves_the_u1_chain_free(frozen, tmp_path):
     result = run("r-submit")
     assert result.returncode == 0, result.stderr
     sent = (tmp_path / "dsub.args").read_text().split("\n")[:-1]
-    assert sent[-3:] == ["bash", f"{root}/code/scripts/benchmark/v31_human.sh", "R"] and "cpu=48" in sent and "-D" not in sent
+    assert sent[-3:] == ["bash", f"{root}/code/scripts/benchmark/v31_human.sh", "R"] and "cpu=48,mem=240000MB" in sent and "-D" not in sent
     assert sent[sent.index("-o") + 1] == f"{root}/logs/R_gate_%J.out" and sent[sent.index("-e") + 1] == f"{root}/logs/R_gate_%J.err"
     assert (root / "gate_R.job.tsv").read_text() == "R_gate\t4242\n" and not (root / "chain.tsv").exists()
     assert run("r-submit").returncode == 2
@@ -269,6 +269,19 @@ def test_commands_match_the_command_lines_they_call(name, tmp_path, monkeypatch)
         assert args.target_depth == v31.TARGETS[name] and args.chrom == v31.CHROMS and args.tools == ["SNAP-HiC-Diff"]
     outputs = [str(part) for split in gate.queries for part in v31.call_command(gate, split) if "is_change_loci.tsv" in str(part)]
     assert outputs and all(path.startswith(str(gate.out)) for path in outputs)
+
+
+@pytest.mark.parametrize("name", ["R", "U1"])
+def test_evaluation_stops_without_finished_matched_matrices(name, tmp_path):
+    gate = v31.Gate(name, tmp_path / "p/outputs/new", tmp_path / "p/outputs/archive")
+    with pytest.raises(ValueError, match=r"ERROR\[MATCHED_DEPTH\]"):
+        v31.evaluate(gate, 1)
+    assert not (gate.out / "evaluation").exists()
+
+
+def test_the_cells_of_a_gate_job_fit_its_cores():
+    assert max(map(len, v31.QUERIES.values())) * v31.TOOL_CPUS <= v31.GATE_CPUS
+    assert f"\nGATE_CPUS={v31.GATE_CPUS}" in (REPO / "scripts/benchmark/v31_human.sh").read_text()
 
 
 def test_the_driver_uses_the_pairs_of_the_contract():

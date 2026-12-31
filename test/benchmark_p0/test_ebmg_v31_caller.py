@@ -341,38 +341,65 @@ def test_an_outlier_or_unchecked_pair_leaves_no_parameter_file(project, monkeypa
     assert not (project / "never.json").exists()
 
 
-WAIVER = "TEST_HIC_TO_DILUTION"
+WAIVER = "U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1"
+IN_SITU, DILUTION = "in situ Hi-C", "Dilution Hi-C"
 
 
-def test_another_protocol_needs_a_registered_waiver(project):
-    for extra, message in ((("--target-protocol", "Dilution Hi-C"), r"NULL_MISMATCH.*protocol.*Hi-C.*Dilution Hi-C"),
-                           (("--target-protocol", "Dilution Hi-C", "--cross-protocol-waiver", " "), "id of a registered waiver"),
-                           (("--cross-protocol-waiver", WAIVER), "nothing to waive")):
-        with pytest.raises(ValueError, match=message):
-            fit_null(project, "never.json", "qc.json", *extra)
+def units_table(project, path, species="mouse", tuning=IN_SITU, query=DILUTION):
+    units = pd.read_csv(project / "units.tsv", sep="\t", dtype=str, keep_default_na=False)
+    units["species"], units["protocol"] = species, np.where(units["exclusion_unit"].eq("Q"), query, tuning)
+    units.to_csv(path, sep="\t", index=False)
+    return path
+
+
+def waived(target=DILUTION, waiver=WAIVER):
+    return "--target-protocol", target, "--cross-protocol-waiver", waiver
+
+
+@pytest.mark.parametrize("units, extra, message", [
+    ({}, ("--target-protocol", DILUTION), r"NULL_MISMATCH.*protocol.*in situ Hi-C.*Dilution Hi-C"),
+    ({}, waived(waiver=" "), r"ERROR\[WAIVER\].*not the id of a registered waiver"),
+    ({}, waived(waiver="U2_ANY_TO_ANY"), r"ERROR\[WAIVER\].*not the id of a registered waiver"),
+    ({}, waived(waiver=WAIVER.lower()), r"ERROR\[WAIVER\].*not the id of a registered waiver"),
+    ({}, ("--cross-protocol-waiver", WAIVER), "nothing to waive"),
+    ({}, waived(target="Micro-C"), r"ERROR\[WAIVER\].*admits"),
+    ({"tuning": DILUTION, "query": IN_SITU}, waived(target=IN_SITU), r"ERROR\[WAIVER\].*admits"),       # reversed
+    ({"tuning": "Hi-C"}, waived(), r"ERROR\[WAIVER\].*admits"),
+    ({"species": "human"}, waived(), r"ERROR\[WAIVER\].*admits")])
+def test_only_a_registered_waiver_in_its_own_direction_is_admitted(project, tmp_path, units, extra, message):
+    with pytest.raises(ValueError, match=message):
+        fit_null(project, "never.json", "qc.json", "--sample-units", units_table(project, tmp_path / "units.tsv", **units), *extra)
     assert not (project / "never.json").exists()
+
+
+def test_without_a_waiver_the_record_names_one_protocol(project):
     plain = json.loads((project / "null.json").read_text())
     assert plain["cross_protocol_waiver"] is None and plain["tuning_protocols"] == ["Hi-C"] and plain["target_protocol"] == "Hi-C"
 
 
-def test_a_waiver_admits_exactly_the_named_protocol_and_is_recorded(project, tmp_path, monkeypatch):
-    units = pd.read_csv(project / "units.tsv", sep="\t", dtype=str, keep_default_na=False)
-    units.loc[units["exclusion_unit"].eq("Q"), "protocol"] = "Dilution Hi-C"
-    units.to_csv(tmp_path / "dilution.tsv", sep="\t", index=False)
-    query = {"sample-units": tmp_path / "dilution.tsv"}
-    with pytest.raises(ValueError, match="NULL_MISMATCH.*protocol"):         # strict without a waiver
-        call(monkeypatch, project, tmp_path / "strict", **query)
-    fit_null(project, "waived.json", "qc.json", "--target-protocol", "Dilution Hi-C", "--cross-protocol-waiver", WAIVER)
-    null, plain = (json.loads((project / name).read_text()) for name in ("waived.json", "null.json"))
-    expected = {"cross_protocol_waiver": WAIVER, "tuning_protocols": ["Hi-C"], "target_protocol": "Dilution Hi-C"}
+def test_the_registered_waiver_is_recorded_and_admits_only_its_target(project, tmp_path, monkeypatch):
+    units = units_table(project, tmp_path / "units.tsv")
+    fit_null(project, tmp_path / "waived.json", "qc.json", "--sample-units", units, *waived())
+    fit_null(project, tmp_path / "strict.json", "qc.json", "--sample-units", units)
+    null, plain = (json.loads(path.read_text()) for path in (tmp_path / "waived.json", project / "null.json"))
+    expected = {"cross_protocol_waiver": WAIVER, "tuning_protocols": [IN_SITU], "target_protocol": DILUTION}
     assert {name: null[name] for name in expected} == expected
     for name in ("default_call", "params"):                                  # only the scope changes
         assert json.dumps(null[name]) == json.dumps(plain[name])
-    out = call(monkeypatch, project, tmp_path / "waived", **query, **{"null-params-json": project / "waived.json"})
+    with pytest.raises(ValueError, match="NULL_MISMATCH.*protocol"):         # strict without a waiver
+        call(monkeypatch, project, tmp_path / "strict", **{"sample-units": units, "null-params-json": tmp_path / "strict.json"})
+    out = call(monkeypatch, project, tmp_path / "waived", **{"sample-units": units, "null-params-json": tmp_path / "waived.json"})
     report = json.loads((out / "x_is_change_loci.ebmg.json").read_text())
     assert {name: report[name] for name in expected} == expected
+    third = units_table(project, tmp_path / "third.tsv", query="Micro-C")
     with pytest.raises(ValueError, match="NULL_MISMATCH.*protocol"):         # the waiver does not admit a third protocol
-        call(monkeypatch, project, tmp_path / "other", **{"null-params-json": project / "waived.json"})
+        call(monkeypatch, project, tmp_path / "other", **{"sample-units": third, "null-params-json": tmp_path / "waived.json"})
+    for change, message in (({"cross_protocol_waiver": "OTHER"}, r"ERROR\[WAIVER\]"), ({"cross_protocol_waiver": None}, "NULL_MISMATCH"),
+                            ({"tuning_protocols": ["Micro-C"]}, r"ERROR\[WAIVER\]"), ({"tuning_protocols": []}, "which protocols"),
+                            ({"target_protocol": IN_SITU}, "which protocols")):
+        (tmp_path / "edited.json").write_text(json.dumps({**null, **change}))
+        with pytest.raises(ValueError, match=message):
+            v31.load_null_params(tmp_path / "edited.json")
 
 
 def test_an_edited_threshold_is_refused(project, tmp_path):

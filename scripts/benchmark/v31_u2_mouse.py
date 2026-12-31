@@ -35,7 +35,8 @@ PROJECT = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff")
 DEFAULT_ROOT = PROJECT / "outputs/v3_1_u2_mouse_v1_2_1"
 DATA = PROJECT / "data/benchmarks/u2_mouse_nora2017_reps"
 ANNOTATION = PROJECT / "data/benchmark_external/mm10"
-CHROM, SEED, TOOL_SEED, TOOL_CPUS = "chr2", 20261228, 11, 16
+CHROM, SEED, TOOL_SEED = "chr2", 20261228, 11
+GATE_CPUS, TOOL_CPUS = 48, 12          # cores of the gate job; four cells run side by side
 CHROMS = [CHROM]
 RESOLUTIONS = (4000, 10000, 20000)
 WAIVER, TARGET_PROTOCOL = "U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1", "Dilution Hi-C"
@@ -46,6 +47,7 @@ PEAKS = {"CTCF": "4DNFI28QA1RF.bed", "RAD21": "4DNFIIN8X1PC.bed"}
 MM10 = ("gap.txt.gz", "cytoBand.txt.gz", "mm10-blacklist.v2.bed.gz")
 TUNING = {f"G1E-ER4_{phase}_bio1_bio2": (f"G1E-ER4_{phase}_bio1", f"G1E-ER4_{phase}_bio2")
           for phase in ("earlyG1", "midG1", "lateG1")}
+CHESS_PAIR = TUNING["G1E-ER4_midG1_bio1_bio2"]       # external null pair of the CHESS thresholds
 UT, AUXIN, NAME = "mESC_CTCF_UT_bio", "mESC_CTCF_auxin2d_bio", "mESC_CTCF_UT_vs_auxin2d"
 REPLICATES = {"call_rep1": (UT + "1", AUXIN + "1"), "call_rep2": (UT + "2", AUXIN + "2")}
 SHALLOW = AUXIN + "2"
@@ -136,7 +138,7 @@ def chrom_depths(summary, chrom=CHROM):
 def check_design(depths):
     """The depths, samples and waiver of this file against the data, the contract and the two sample tables."""
     from benchmark.contract import load_contract
-    from ebmg_v31_caller import sample_kind
+    from ebmg_v31_caller import WAIVERS, sample_kind
     from knn_background import read_sample_units
     from locus_fdr import read_null_pairs
     rules, units = load_contract()["v3_1_validation"]["gate_U2"], REPO / "config/benchmark_sample_units.tsv"
@@ -150,8 +152,12 @@ def check_design(depths):
             raise ValueError(f"{name} differs from the contract")
         if sample_kind(units, sorted({s for pair in plan.queries.values() for s in pair}))["protocol"] != TARGET_PROTOCOL:
             raise ValueError(f"the queries of {name} are not {TARGET_PROTOCOL}")
-    if rules["chromosomes"] != CHROMS or rules["cross_protocol_waiver"]["id"] != WAIVER:
+    waiver = rules["cross_protocol_waiver"]
+    registered = {"species": waiver["species"], "tuning_protocols": [waiver["from"]], "target_protocol": waiver["to"]}
+    if rules["chromosomes"] != CHROMS or waiver["id"] != WAIVER or WAIVERS.get(WAIVER) != registered:
         raise ValueError("chromosome or waiver differ from the contract")
+    if TUNING.get(rules["chess_reference_pair"]) != CHESS_PAIR:
+        raise ValueError("the CHESS reference pair differs from the contract")
     pairs = read_null_pairs(REPO / rules["null_pairs_table"], read_sample_units(units))
     if {row.pair_id: (row.sample_a, row.sample_b) for row in pairs.itertuples()} != TUNING:
         raise ValueError("the tuning pairs differ from the registered table")
@@ -242,8 +248,7 @@ def harness_split(split):
 
 
 def chess_reference(arm):
-    pair = next(iter(TUNING.values()))
-    return arm.out / f"chess_reference/tables/CHESS.reference.{pair[0]}_vs_{pair[1]}.null.tsv"
+    return arm.out / f"chess_reference/tables/CHESS.reference.{CHESS_PAIR[0]}_vs_{CHESS_PAIR[1]}.null.tsv"
 
 
 def cell_command(arm, split, group, commit):
@@ -267,6 +272,13 @@ def matched_command(pair, out, target, arm):
 
 def holdout_pair(arm):
     return next(pair for split, pair in REPLICATES.items() if split != arm.plan.call)
+
+
+def check_holdout(arm):
+    """Stop unless the held-out matrices are finished, at their depth, from the other replicate, and converged where ATA reads them."""
+    from benchmark.cis_depth import verify_matched
+    return verify_matched(arm.out / "holdout", target=HOLDOUT_TARGET, chroms=CHROMS, inputs=map(arm.raw, holdout_pair(arm)),
+                          converged_at=20000)
 
 
 # ── steps ────────────────────────────────────────────────────────────────────
@@ -305,13 +317,16 @@ def caller(arm):
 
 
 def cells(arm):
-    """Tools that fail are recorded in their own cell. Only v3.1, v2 and cooltools_delta_BS have to succeed."""
+    """Tools that fail are recorded in their own cell. The held-out matrices, v3.1, v2 and cooltools_delta_BS have to succeed."""
     from benchmark import schema
-    commit, logs, pair = v31.clean_commit(), arm.out / "logs", next(iter(TUNING.values()))
+    commit, logs, pair = v31.clean_commit(), arm.out / "logs", CHESS_PAIR
     reference = arm.out / "chess_reference"
     matched = {"holdout": matched_command(holdout_pair(arm), arm.out / "holdout", HOLDOUT_TARGET, arm),
                "chess_matched": matched_command(pair, reference / "matched", arm.plan.target, arm)}
     failed = v31.run_all(matched, logs, tolerate=True)
+    if "holdout" in failed:
+        raise SystemExit(f"the held-out matrices failed, see {logs / 'holdout.log'}")
+    check_holdout(arm)
     if "chess_matched" not in failed:
         v31.run_all({"chess_reference": [
             sys.executable, REPO / "scripts/benchmark/adapters/chess_adapter.py", "--mcool-a", reference / "matched/A.mcool",
@@ -434,6 +449,7 @@ def evaluate(arm, workers):
     from benchmark.resampling import block_labels
     contract, plan, folder, checks = load_contract(), arm.plan, arm.out / "evaluation", []
     rules, tolerance = contract["v3_1_validation"], contract["output_schema"]["matching"]["primary_tolerance_bp"]
+    check_holdout(arm)
     folder.mkdir()
     sizes = {c: int(n) for c, n in pd.read_csv(arm.out / "chrom.sizes", sep="\t", header=None).itertuples(index=False)}
     word = lambda passed: "pass" if passed else "fail"
@@ -460,10 +476,12 @@ def evaluate(arm, workers):
     truth = me.near_peaks(base, peaks["CTCF"], tolerance) & me.near_peaks(base, peaks["RAD21"], tolerance)
     score = {t: boundary_scores(base, calls[t, plan.call], tolerance) for t in tools}
     auprc = {t: me.average_precision(truth, score[t]) for t in tools}
+    legacy = {t: me.average_precision_legacy(truth, score[t]) for t in tools}         # shown beside it, never judged
     enough = int(truth.sum()) >= rules["gate_U2"]["min_cobound_boundaries"]
     blocks = block_labels(base["chrom"], base["point_bp"], sizes)
     note("A1_auprc", word(auprc[V31] >= auprc[V2] + 0.03) if enough else "undecidable", boundaries=len(base), cobound=int(truth.sum()),
-         v3_1=auprc[V31], v2=auprc[V2], difference=auprc_difference(truth, score[V31], score[V2], blocks) if truth.any() else None)
+         v3_1=auprc[V31], v2=auprc[V2], A1_auprc_legacy={t: legacy[t] for t in (V31, V2, BS)},
+         difference=auprc_difference(truth, score[V31], score[V2], blocks) if truth.any() else None)
 
     # Null call rate of the untreated replicates; it is also the empirical check of the waiver
     result = v31.null_call_rate(calls[V31, plan.null], units[V31, plan.null], sizes, rules["null_call_rate"]["max"])
@@ -478,8 +496,7 @@ def evaluate(arm, workers):
         jobs.append((arm, split, sizes, points, {"v3_1": units[V31, split], "v3_1d": v31.v3_units(arm, split, sizes)}))
         counts = json.loads(Path(f"{arm.loci(split).with_suffix('')}.ebmg.json").read_text())["units"]
         note("retention", "report", judged=False, split=split, **counts)
-    held_out = all((arm.out / f"holdout/{side}.mcool").is_file() for side in "AB") and (arm.out / "holdout/depth.json").is_file()
-    scored = [t for t in tools if len(top[t])] if held_out else []
+    scored = [t for t in tools if len(top[t])]
     with ProcessPoolExecutor(workers) as pool:
         pending = {t: pool.submit(ata_job, (arm, t, top[t])) for t in scored}
         gaps = v31.judge_gaps(pd.concat(list(pool.map(gap_job, jobs)), ignore_index=True))
@@ -500,7 +517,7 @@ def evaluate(arm, workers):
         return v31.two_fold([[ata[one]], [ata[other]]], sizes) if one in ata and other in ata else None
     result = ata_difference(V31, V2)
     note("top_200_ATA", word(result["ci_low"] >= -0.03) if result else "undecidable", held_out=list(holdout_pair(arm)),
-         held_out_cis=HOLDOUT_TARGET, **(result or {"reason": "no held-out matrices or no scored call in v3.1 or v2"}))
+         held_out_cis=HOLDOUT_TARGET, **(result or {"reason": "no scored call in v3.1 or v2"}))
 
     # The comparison with the plain delta-BS baseline is always reported; better means a lower bound above 0
     versus = {"A1_auprc": auprc_difference(truth, score[V31], score[BS], blocks) if enough else None,
@@ -512,7 +529,8 @@ def evaluate(arm, workers):
         note(f"versus_{BS}.{name}", "undecidable" if result is None else "better" if result["ci_low"] > 0 else
              "worse" if result["ci_high"] < 0 else "no difference shown", judged=False, **(result or {}))
 
-    rows = [{"arm": arm.name, "tool": t, "A1_auprc": auprc[t] if enough else np.nan, "cobound": int(truth.sum()),
+    rows = [{"arm": arm.name, "tool": t, "A1_auprc": auprc[t] if enough else np.nan,
+             "A1_auprc_legacy": legacy[t] if enough else np.nan, "cobound": int(truth.sum()),
              "default_calls": int(calls[t, plan.call]["called_default"].sum()),
              "null_default_calls": int(calls[t, plan.null]["called_default"].sum()), "null_units": len(units[t, plan.null]),
              **{f"equal_fpr_{x}_calls": len(equal[t, x]) if np.isfinite(threshold[t, x]) else np.nan for x in (0.001, 0.005)},

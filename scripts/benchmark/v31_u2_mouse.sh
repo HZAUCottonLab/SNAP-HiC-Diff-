@@ -1,8 +1,9 @@
 #!/bin/bash
 # Gate U2 of caller v3.1 on mouse replicates (chr2); see v31_u2_mouse.py.
 #
-#   dry-run     check files, depths, tables and contract and print the plan; reads no matrix (the login node has killed it, so use a compute node)
 #   freeze      login node: export the committed code, write its provenance and set up one folder per arm
+#   dry-submit  login node: submit the dry run of the frozen copy as one job of 4 cores
+#   dry-run     compute node: check files, depths, tables and contract and print the plan; reads no matrix (submitted by dry-submit)
 #   chain       login node: submit the jobs of both arms. The two chains share no dependency
 #   manifest ARM, gate ARM, aux-gate, guard NAME COMMAND..., status      the jobs themselves (submitted by chain)
 #
@@ -19,6 +20,8 @@ if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.."
 ROOT=${ROOT:-$PROJECT/outputs/v3_1_u2_mouse_v1_2_1}
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
 AUX=aux_lowdepth
+MB_PER_CORE=5000      # the arm queue ends a job above 5 GB per core, so a job asks for exactly what its cores allow
+GATE_CPUS=48          # four cells of TOOL_CPUS = 12 side by side, see v31_u2_mouse.py
 SHARED="G1E-ER4_earlyG1_bio1 G1E-ER4_earlyG1_bio2 G1E-ER4_midG1_bio1 G1E-ER4_midG1_bio2 G1E-ER4_lateG1_bio1 G1E-ER4_lateG1_bio2 mESC_CTCF_UT_bio1 mESC_CTCF_UT_bio2"
 
 samples() { case "$1" in primary_deep) echo "$SHARED mESC_CTCF_auxin2d_bio1" ;; "$AUX") echo "$SHARED mESC_CTCF_auxin2d_bio2" ;; esac; }
@@ -92,7 +95,7 @@ guard() {     # guard NAME COMMAND...
 
 submit() {    # submit NAME CORES DEPENDENCY SCRIPT ARGS...; prints the job id and adds it to chain.tsv
   local name=$1 cpu=$2 after=$3 id; shift 3
-  id=$(dsub -n "v31_U2_$name" -q arm -aa -R "cpu=$cpu" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
+  id=$(dsub -n "v31_U2_$name" -q arm -aa -R "cpu=$cpu,mem=$((cpu * MB_PER_CORE))MB" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
   [ -n "$id" ] || { echo "submit failed: $name" >&2; exit 1; }
   printf '%s\t%s\n' "$name" "$id" | tee -a "$ROOT/chain.tsv" >&2; echo "$id"
 }
@@ -115,9 +118,9 @@ chain_arm() { # chain_arm ARM PREFIX STATE: with STATE=ENDED every command runs 
   last=$(job background 8 "$(after $state "$last")" "$D/run.sh" SNAPENV background.py human)
   last=$(job meltron 2 "$(after $state "$last")" "$D/snapjob.sh" gate_b_human tune t_u2.txt 8 make)
   if [ "$state" = ENDED ]; then
-    last=$(submit "${p}_gate" 48 "$(after $state "$last")" "$SELF" aux-gate)
+    last=$(submit "${p}_gate" $GATE_CPUS "$(after $state "$last")" "$SELF" aux-gate)
     submit "${p}_status" 1 "$(after $state "$last")" "$SELF" status > /dev/null
-  else submit "${p}_gate" 48 "$(after $state "$last")" "$SELF" gate "$arm" > /dev/null; fi
+  else submit "${p}_gate" $GATE_CPUS "$(after $state "$last")" "$SELF" gate "$arm" > /dev/null; fi
 }
 
 chain() {
@@ -128,7 +131,10 @@ chain() {
 }
 
 case "${1:-}" in
-  dry-run) source "$ARCHIVE/driver/env.sh"; exec "$SNAPENV/bin/python" "$STEP" --dry-run --root "$ROOT" ;;
+  dry-submit)
+    [ -d "$ROOT/logs" ] || { echo "run freeze first" >&2; exit 2; }
+    dsub -n v31_U2_dry_run -q arm -aa -R "cpu=4,mem=$((4 * MB_PER_CORE))MB" -o "$ROOT/logs/dry_run_%J.out" -e "$ROOT/logs/dry_run_%J.err" bash "$SELF" dry-run ;;
+  dry-run) compute_only; source "$ARCHIVE/driver/env.sh"; exec "$SNAPENV/bin/python" "$STEP" --dry-run --root "$ROOT" ;;
   freeze) freeze ;;
   chain) chain ;;
   manifest) compute_only; export MAXJOBS=2 GATE=gate_b_human; exec bash "$ROOT/$2/driver/snap.sh" main t_manifest.txt ;;
@@ -136,5 +142,5 @@ case "${1:-}" in
   aux-gate) compute_only; source "$ROOT/$AUX/driver/env.sh"; steps "$AUX" guard ;;
   guard) compute_only; source "$ROOT/$AUX/driver/env.sh"; shift; guard "$@" ;;
   status) source "$ROOT/$AUX/driver/env.sh"; "$SNAPENV/bin/python" "$STEP" status "$AUX" --root "$ROOT" ;;
-  *) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

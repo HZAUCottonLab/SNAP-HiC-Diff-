@@ -32,7 +32,7 @@ submit() {
     while read -r uri; do [ -e "$uri" ] || { echo "$name.tsv names the missing $uri" >&2; exit 3; }; done \
       < <(awk -F'\t' 'NR > 1 {print $2}' "$out/repo/data/$name.tsv")
   done
-  dsub -n v31_pytest -q arm -aa -R cpu=16 -o "$out/job_%J.out" -e "$out/job_%J.err" bash "$out/repo/test/run_full_pytest.sh" run
+  dsub -n v31_pytest -q arm -aa -R "cpu=16,mem=80000MB" -o "$out/job_%J.out" -e "$out/job_%J.err" bash "$out/repo/test/run_full_pytest.sh" run
 }
 
 run_all() {

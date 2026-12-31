@@ -80,11 +80,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_2_1():
+def test_the_contract_and_the_specification_are_both_v1_2_2():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.1"
-    assert "- 版本：1.2.1" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.2"
+    assert "- 版本：1.2.2" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -241,7 +241,9 @@ def test_the_mouse_tuning_table_and_waiver_are_those_of_gate_u2(rows):
     table = read_null_pairs(REPO / gate["null_pairs_table"], kb.read_sample_units(TABLE))
     assert list(table["pair_id"]) == gate["null_parameters_from"] and set(table["role"]) == {"tuning"}
     assert sorted(table["unit"]) == sorted(gate["tuning_units"]["exclusion_units"])
-    waiver, arms = gate["cross_protocol_waiver"], gate["arms"]
+    waiver = gate["cross_protocol_waiver"]
+    arms = {name: arm for name, arm in gate["arms"].items() if isinstance(arm, dict)}      # the rest are its reasons in words
+    assert set(arms) == {"primary_deep", "aux_lowdepth"}
     queries = {s for arm in arms.values() for pair in arm["queries"].values() for s in pair}
     assert {rows[s]["protocol"] for s in (*table["sample_a"], *table["sample_b"])} == {waiver["from"]} == {"in situ Hi-C"}
     assert {rows[s]["protocol"] for s in queries} == {waiver["to"]} == {"Dilution Hi-C"}
@@ -258,6 +260,19 @@ def test_v1_2_1_was_ratified_before_any_v31_result():
     assert qc["contact_metric"] == "ice_balanced" and "null" in qc["enforced_on"]
     balanced = [own[1] for own in qc["audit"]["decay_log2_raw_to_balanced"].values()]
     assert len(balanced) == 4 and max(balanced) == 0.5820 <= qc["limits"]["max_decay_log2"]
+
+
+def test_v1_2_2_was_ratified_before_any_v31_result():
+    record, plan = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_2"], CONTRACT["v3_1_validation"]
+    assert "e1125" in record["approver"] and "no null_params.v3_1.json" in record["state_when_ratified"]
+    assert "主判据改为无坐标偏倚的同分并列平均精度并保留历史旧列对照" in record["decisions_verbatim"][0]
+    assert "v1.2.2" in plan["status"]
+
+
+def test_the_contract_and_the_code_register_the_same_waiver():
+    from ebmg_v31_caller import WAIVERS
+    own = CONTRACT["v3_1_validation"]["gate_U2"]["cross_protocol_waiver"]
+    assert WAIVERS == {own["id"]: {"species": own["species"], "tuning_protocols": [own["from"]], "target_protocol": own["to"]}}
 
 
 def test_the_contract_screen_matches_the_configuration():

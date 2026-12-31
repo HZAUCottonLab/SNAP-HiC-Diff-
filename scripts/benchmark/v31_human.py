@@ -28,6 +28,7 @@ OUTPUTS = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs")
 DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_1"
 STOPPED_ROOT = OUTPUTS / "v3_1_human"       # job 43881009 under contract v1.2.0; kept as it is
 CHROMS = [f"chr{n}" for n in range(1, 23) if n != 19]          # contract v3_confirmation.gate_B
+GATE_CPUS = 48                              # cores of the gate job; up to three cells of TOOL_CPUS run side by side
 SCALES, TOOL_SEED, TOOL_CPUS = (25, 50, 75, 100, 125), 11, 16
 FILES = {"GM12878": "GM12878.4DNES3JX38V5", "IMR90": "IMR90.4DNES1ZEJNRU", "HFFc6": "HFFc6.4DNES2R6PUEK",
          "HCT116_RAD21_UT": "HCT116_RAD21_UT.4DNES3QAGOZZ", "HCT116_RAD21_IAA6h": "HCT116_RAD21_IAA6h.4DNESJV9TH8Q",
@@ -326,9 +327,13 @@ def cell_path(gate, split, tool, suffix, track="unified_20kb"):
     return folder / "calls" / schema.file_name(name, comparison, own, track, suffix)
 
 
+def matched_folder(gate, split):
+    """Gate R reads the matched matrices of the archive, gate U1 its own."""
+    return (gate.old / f"runs/{split}/main" if gate.name == "R" else gate.out / "runs" / split) / "matched"
+
+
 def matrix(gate, split, label, resolution=20000):
-    folder = gate.old / f"runs/{split}/main" if gate.name == "R" else gate.out / "runs" / split
-    return f"{folder}/matched/{label}.mcool::resolutions/{resolution}"
+    return f"{matched_folder(gate, split)}/{label}.mcool::resolutions/{resolution}"
 
 
 def gap_job(job):
@@ -365,19 +370,23 @@ def ata_values(path):
 
 
 def auprc(gate, split, tool, sizes):
+    """A1 of one fold: auprc is judged, auprc_legacy is shown beside it."""
     from benchmark import metrics_evaluator as me, schema
     peaks = {n: schema.read_bed(next(gate.external.glob(f"HCT116_{n}.*.narrowPeak.gz"))) for n in ("CTCF", "RAD21")}
     peaks = {n: p[p["chrom"].isin(sizes)] for n, p in peaks.items()}
     table = pd.read_csv(gate.old / f"runs/{split}/main/calls/shared/insulation.A.20000.100000.tsv", sep="\t")
     table = table[table["is_boundary_100000"].astype(bool) & table["chrom"].isin(sizes)].reset_index(drop=True)
     calls = schema.read_table(cell_path(gate, split, tool, "boundary.tsv"), "boundary")
-    return me.cobound_auprc(table.assign(point_bp=table["start"] + 10000), calls, peaks["CTCF"], peaks["RAD21"])["auprc"]
+    return me.cobound_auprc(table.assign(point_bp=table["start"] + 10000), calls, peaks["CTCF"], peaks["RAD21"])
 
 
 def evaluate(gate, workers):
     from benchmark import metrics_evaluator as me, schema
+    from benchmark.cis_depth import verify_matched
     from benchmark.contract import load_contract
     folder, rules = gate.out / "evaluation", load_contract()["v3_1_validation"]
+    for split, samples in gate.queries.items():        # held-out ATA and gap tiers read these; a failed preparation stops here
+        verify_matched(matched_folder(gate, split), target=TARGETS[gate.name], chroms=CHROMS, inputs=map(gate.raw, samples))
     folder.mkdir()
     limit, checks = rules["null_call_rate"]["max"], []
     sizes = {c: int(n) for c, n in pd.read_csv(gate.out / "chrom.sizes", sep="\t", header=None).itertuples(index=False)}
@@ -414,8 +423,10 @@ def evaluate(gate, workers):
             both = ("is_change_loci.tsv", "preliminary.tsv")
             result = compare_peaks(peaks(V3, *both), peaks(V31, *both), peaks(V31, "is_change_loci.tsv.excluded_peaks.tsv"))
             note("R1", split, word(result.pop("pass")), **result)
-            score = {tool: auprc(gate, split, tool, sizes) for tool in (V31, V3, V2)}
-            note("R2", split, word(score[V31] >= score[V2] + 0.03 and score[V31] >= score[V3] - 0.02), **score)
+            found = {tool: auprc(gate, split, tool, sizes) for tool in (V31, V3, V2)}
+            score = {tool: own["auprc"] for tool, own in found.items()}
+            note("R2", split, word(score[V31] >= score[V2] + 0.03 and score[V31] >= score[V3] - 0.02), **score,
+                 A1_auprc_legacy={tool: own["auprc_legacy"] for tool, own in found.items()})
             found = {tool: len(me.operating_sets(boundary(split, tool), threshold=threshold[tool, 0.001])["equal_fpr"][0])
                      for tool in (V31, V3, V2)}
             decidable = np.isfinite(threshold[V31, 0.001]) and np.isfinite(threshold[V2, 0.001])

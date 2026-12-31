@@ -49,6 +49,20 @@ def test_the_arms_are_those_of_the_contract():
     assert u2.PEAKS == {name: own["file"] for name, own in RULES["peaks"].items()}
 
 
+def test_the_chess_reference_is_the_pair_of_the_contract(tmp_path):
+    assert RULES["chess_reference_pair"] == "G1E-ER4_midG1_bio1_bio2"
+    assert u2.CHESS_PAIR == u2.TUNING[RULES["chess_reference_pair"]] == ("G1E-ER4_midG1_bio1", "G1E-ER4_midG1_bio2")
+    for name in u2.ARMS:
+        assert u2.chess_reference(u2.Arm(name, tmp_path)).name == "CHESS.reference.G1E-ER4_midG1_bio1_vs_G1E-ER4_midG1_bio2.null.tsv"
+
+
+def test_the_cells_of_the_gate_job_fit_its_cores():
+    arm = u2.Arm("primary_deep", "/none")
+    side_by_side = [u2.cell_command(arm, split, group, "abc") for split in arm.queries for group in ("main", "v2")]
+    assert sum(int(value(command, "--cpus")) for command in side_by_side) <= u2.GATE_CPUS
+    assert f"\nGATE_CPUS={u2.GATE_CPUS} " in (REPO / "scripts/benchmark/v31_u2_mouse.sh").read_text()
+
+
 @pytest.mark.parametrize("kept", ["v3_1_human", "confirm_v1_1_6"])
 def test_folders_that_are_only_read_are_refused(tmp_path, kept):
     with pytest.raises(ValueError, match="only read"):
@@ -194,6 +208,27 @@ def test_a_pair_that_fails_qc_stops_before_fit_and_calls(tmp_path, monkeypatch, 
     assert sorted(ran) == ["qc_null", "qc_tuning"]
 
 
+@pytest.mark.parametrize("name", TARGETS)
+@pytest.mark.parametrize("failed, error, message", [
+    (["holdout"], SystemExit, "held-out matrices failed, see .*holdout.log"),
+    (["holdout", "chess_matched"], SystemExit, "held-out matrices failed"),
+    ([], ValueError, r"ERROR\[MATCHED_DEPTH\].*holdout.*lacks depth.json")])       # ended well, but wrote nothing
+def test_failed_held_out_matrices_stop_the_arm_before_any_cell(tmp_path, monkeypatch, name, failed, error, message):
+    arm, ran = u2.Arm(name, tmp_path), []
+
+    def fake(commands, folder, tolerate=False):
+        ran.append(sorted(commands))
+        return failed
+    monkeypatch.setattr(v31, "clean_commit", lambda: "c" * 40)
+    monkeypatch.setattr(v31, "run_all", fake)
+    with pytest.raises(error, match=message):
+        u2.cells(arm)
+    assert ran == [["chess_matched", "holdout"]]
+    with pytest.raises(ValueError, match=r"ERROR\[MATCHED_DEPTH\].*holdout"):
+        u2.evaluate(arm, 1)
+    assert not (arm.out / "evaluation").exists()
+
+
 def test_boundary_scores_rank_as_the_evaluator_does():
     rng = np.random.default_rng(5)
     own = lambda n: pd.DataFrame({"chrom": "chr2", "point_bp": rng.integers(0, 3_000_000, n) // 20000 * 20000 + 10000})
@@ -297,6 +332,11 @@ def test_the_two_chains_share_no_dependency_and_only_the_auxiliary_one_is_guarde
     jobs = [line.split("\t") for line in sent.read_text().splitlines()]
     assert len(jobs) == len(ids) == 25 + 26 and ids["name"].is_unique
     names = dict(zip(ids["id"], ids["name"]))
+    asked = {name: job[job.index("-R") + 1] for job, name in zip(jobs, ids["name"])}
+    assert asked["P_gate"] == asked["A_gate"] == "cpu=48,mem=240000MB"
+    for wanted in asked.values():
+        cpu, memory = map(int, re.fullmatch(r"cpu=(\d+),mem=(\d+)MB", wanted).groups())
+        assert memory == 5000 * cpu
     for job, name in zip(jobs, ids["name"]):
         wanted = re.findall(r"(\d+)=(\w+)", job[job.index("-D") + 1]) if "-D" in job else []
         command = job[job.index("bash") + 1:]
@@ -313,7 +353,14 @@ def test_the_two_chains_share_no_dependency_and_only_the_auxiliary_one_is_guarde
     assert run("chain").returncode == 2 and len(sent.read_text().splitlines()) == len(jobs)
 
 
-@pytest.mark.parametrize("step", [("manifest", "primary_deep"), ("gate", "primary_deep"), ("aux-gate",), ("guard", "x", "true")])
+def test_the_dry_run_goes_to_a_compute_node(shell):
+    root, sent, run = shell
+    assert run("dry-submit").returncode == 0
+    job, = [line.split("\t") for line in sent.read_text().splitlines()]
+    assert job[job.index("-R") + 1] == "cpu=4,mem=20000MB" and job[-1] == "dry-run" and not (root / "chain.tsv").exists()
+
+
+@pytest.mark.parametrize("step", [("dry-run",), ("manifest", "primary_deep"), ("gate", "primary_deep"), ("aux-gate",), ("guard", "x", "true")])
 def test_the_jobs_refuse_the_login_node(shell, step):
     result = shell[2](*step)
     assert result.returncode == 2 and "compute nodes only" in result.stderr

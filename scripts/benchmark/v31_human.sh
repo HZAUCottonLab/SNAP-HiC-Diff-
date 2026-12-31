@@ -17,6 +17,8 @@ if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.."
 ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_1}      # outputs/v3_1_human holds the stopped v1.2.0 run
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
 EXTERNAL=$(dirname "$(dirname "$ARCHIVE")")/data/benchmark_external/hg38      # as in v31_human.py
+MB_PER_CORE=5000      # the arm queue ends a job above 5 GB per core, so a job asks for exactly what its cores allow
+GATE_CPUS=48          # up to three cells of TOOL_CPUS = 16 side by side, see v31_human.py
 SAMPLES="GM12878_bio3 GM12878_bio5 IMR90_bio1 IMR90_bio2 HFFc6_bio1 HFFc6_bio2 K562_bio1 K562_bio2 HAP1_bio2 HAP1_bio3"
 
 freeze() {
@@ -77,7 +79,7 @@ gate() {      # the four steps; each stops the job when it fails
 
 submit() {    # submit NAME CORES DEPENDENCY SCRIPT ARGS...; prints the job id and adds it to $RECORD
   local name=$1 cpu=$2 after=$3 id; shift 3
-  id=$(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
+  id=$(dsub -n "v31_$name" -q arm -aa -R "cpu=$cpu,mem=$((cpu * MB_PER_CORE))MB" ${after:+-D "$after"} -o "$ROOT/logs/${name}_%J.out" -e "$ROOT/logs/${name}_%J.err" bash "$@" | sed -n 's/.*<\([0-9]*\)>.*/\1/p')
   [ -n "$id" ] || { echo "submit failed: $name" >&2; exit 1; }
   printf '%s\t%s\n' "$name" "$id" | tee -a "${RECORD:-$ROOT/chain.tsv}" >&2; echo "$id"
 }
@@ -87,7 +89,7 @@ r_submit() {  # has its own record, because u1-chain refuses an existing chain.t
   local RECORD=$ROOT/gate_R.job.tsv
   [ -d "$ROOT/driver" ] && [ ! -e "$RECORD" ] && [ ! -e "$ROOT/gate_R" ] || {
     echo "run freeze first; gate R is not submitted twice" >&2; exit 2; }
-  submit R_gate 48 "" "$ROOT/code/scripts/benchmark/v31_human.sh" R > /dev/null
+  submit R_gate $GATE_CPUS "" "$ROOT/code/scripts/benchmark/v31_human.sh" R > /dev/null
 }
 
 u1_chain() {
@@ -101,7 +103,7 @@ u1_chain() {
   local merged; merged=$(submit U1_is_merge 2 "$(ok "$metrics" "${is[@]}")" "$D/stage.sh" gate_b_human is 8)
   local pool; pool=$(submit U1_background 8 "$(ok "$merged")" "$D/run.sh" SNAPENV background.py human)
   local windows; windows=$(submit U1_meltron 2 "$(ok "$pool")" "$D/snapjob.sh" gate_b_human tune t_u1.txt 8 make)
-  submit U1_gate 48 "$(ok "$windows")" "$HERE/v31_human.sh" U1 > /dev/null
+  submit U1_gate $GATE_CPUS "$(ok "$windows")" "$HERE/v31_human.sh" U1 > /dev/null
 }
 
 case "${1:-}" in

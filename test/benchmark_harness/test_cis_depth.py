@@ -1,4 +1,7 @@
+import json
+
 import cooler
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -118,3 +121,59 @@ def test_a_library_is_thinned_identically_in_every_comparison(uneven, tmp_path):
         cis_depth.prepare_pair(*pair, tmp_path / name, chroms=["chr1"], target=target, scope="per_chrom")
     first, second = (pixels(f"{tmp_path}/{path}.mcool::resolutions/4000") for path in ("ab/A", "ba/B"))
     assert first.equals(second)
+
+
+# ── a failure leaves nothing that looks finished ─────────────────────────────
+
+def one_chromosome(genome, folder, **options):
+    return cis_depth.prepare_pair(genome, genome, folder, chroms=["chr1"], scope="per_chrom", **options)
+
+
+@pytest.mark.parametrize("broken, message", [("ratio", "ratio stays above"), ("balance", "balancing died")])
+def test_a_failed_pair_leaves_neither_a_record_nor_matrices(genome, tmp_path, monkeypatch, broken, message):
+    balanced = []
+
+    def balance(*args, **kwargs):
+        balanced.append(args)
+        raise RuntimeError("balancing died")
+    monkeypatch.setattr(cis_depth, "balance", balance)
+    if broken == "ratio":                       # the probabilities pass, but the thinned depths do not match
+        monkeypatch.setattr(cis_depth, "matching_probabilities", lambda *args: (1.0, 0.5))
+    with pytest.raises((ValueError, RuntimeError), match=message):
+        one_chromosome(genome, tmp_path)
+    assert len(balanced) == (broken == "balance")                              # the ratio is checked before balancing
+    assert not [p.name for p in tmp_path.iterdir() if "depth.json" in p.name or p.suffix in (".mcool", ".cool")]
+    with pytest.raises(ValueError, match=r"MATCHED_DEPTH.*lacks depth.json, A.mcool, B.mcool"):
+        cis_depth.verify_matched(tmp_path, target=None, chroms=["chr1"])
+
+
+@pytest.mark.parametrize("name", ["depth.json", "A.mcool", "B.mcool"])
+def test_an_older_result_is_neither_reused_nor_touched(genome, tmp_path, name):
+    (tmp_path / name).write_text("older")
+    with pytest.raises(FileExistsError, match="never overwritten"):
+        one_chromosome(genome, tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == [name] and (tmp_path / name).read_text() == "older"
+
+
+def test_a_matched_pair_is_verified_before_use(genome, tmp_path):
+    target = cis_depth.cis_contacts(genome, ["chr1"]) // 2
+    report = one_chromosome(genome, tmp_path, target=target)
+    good = dict(target=target, chroms=["chr1"], inputs=[genome, genome])
+    assert cis_depth.verify_matched(tmp_path, **good) == json.loads(json.dumps(report))
+    for change, message in (({"target": target + 1}, "made for"), ({"chroms": ["chr2"]}, "made for"),
+                            ({"inputs": [genome, "other"]}, "made from")):
+        with pytest.raises(ValueError, match=rf"ERROR\[MATCHED_DEPTH\].*{message}"):
+            cis_depth.verify_matched(tmp_path, **{**good, **change})
+    for state in (True, False):
+        with h5py.File(tmp_path / "B.mcool", "r+") as handle:
+            handle["resolutions/20000/bins/weight"].attrs["converged"] = state
+        with h5py.File(tmp_path / "A.mcool", "r+") as handle:
+            handle["resolutions/20000/bins/weight"].attrs["converged"] = True
+        if state:
+            cis_depth.verify_matched(tmp_path, **good, converged_at=20000)
+    with pytest.raises(ValueError, match=r"ERROR\[ICE_NOT_CONVERGED\].*B.mcool"):
+        cis_depth.verify_matched(tmp_path, **good, converged_at=20000)
+    record = tmp_path / "depth.json"
+    record.write_text(json.dumps({**report, "matched_ratio_on_chroms": 1.2}))
+    with pytest.raises(ValueError, match="depth ratio 1.2"):
+        cis_depth.verify_matched(tmp_path, **good)

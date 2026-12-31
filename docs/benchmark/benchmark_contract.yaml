@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.2.1
+  version: 1.2.2
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -28,6 +28,29 @@ contract:
         - "改用 ICE 均衡接触计算衰减差并将上限调至 0.65，修订契约后重提人类验证作业"
         - "深重复在二号染色体按一千三百五十四万接触主跑并登记跨方法豁免，浅重复单列低深度辅助验证，授权提交小鼠作业"
       affected_runs: gate R, U1 and U2 of v3.1 only; none had produced a result, so no table of v2, v3 or another tool is re-run
+    ratification_v1_2_2:
+      date: 2026-12-31
+      approver: owner (event e1125, task_e0c94c9c87fd)
+      state_when_ratified: >-
+        As for v1.2.1: no null_params.v3_1.json, call table or verdict.tsv of v3.1 existed, for human or for mouse, and no gate
+        job had been submitted under v1.2.1. The changes come from a cross-model audit of the code between commits
+        c095bf52a97c69ccba95d93a7d427685e1a29249 and f2ebe155a955708658899b292d426d9b9b3db383.
+      seen_when_ratified: the code, unit tests on synthetic data and the matrix-level quantities of v1.2.1; no v3.1 score or call
+      decisions_verbatim:
+        - "主判据改为无坐标偏倚的同分并列平均精度并保留历史旧列对照，同时修齐四处工程偏差后验证开跑"
+      changes:
+        A1: average precision pools every group of tied scores, -inf included; the earlier formula stays as A1_auprc_legacy
+        chess_reference: gate U2 uses G1E-ER4_midG1, as registered; the code had taken G1E-ER4_earlyG1
+        matched_depth: >-
+          cis_depth.py checks the depth ratio before it balances, writes depth.json last, and leaves no matrix after a failure.
+          Held-out matrices are verified before use, and their failure stops the arm.
+        waiver: ebmg_v31_caller.py admits registered ids only, each with its species and its direction
+        resources: parallel cells times threads stay within the cores of the job, and every job of the two shell drivers asks for 5000 MB per core
+      affected_runs: gates R, U1 and U2 of v3.1, not yet run
+      earlier_tables: >-
+        Every A1_auprc of the v1.1.6 archive, and the numbers quoted from it, follow the earlier formula, so they equal
+        A1_auprc_legacy and must not be set beside a new A1_auprc. Gate R computes v2, v3 1d_only and v3.1 anew with both formulas.
+        The A1 values and the verdicts of gates A and B that rest on them have not been recomputed.
   prior_exposure_disclosure: >-
     The boundary-strength direction rule (tau, delta) was derived after inspecting merged HCT116 RAD21,
     mESC CTCF and H1hESC/HFFc6 results. Those merged results are diagnostic, not confirmatory.
@@ -678,7 +701,7 @@ v3_confirmation:
       otherwise: gate_mode 1d_only (psi = 1)
 
 v3_1_validation:
-  status: locked in v1.2.0 and amended in v1.2.1, both approved by the owner before any v3.1 threshold or call existed on real data
+  status: locked in v1.2.0 and amended in v1.2.1 and v1.2.2, all approved by the owner before any v3.1 threshold or call existed on real data
   rule: rules, constants and pass conditions may not change after a v3.1 result has been read
   null_call_rate: {max: 0.010, statistic: point estimate, also_report: exact calls and units with the 95% interval of ata.bootstrap}
   retention:
@@ -779,13 +802,18 @@ v3_1_validation:
         the spread of t_j may understate the spread between unrelated samples.
     cross_protocol_waiver:
       id: U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1
+      species: mouse
       from: in situ Hi-C       # tuning pairs
       to: Dilution Hi-C        # query and null pair
       scope: gate_U2 only, both arms, and only the protocol; species, depth and location_source still have to match
       default: without --cross-protocol-waiver, fit-null stops on a protocol mismatch
+      registry: >-
+        WAIVERS in scripts/ebmg_v31_caller.py lists id, species, tuning protocol and target protocol. Any other id, species
+        or direction is refused, by fit-null and again when the null parameters are read.
       recorded: [cross_protocol_waiver, tuning_protocols, target_protocol]     # in null_params.v3_1.json and in every report of the caller
       empirical_check: null_call_rate of mESC_CTCF_UT bio1 against bio2, which has the protocol of the query; above 0.010 the gate fails
       also_covers: the CHESS reference pair G1E-ER4_midG1
+    chess_reference_pair: G1E-ER4_midG1_bio1_bio2
     arms:
       primary_deep:
         target_cis: 13537913        # chr2, exact minimum of the 9 deep matrices (G1E-ER4_midG1_bio1)
@@ -814,6 +842,9 @@ v3_1_validation:
     disclosure: the direction rule was derived after merged mESC CTCF Hi-C had been seen; no v3 or v3.1 result on these replicates exists
     checks: ["A1_auprc of call_rep1 >= v2 + 0.03", null_call_rate on the untreated replicates, R5, "top_200 ATA as in R7, one fold"]
     undecidable: a check without enough boundaries or without a held-out score is undecidable; the gate then does not pass
+    held_out_matrices: >-
+      Required. A pair that was not finished, has another source or depth, or whose 20 kb balancing did not converge stops the arm;
+      it is an error, not an undecidable check.
     G1_sequence: the UCSC gap table of mm10 alone; no scan of the FASTA for N runs, unlike gate R
     background: chr2 only, three pairs, global-null screen; the Meltron input is labelled exploratory
     must_report: paired differences from cooltools_delta_BS in A1_auprc, equal_fpr 0.001 and 0.005 calls and top_200 ATA, with 95% CI
@@ -971,7 +1002,17 @@ endpoints:
       fail_if: "lower 95% bound of Obs/Exp > 1.5 in any gap tier"
       direction: lower is better, reported beside callable fraction
   auxiliary:
-    - {id: A1, metric: AUPRC of CTCF and RAD21 co-bound baseline boundaries, truth: proxy, baseline: positive prevalence}
+    - id: A1
+      metric: AUPRC of CTCF and RAD21 co-bound baseline boundaries
+      truth: proxy
+      baseline: positive prevalence
+      estimator: >-
+        A1_auprc = sum over unique scores g, from high to low, of (recall_g - recall_(g-1)) * precision_g, as in
+        sklearn.metrics.average_precision_score. Tied boundaries form one group; those without a call score -inf and are the
+        last group. NaN is refused. Every threshold on A1_auprc and every paired bootstrap uses this estimator.
+      legacy: >-
+        A1_auprc_legacy is the formula up to v1.2.1. It pooled finite ties only and ranked the -inf boundaries one by one in
+        coordinate order. It is reported beside A1_auprc and never judged.
     - {id: A2, metric: Hi-C versus Micro-C overlap divided by matched-random overlap}
     - {id: A3, metric: Jaccard with full depth under downsampling, paired_with: E1}
     - {id: A4, metric: rank of the deleted SF1 site}
@@ -1291,3 +1332,13 @@ changelog:
       Hi-C) serve the dilution Hi-C query under one registered waiver and as three cell-cycle phase units. Human gates write to
       outputs/v3_1_human_v1_2_1; outputs/v3_1_human stays as the record of the stopped run. v2 stays the default. No constant of
       the caller and no call, threshold or score of v2, v3 or another tool changes.
+  - version: 1.2.2
+    date: 2026-12-31
+    approved_by: owner, by dispatch of task_e0c94c9c87fd
+    note: >-
+      Amends the evaluation before any v3.1 null parameters, call table or verdict existed; see
+      contract.amendment_policy.ratification_v1_2_2. A1_auprc pools all tied scores, so the order of boundaries without a call no
+      longer matters, and A1_auprc_legacy keeps the earlier formula beside it. Four repairs of the code: the CHESS reference
+      pair of gate U2, the order of checking and writing in cis_depth.py with verified held-out matrices, a closed registry of
+      waivers, and jobs that ask for the cores and memory they use. No constant of the caller, no pass condition and no call,
+      threshold or score of any tool changes. Output folders and the waiver keep their names. v2 stays the default.

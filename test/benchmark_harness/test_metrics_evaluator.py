@@ -93,6 +93,41 @@ def test_average_precision_matches_scikit_learn_with_ties():
         assert metrics.average_precision(labels, scores) == pytest.approx(average_precision_score(labels, scores))
 
 
+def test_average_precision_equals_the_legacy_formula_without_ties():
+    rng = np.random.default_rng(6)
+    for n in (5, 60, 2000):
+        labels, scores = rng.random(n) < 0.3, rng.permutation(n) / 7
+        labels[0] = True
+        assert abs(metrics.average_precision(labels, scores) - metrics.average_precision_legacy(labels, scores)) < 1e-15
+
+
+def test_boundaries_without_a_call_are_one_tied_group():
+    scores, orders = np.full(4, -np.inf), ([1, 1, 0, 0], [0, 0, 1, 1], [1, 0, 1, 0])
+    assert [metrics.average_precision(np.array(labels, bool), scores) for labels in orders] == [0.5, 0.5, 0.5]
+    legacy = [metrics.average_precision_legacy(np.array(labels, bool), scores) for labels in orders]
+    assert legacy[0] > legacy[2] > legacy[1]                                # the order of the file decided
+
+
+@pytest.mark.parametrize("missed", [0, 25])
+def test_average_precision_does_not_depend_on_the_order_of_ties(missed):
+    rng = np.random.default_rng(7)
+    labels, scores = rng.random(80) < 0.4, rng.integers(0, 6, 80).astype(float)
+    scores[:missed] = -np.inf
+    first = metrics.average_precision(labels, scores)
+    for _ in range(20):
+        order = rng.permutation(80)
+        assert metrics.average_precision(labels[order], scores[order]) == first
+    groups = [scores >= value for value in np.unique(scores)[::-1]]           # the definition, group by group
+    recall = np.array([0, *(labels[g].sum() / labels.sum() for g in groups)])
+    assert first == pytest.approx(sum(np.diff(recall) * [labels[g].mean() for g in groups]), abs=1e-12)
+
+
+def test_average_precision_refuses_nan_and_needs_a_positive():
+    with pytest.raises(ValueError, match="without NaN"):
+        metrics.average_precision(np.array([True, False]), np.array([1.0, np.nan]))
+    assert np.isnan(metrics.average_precision(np.zeros(3, bool), np.arange(3.0)))
+
+
 def test_near_peaks_matches_brute_force_with_nested_peaks():
     rng = np.random.default_rng(2)
     start = rng.integers(0, 90_000, 30)
@@ -107,7 +142,7 @@ def test_cobound_auprc_and_top_k_enrichment():
     peaks = pd.DataFrame({"chrom": "chr1", "start": [0, 2_000_000], "end": [20000, 2_020_000]})
     ranked = calls([9, 8, 1, 1])
     result = metrics.cobound_auprc(baseline, ranked, peaks, peaks)
-    assert result == {"auprc": 1.0, "prevalence": 0.2, "n": 10}
+    assert result == {"auprc": 1.0, "auprc_legacy": 1.0, "prevalence": 0.2, "n": 10}
     units = pd.DataFrame({"chrom": "chr1", "start": np.arange(0, 20_000_000, 20000)}).assign(
         end=lambda frame: frame["start"] + 20000)
     enrichment = metrics.top_k_peak_enrichment(ranked, units, peaks, 2, SIZES)

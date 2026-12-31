@@ -9,7 +9,7 @@ v3.1 only removes peaks of v3: a kept one has the same position, direction and z
 blanked before the smoothing, because that moves the artificial edge instead of removing it. The mask
 reads the weights and insulation of the query alone, never a blacklist or any other evaluation track.
 
-Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.1.
+Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.2.
 """
 import argparse
 from dataclasses import asdict, dataclass, replace
@@ -35,6 +35,9 @@ MIN_NEAR_VALID = 0.80
 ALPHA = 0.005
 MIN_TUNING_PAIRS = 3
 MAX_THRESHOLD_RATIO = 1.35
+# The only waivers there are; the same as v3_1_validation.gate_U2.cross_protocol_waiver of the contract (tested).
+WAIVERS = {"U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1": {
+    "species": "mouse", "tuning_protocols": ["in situ Hi-C"], "target_protocol": "Dilution Hi-C"}}
 CORE, SHARE, FAR = "NEAR_GAP_CORE", "NEAR_GAP_SHARE", "FAR_FLANK"
 
 
@@ -265,6 +268,10 @@ def load_null_params(path):
         raise ValueError(f"{path} was fitted with other constants")
     if not record.get("exclusion_units") or not record.get("sample_ids"):
         raise ValueError(f"{path} does not say which samples it was fitted on")
+    match, own = record["match"], record.get("tuning_protocols")
+    if not own or len(own) != 1 or record.get("target_protocol") != match["protocol"]:
+        raise ValueError(f"{path} does not say which protocols it was fitted on and for")
+    target_kind({"species": match["species"], "protocol": own[0]}, match["protocol"], record.get("cross_protocol_waiver"))
     params = eg.NullParams(**record["params"])
     eg.check_params(params)
     default = record["default_call"]
@@ -309,8 +316,8 @@ def target_kind(tuning, target_protocol=None, waiver=None):
     A waiver names one other protocol of the same species. The query is still held to exactly that protocol
     by refuse_mismatch, so nothing else becomes admissible.
     """
-    if waiver is not None and not waiver.strip():
-        raise ValueError("--cross-protocol-waiver needs the id of a registered waiver")
+    if waiver is not None and waiver not in WAIVERS:
+        raise ValueError(f"ERROR[WAIVER] {waiver!r} is not the id of a registered waiver: {', '.join(WAIVERS)}")
     target = target_protocol or tuning["protocol"]
     if target != tuning["protocol"] and waiver is None:
         raise ValueError(f"ERROR[NULL_MISMATCH] protocol: tuning pairs {tuning['protocol']}, target {target}; "
@@ -318,6 +325,10 @@ def target_kind(tuning, target_protocol=None, waiver=None):
     if target == tuning["protocol"] and waiver is not None:
         raise ValueError(f"--cross-protocol-waiver {waiver} has nothing to waive: tuning pairs and target are both "
                          f"{target}; name the protocol of the query with --target-protocol")
+    if waiver is not None:
+        rule, found = WAIVERS[waiver], {"species": tuning["species"], "tuning_protocols": [tuning["protocol"]], "target_protocol": target}
+        if found != rule:
+            raise ValueError(f"ERROR[WAIVER] {waiver} admits {rule}, not {found}")
     return {**tuning, "protocol": target}
 
 

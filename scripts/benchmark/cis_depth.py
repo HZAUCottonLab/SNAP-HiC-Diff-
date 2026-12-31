@@ -11,6 +11,7 @@ Two scopes, limits in samples.depth_matching.scopes of the contract:
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import zlib
@@ -25,6 +26,7 @@ from benchmark.contract import load_contract
 from benchmark.runner import Limits, run_command
 
 CHUNK_PIXELS = 10_000_000
+RECORD = "depth.json"
 SCOPE_HELP = "default: per_chrom for one chromosome of a larger genome, genome_wide otherwise"
 
 
@@ -138,12 +140,20 @@ def balance(uri, log_path, limits=None, extra=()):
 
 def prepare_pair(uri_a, uri_b, out_dir, *, chroms=None, target=None, seed=11, resolutions=(4000, 20000),
                  limits=None, balance_options=(), scope="genome_wide"):
-    """Depth-matched, re-balanced .mcool files of A and B plus a JSON depth record."""
+    """Depth-matched, re-balanced .mcool files of A and B plus a JSON depth record.
+
+    depth.json is written last and by a rename, so it exists only when the depths match and every balancing step ended
+    well; read it through ``verify_matched``. A failure leaves neither depth.json nor a .mcool file.
+    """
     max_ratio = scope_limit(scope)
     if scope == "per_chrom" and len(set(chroms or [])) != 1:
         raise ValueError("per_chrom depth matching needs exactly one chromosome")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    raws, mcools = ({label: out_dir / f"{label}{suffix}" for label in "AB"} for suffix in (".raw.cool", ".mcool"))
+    present = [str(path) for path in (out_dir / RECORD, *mcools.values()) if path.exists()]
+    if present:
+        raise FileExistsError(f"matched matrices are never overwritten: {', '.join(present)}")
     uris = {"A": str(uri_a), "B": str(uri_b)}
     base = {label: cooler.Cooler(uri).binsize for label, uri in uris.items()}
     if set(base.values()) != {min(resolutions)}:
@@ -154,22 +164,59 @@ def prepare_pair(uri_a, uri_b, out_dir, *, chroms=None, target=None, seed=11, re
     report = {"depth_unit": "cis contacts", "depth_match_scope": scope, "max_ratio": max_ratio, "target": target,
               "seed": seed, "streams": streams, "chroms": list(chroms or []), "inputs": uris,
               "scope_cis_contacts": depth, "probability": kept, "output": {}, "commands": []}
-    for label in "AB":
-        raw = out_dir / f"{label}.raw.cool"
-        mcool = out_dir / f"{label}.mcool"
-        downsample_cis(uris[label], raw, kept[label], streams[label], chroms)
-        cooler.zoomify_cooler(str(raw), str(mcool), list(resolutions), chunksize=CHUNK_PIXELS)
-        for resolution in resolutions:
-            report["commands"].append(balance(f"{mcool}::resolutions/{resolution}", out_dir / "balance.log",
-                                              limits, balance_options))
-        report["output"][label] = {"mcool": str(mcool), "cis_contacts": cis_contacts(raw)}
-        raw.unlink()
-    matched = [report["output"][label]["cis_contacts"] for label in "AB"]
-    report["matched_ratio_on_chroms"] = max(matched) / max(1, min(matched))
-    (out_dir / "depth.json").write_text(json.dumps(report, indent=2) + "\n")
-    if scope == "per_chrom" and report["matched_ratio_on_chroms"] > max_ratio:
-        raise ValueError(f"cis depth ratio stays above {max_ratio} after thinning")
+    partial = out_dir / f".{RECORD}.partial"
+    try:
+        for label in "AB":
+            downsample_cis(uris[label], raws[label], kept[label], streams[label], chroms)
+            report["output"][label] = {"mcool": str(mcools[label]), "cis_contacts": cis_contacts(raws[label])}
+        matched = [report["output"][label]["cis_contacts"] for label in "AB"]
+        report["matched_ratio_on_chroms"] = max(matched) / max(1, min(matched))
+        if scope == "per_chrom" and report["matched_ratio_on_chroms"] > max_ratio:      # before any balanced matrix exists
+            raise ValueError(f"cis depth ratio stays above {max_ratio} after thinning")
+        for label in "AB":
+            cooler.zoomify_cooler(str(raws[label]), str(mcools[label]), list(resolutions), chunksize=CHUNK_PIXELS)
+            for resolution in resolutions:
+                report["commands"].append(balance(f"{mcools[label]}::resolutions/{resolution}", out_dir / "balance.log",
+                                                  limits, balance_options))
+        partial.write_text(json.dumps(report, indent=2) + "\n")
+        os.replace(partial, out_dir / RECORD)
+    except BaseException:
+        for path in (partial, *mcools.values()):       # this call made them; what was there before is refused above
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        for path in raws.values():
+            path.unlink(missing_ok=True)
     return report
+
+
+def verify_matched(folder, *, target, chroms, inputs=None, converged_at=None):
+    """The record of a finished ``prepare_pair``, or an error. Whoever reads matched matrices later calls this first.
+
+    ``inputs``: the two source URIs. ``converged_at``: a resolution at which ICE must have converged in both matrices.
+    """
+    folder = Path(folder)
+    absent = [name for name in (RECORD, "A.mcool", "B.mcool") if not (folder / name).is_file()]
+    if absent:
+        raise ValueError(f"ERROR[MATCHED_DEPTH] {folder} is not a finished matched pair, it lacks {', '.join(absent)}")
+    record = json.loads((folder / RECORD).read_text())
+    wrong = []
+    if record["target"] != target or set(record["chroms"]) != set(chroms):
+        wrong.append(f"made for {record['target']} contacts on {record['chroms']}")
+    if inputs is not None and record["inputs"] != dict(zip("AB", map(str, inputs))):
+        wrong.append(f"made from {record['inputs']}")
+    if set(record["output"]) != {"A", "B"}:
+        wrong.append("one side is missing")
+    if record["depth_match_scope"] == "per_chrom" and not record["matched_ratio_on_chroms"] <= scope_limit("per_chrom"):
+        wrong.append(f"depth ratio {record['matched_ratio_on_chroms']}")
+    if wrong:
+        raise ValueError(f"ERROR[MATCHED_DEPTH] {folder}: {'; '.join(wrong)}")
+    for label in "AB" if converged_at else "":
+        with cooler.Cooler(f"{folder}/{label}.mcool::resolutions/{converged_at}").open("r") as group:
+            state = group["bins"]["weight"].attrs["converged"] if "weight" in group["bins"] else False
+        if not np.all(state):
+            raise ValueError(f"ERROR[ICE_NOT_CONVERGED] {folder}/{label}.mcool at {converged_at} bp")
+    return record
 
 
 def main():
