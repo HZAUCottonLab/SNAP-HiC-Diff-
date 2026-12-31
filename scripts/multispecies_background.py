@@ -49,6 +49,37 @@ BINSIZE = 4000
 COLUMNS = ["pair_id", "species", "assembly", "chrom_sizes", "chroms", "enzyme", "independence_group",
            "sample_a", "input_a", "format_a", "sample_b", "input_b", "format_b"]
 COOLER_FORMATS, TEXT_FORMATS = ("cool", "mcool"), {"pairs": "4dn", "validpairs": "validpairs"}
+# The rule of the cotton contacts: both ends MAPQ >= 10, and one pair per position. Public text files may lack either.
+MIN_MAPQ = 10
+# Reads a pairs file and writes the pairs to keep. The mapping quality is found by the names in the header of a 4DN file
+# and in columns 11 and 12 of HiC-Pro. Like HiC-Pro, it takes sorted pairs with the same two positions as duplicates;
+# 4DN files had theirs removed by pairtools.
+TEXT_FILTER = r"""
+BEGIN { FS = OFS = "\t"; if (form == "validpairs") { q1 = 11; q2 = 12 } }
+/^#/ {
+    if ($0 ~ /^#columns:/) { n = split($0, name, /[ \t]+/); for (i = 2; i <= n; i++) { if (name[i] == "mapq1") q1 = i - 1
+                                                                                  if (name[i] == "mapq2") q2 = i - 1 } }
+    print; next
+}
+!q1 || !q2 || $q1 !~ /^[0-9]+$/ || $q2 !~ /^[0-9]+$/ { bad = "no mapping quality in line " NR; exit }
+{ seen++ }
+form == "validpairs" {
+    if ($2 != c1) { if ($2 in done) { bad = "not sorted at line " NR; exit } done[$2]; c1 = $2 }
+    else if ($3 + 0 < p1) { bad = "not sorted at line " NR; exit }
+    p1 = $3 + 0
+}
+$q1 < min || $q2 < min { low++; next }
+form == "validpairs" {
+    if ($2 == k1 && $3 == k2 && $5 == k3 && $6 == k4) { twice++; next }
+    k1 = $2; k2 = $3; k3 = $5; k4 = $6
+}
+{ print }
+END {
+    if (bad) { print bad > "/dev/stderr"; exit 3 }
+    printf "{\"min_mapq\": %d, \"pairs_read\": %.0f, \"below_min_mapq\": %.0f, \"duplicates\": %.0f}\n",
+        min, seen, low, twice > report
+}
+"""
 FINISHED = "finished"                       # a replicate of the finished cotton run, linked and not computed again
 FORMATS = (*COOLER_FORMATS, "hic", *TEXT_FORMATS, FINISHED)
 
@@ -265,8 +296,17 @@ def open_source(entry, sizes, work, threads):
         else:
             table = Path(work) / "chrom.sizes"
             table.write_text("".join(f"{chrom}\t{size}\n" for chrom, size in sizes.items()))
-            hictk("load", path, target, "--format", TEXT_FORMATS[form], "--chrom-sizes", table, "--bin-size", BINSIZE,
-                  "--drop-unknown-chroms", "--tmpdir", work, "--threads", max(2, threads))
+            load = ["hictk", "load", "-", target, "--format", TEXT_FORMATS[form], "--chrom-sizes", table, "--bin-size",
+                    BINSIZE, "--drop-unknown-chroms", "--transpose-lower-triangular-pixels", "--tmpdir", work,
+                    "--threads", max(2, threads)]
+            # gzip -cdf also passes a file on that is not compressed; pipefail makes a truncated file an error.
+            done = subprocess.run(
+                ["bash", "-c", 'set -o pipefail; gzip -cdf -- "$1" | LC_ALL=C awk -v form="$2" -v min="$3" '
+                 '-v report="$4" "$5" | "${@:6}"', "import", str(path), form, str(MIN_MAPQ),
+                 str(Path(work) / "text_filter.json"), TEXT_FILTER, *map(str, load)], capture_output=True, text=True)
+            if done.returncode:
+                # The first message is the cause; hictk goes on logging after it.
+                raise RuntimeError(f"import of {path} failed: {done.stderr[:400]} ... {done.stderr[-400:]}")
         if not is_cooler(str(target)):
             raise RuntimeError(f"hictk made no cooler of {path}")
         uris = dict.fromkeys(cooler.Cooler(str(target)).chromnames, str(target))
@@ -308,8 +348,10 @@ def import_sample(group, sample, threads):
         probability = thin_probability(genome, group.target)        # refuses a replicate below the density
         print(f"[INFO] {sample}: {genome} cis contacts, target {group.target}, keep {probability:.4f}", flush=True)
         names = [(group.source_names[c], c) for c in group.chroms]
+        filtered = Path(work) / "text_filter.json"
         files = [os.path.abspath(f) for f in source_files(entry, group.source_sizes)]
         atomic_json(dict(sample_id=sample, format=entry["format"],
+                         text_filter=json.loads(filtered.read_text()) if filtered.exists() else None,
                          source_bin_size=int(cooler.Cooler(uris[names[0][0]]).binsize),
                          files=[dict(path=f, size=os.stat(f).st_size, mtime_ns=os.stat(f).st_mtime_ns) for f in files],
                          genome_bp=sum(group.sizes.values()), genome_cis=genome, target_cis=group.target,

@@ -240,7 +240,8 @@ def contacts(seed, per_mb=170_000):
         parts.append(pd.DataFrame(dict(chrom1=chrom, pos1=np.minimum(a, b), chrom2=chrom, pos2=np.maximum(a, b))))
     trans = pd.DataFrame(dict(chrom1="1", pos1=random.integers(0, 6_000_000, 500), chrom2="2",
                               pos2=random.integers(0, 4_000_000, 500)))
-    return pd.concat([*parts, trans], ignore_index=True)
+    # One pair per position, sorted as HiC-Pro writes them.
+    return pd.concat([*parts, trans]).drop_duplicates().sort_values(["chrom1", "chrom2", "pos1", "pos2"], ignore_index=True)
 
 
 def write_cool(table, path, binsize, sizes=SIZES):
@@ -252,19 +253,34 @@ def write_cool(table, path, binsize, sizes=SIZES):
     cooler.create_cooler(str(path), bins, pixels, ordered=True, mode="a")
 
 
+def with_unwanted(table):
+    """The same pairs and, as in public files, ones with a low mapping quality at either end."""
+    low = table.iloc[::9]
+    parts = [table.assign(q1=10, q2=42), low.assign(q1=9, q2=42), low.assign(q1=42, q2=0)]
+    return pd.concat(parts).sort_values(["chrom1", "pos1", "chrom2", "pos2"], kind="stable")
+
+
 def write_pairs(table, path):
+    """Every third pair has its ends in the other order."""
+    table = with_unwanted(table).reset_index(drop=True)
+    turned = table.index % 3 == 0
+    table.loc[turned, ["chrom1", "pos1", "chrom2", "pos2"]] = table.loc[
+        turned, ["chrom2", "pos2", "chrom1", "pos1"]].to_numpy()
     with open(path, "w") as handle:
         handle.write("## pairs format v1.0\n#sorted: none\n" + "".join(f"#chromsize: {c} {s}\n" for c, s in SIZES.items())
-                     + "#columns: readID chr1 pos1 chr2 pos2 strand1 strand2\n")
+                     + "#columns: readID chr1 pos1 chr2 pos2 strand1 strand2 mapq1 mapq2\n")
         table.assign(name=".", pos1=table["pos1"] + 1, pos2=table["pos2"] + 1, s1="+", s2="-")[
-            ["name", "chrom1", "pos1", "chrom2", "pos2", "s1", "s2"]].to_csv(handle, sep="\t", index=False, header=False)
+            ["name", "chrom1", "pos1", "chrom2", "pos2", "s1", "s2", "q1", "q2"]].to_csv(handle, sep="\t", index=False, header=False)
     subprocess.run(["gzip", "-1", str(path)], check=True)
     return f"{path}.gz"
 
 
 def write_validpairs(table, path):
-    table.assign(name="r", pos1=table["pos1"] + 1, pos2=table["pos2"] + 1, s1="+", s2="-", size=300, f1="f", f2="f",
-                 q1=42, q2=42)[["name", "chrom1", "pos1", "s1", "chrom2", "pos2", "s2", "size", "f1", "f2", "q1", "q2"]
+    """Every seventh pair occurs twice, as in a file that HiC-Pro wrote without removing duplicates."""
+    table = with_unwanted(table).reset_index(drop=True)
+    table = pd.concat([table, table.iloc[::7]]).sort_index(kind="stable")
+    table.assign(name="r", pos1=table["pos1"] + 1, pos2=table["pos2"] + 1, s1="+", s2="-", size=300, f1="f", f2="f"
+                 )[["name", "chrom1", "pos1", "s1", "chrom2", "pos2", "s2", "size", "f1", "f2", "q1", "q2"]
                                ].to_csv(path, sep="\t", index=False, header=False)
     return str(path)
 
@@ -315,6 +331,11 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
         uris = ms.open_source(dict(raw=str(path), format=form), SIZES, work, 2)
         assert list(uris) == list(SIZES)
         seen[form] = cooler.Cooler(uris["1"]).binsize
+        if form in ms.TEXT_FORMATS:
+            kept = json.loads((work / "text_filter.json").read_text())
+            assert kept["min_mapq"] == 10 and kept["below_min_mapq"] >= 2 * len(table.iloc[::9])
+            assert (kept["duplicates"] > 0) == (form == "validpairs")
+            assert kept["pairs_read"] - kept["below_min_mapq"] - kept["duplicates"] == len(table)
         for chrom in ("1", "2"):
             found = cooler.Cooler(ms.extract(uris[chrom], chrom, work / f"{chrom}.raw.cool", f"chr{chrom}"))
             assert found.chromnames == [f"chr{chrom}"] and found.binsize == 4000
@@ -323,6 +344,13 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
     for form, name in (("cool", "5000.cool"), ("mcool", "five.mcool"), ("hic", "5000.hic")):
         with pytest.raises(ValueError, match="RESOLUTION"):
             ms.open_source(dict(raw=str(tmp_path / name), format=form), SIZES, tmp_path, 2)
+    good = Path(inputs["validpairs"]).read_text().splitlines(keepends=True)
+    faulty = dict(unsorted=[*good[1000:], *good[:1000]], quality=[line.rsplit("\t", 2)[0] + "\n" for line in good[:9]])
+    for (name, lines), problem in zip(faulty.items(), ("not sorted", "no mapping quality")):
+        (tmp_path / name).write_text("".join(lines))
+        (tmp_path / f"work_{name}").mkdir()
+        with pytest.raises(RuntimeError, match=problem):
+            ms.open_source(dict(raw=str(tmp_path / name), format="validpairs"), SIZES, tmp_path / f"work_{name}", 2)
     with pytest.raises(ValueError, match="another assembly"):
         ms.open_source(dict(raw=str(inputs["cool"]), format="cool"), {**SIZES, "2": 4_000_001}, tmp_path, 2)
     with pytest.raises(ValueError, match="lacks chromosomes"):
