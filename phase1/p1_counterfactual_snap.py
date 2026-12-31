@@ -101,7 +101,7 @@ def source(g,rep,n,own):
     return ins,cov,(a["counts"][:],a["w"][:],ix)
 
 
-def evidence(ch,oof):
+def evidence(ch,oof,needed):
     data = {}
     n = len(oof["L128/ins"])
     for s in CFG["train"]:
@@ -117,10 +117,14 @@ def evidence(ch,oof):
     require(np.nanstd(donors)>0,"zero replicate prediction variance")
     rng = np.random.default_rng(CFG["seed"]+CHROMS.index(ch))
     for s in LOAD_KEYS+EVAL:
+        # Advance the original chromosome RNG even for omitted cultivars.
+        if s not in CFG["train"]:
+            donor = rng.integers(len(donors),size=(n+127)//128).repeat(128)[:n]
+        if s not in needed:
+            continue
         with h5py.File(D/f"{s}.h5") as f:
             g = f[ch]
             if s not in CFG["train"]:
-                donor = rng.integers(len(donors),size=(n+127)//128).repeat(128)[:n]
                 noise = donors[donor,np.arange(n)]
                 ej = sensitivities[donor,np.arange(n)]
                 # For a within-cultivar null both replicates share a centre.
@@ -154,15 +158,17 @@ def write_cache(path,**arrays):
 def stage_files(ch,stage):
     if stage=="scores":
         return [cache(ch,"all","scores")]
+    ch,k = ch
     if stage=="windows":
         kinds = [kind for j in (0,1) for kind in [f"is{j}",*[f"{j}_{w}" for w in WIDTHS]]]
-        return [cache(ch,"all","counts")]+[cache(ch,k,v) for k in range(len(KEYS)) for v in kinds]
+        return [cache(ch,k,"counts")]+[cache(ch,k,v) for v in kinds]
     kinds = {"knn0":["track0"],"knn1":["track1","track2"]}[stage]
-    return [cache(ch,k,v) for k in range(len(KEYS)) for v in kinds]
+    return [cache(ch,k,v) for v in kinds]
 
 
 def marker(ch,stage):
-    return SCRATCH/f"{ch}_{stage}.done.json"
+    unit = ch if stage=="scores" else f"{ch[0]}_{ch[1]}"
+    return SCRATCH/f"{unit}_{stage}.done.json"
 
 
 def checkpoint(ch,stage,parents):
@@ -192,32 +198,32 @@ def comparison_input(item,reference_only):
 
 
 def prepare(task):
-    ch,parents = task
+    (ch,k),parents = task
+    a,b,r = KEYS[k]
     with h5py.File(OUT/f"step2/M2_{int(ch[1:])}.h5") as f:
-        data = evidence(ch,f[ch])
-    counts = np.empty((2,len(KEYS),len(WIDTHS)),dtype=np.int64)
-    for k,(a,b,r) in enumerate(KEYS):
-        # All 21 nulls use sealed ref0/ref1. Real comparisons retain own-coordinate data.
-        reference_only = a==b and a in CAL
-        left = comparison_input(data[a,r],reference_only)
-        right = comparison_input(data[b,1 if a==b else r],reference_only)
-        ej = (left[3]+right[3])/2
-        for j in (0,1):
-            (x,c,u),(y,d,v) = left[j],right[j]
-            cov = np.log2(1+(c+d)/2)
-            cov -= np.nanmedian(cov)
-            write_cache(cache(ch,k,f"is{j}"),a=x,b=y,c=cov,ra=left[2],rb=right[2])
-            for iw,w in enumerate(WIDTHS):
-                path = cache(ch,k,f"{j}_{w}")
-                if j and u is left[0][2] and v is right[0][2]:
-                    with np.load(cache(ch,k,f"0_{w}")) as f:
-                        rows = f["x"]
-                else:
-                    rows = windows(u,v,ej,w)
-                write_cache(path,x=rows)
-                counts[j,k,iw] = int(np.isfinite(rows[:,5:]).any(1).sum())
-    write_cache(cache(ch,"all","counts"),counts=counts)
-    checkpoint(ch,"windows",parents)
+        data = evidence(ch,f[ch],{a,b})
+    counts = np.empty((2,len(WIDTHS)),dtype=np.int64)
+    # All 21 nulls use sealed ref0/ref1. Real comparisons retain own-coordinate data.
+    reference_only = a==b and a in CAL
+    left = comparison_input(data[a,r],reference_only)
+    right = comparison_input(data[b,1 if a==b else r],reference_only)
+    ej = (left[3]+right[3])/2
+    for j in (0,1):
+        (x,c,u),(y,d,v) = left[j],right[j]
+        cov = np.log2(1+(c+d)/2)
+        cov -= np.nanmedian(cov)
+        write_cache(cache(ch,k,f"is{j}"),a=x,b=y,c=cov,ra=left[2],rb=right[2])
+        for iw,w in enumerate(WIDTHS):
+            path = cache(ch,k,f"{j}_{w}")
+            if j and u is left[0][2] and v is right[0][2]:
+                with np.load(cache(ch,k,f"0_{w}")) as f:
+                    rows = f["x"]
+            else:
+                rows = windows(u,v,ej,w)
+            write_cache(path,x=rows)
+            counts[j,iw] = int(np.isfinite(rows[:,5:]).any(1).sum())
+    write_cache(cache(ch,k,"counts"),counts=counts)
+    checkpoint((ch,k),"windows",parents)
 
 
 def load_rows(ch,k,j,w):
@@ -243,11 +249,21 @@ def screen(task):
             write_cache(cache(ch,k,f"track{channel}"),a=a,b=b,c=f["c"],m=m)
 
 
-def screen_chromosome(task):
-    ch,j,counts,parents = task
-    for k in range(len(KEYS)):
-        screen((ch,k,j,dict(zip(WIDTHS,counts[k].tolist()))))
-    checkpoint(ch,f"knn{j}",parents)
+def screen_shard(task):
+    (ch,k),j,counts,parents = task
+    screen((ch,k,j,dict(zip(WIDTHS,counts))))
+    checkpoint((ch,k),f"knn{j}",parents)
+
+
+def shards(lengths):
+    return [(ch,k) for ch in sorted(CHROMS,key=lengths.__getitem__,reverse=True)
+            for k in range(len(KEYS))]
+
+
+def stage_digest(units,stage):
+    import hashlib
+    # Fixed-length hashes in fixed order, independent of completion order.
+    return hashlib.sha256("".join(digest(marker(u,stage)) for u in units).encode()).hexdigest()
 
 
 def track(ch,k,j):
@@ -292,41 +308,45 @@ def pipeline():
     workers = int(os.environ["P1_CORES"])
     require(0<workers<=32,"step3 core budget")
     def executor():
-        return ProcessPoolExecutor(max_workers=min(26,workers),mp_context=mp.get_context("fork"),
+        return ProcessPoolExecutor(max_workers=workers,mp_context=mp.get_context("fork"),
                                    initializer=single_thread)
 
-    def pending(stage,parents):
-        if os.getenv("P1_RESUME")!="1":
-            return CHROMS
-        with executor() as pool:
-            ok = list(pool.map(intact,[(ch,stage,parents) for ch in CHROMS]))
-        return [ch for ch,done in zip(CHROMS,ok) if not done]
+    with FILES["fai"].open() as f:
+        units = shards({row[0].removeprefix("HC04_"):int(row[1]) for row in map(str.split,f)})
 
-    # start.json binds the code and verified Step 2 manifest. Each global
-    # fit depends on every chromosome, so retain the full upstream digest list.
+    def pending(stage,parents,items):
+        if os.getenv("P1_RESUME")!="1":
+            return items
+        with executor() as pool:
+            ok = list(pool.map(intact,[(unit,stage,parents) for unit in items]))
+        return [unit for unit,done in zip(items,ok) if not done]
+
     lineage = [digest(O/"start.json")]
-    todo = pending("windows",lineage)
+    todo = pending("windows",lineage,units)
     if todo:
         with executor() as pool:
-            list(pool.map(prepare,[(ch,lineage) for ch in todo]))
-    windows_parent = lineage+[digest(marker(ch,"windows")) for ch in CHROMS]
+            list(pool.map(prepare,[(unit,lineage) for unit in todo]))
+    windows_parent = lineage+[stage_digest(units,"windows")]
     counts = np.zeros((2,len(KEYS),len(WIDTHS)),dtype=np.int64)
-    for ch in CHROMS:
-        with np.load(cache(ch,"all","counts")) as stored:
-            counts += stored["counts"]
+    for ch,k in units:
+        with np.load(cache(ch,k,"counts")) as stored:
+            counts[:,k] += stored["counts"]
     for j in (0,1):
-        todo = pending(f"knn{j}",windows_parent)
+        todo = pending(f"knn{j}",windows_parent,units)
         if not todo:
             continue
+        # Only build the exclusions still needed. Fork after closing all input files.
+        skips = sorted({background_skip(KEYS[k]) for ch,k in todo})
         for w in WIDTHS:
             blocks = [np.concatenate([load_rows(ch,k,j,w) for ch in CHROMS]) for k in range(len(POOL))]
-            for skip in range(-1,len(POOL)):
+            for skip in skips:
                 TREES[skip,w] = Screen(np.concatenate([x for i,x in enumerate(blocks) if i!=skip]),j)
+            del blocks
         with executor() as pool:
-            list(pool.map(screen_chromosome,[(ch,j,counts[j],windows_parent) for ch in todo]))
+            list(pool.map(screen_shard,[((ch,k),j,counts[j,k].tolist(),windows_parent) for ch,k in todo]))
         TREES.clear()
-    scores_parent = lineage+[digest(marker(ch,stage)) for stage in ("knn0","knn1") for ch in CHROMS]
-    todo = pending("scores",scores_parent)
+    scores_parent = windows_parent+[stage_digest(units,stage) for stage in ("knn0","knn1")]
+    todo = pending("scores",scores_parent,CHROMS)
     if todo:
         for j in range(3):
             tuning = {s:{ch:track(ch,POOL.index(s),j) for ch in CHROMS} for s in TUNE}
@@ -456,12 +476,9 @@ def benchmark(parts,channels,label,calibration=CAL):
 
 def enrichment(base,pan):
     genes = json.loads((D/"genes.json").read_text())
-    expr = {s:{} for s in CFG["train"]}
+    from p1_common import expression_means
     with FILES["tpm"].open() as f:
-        for r in csv.DictReader(f,delimiter="\t"):
-            s = r["samples"]
-            if s in expr:
-                expr[s][r["GeneId"]] = float(r["TPM"])
+        expr = expression_means(csv.DictReader(f,delimiter="\t"),CFG["train"])
     report = {}
     for a,b in REAL:
         yy = a=="J668"

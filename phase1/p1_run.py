@@ -328,5 +328,8 @@ if __name__ == "__main__":
         run(a.import_smoke, "p1_smoke.py", a.import_smoke)
         sys.exit(0)
     check()
+    if a.step=="step3":
+        from p1_common import check_tpm
+        check_tpm()
     if not a.check:
         execute(int(a.step[-1]), a.resume, a.recal)

@@ -3,7 +3,7 @@ import sys
 import numpy as np
 import pandas as pd
 from scipy.ndimage import gaussian_filter
-from sklearn.neighbors import BallTree
+from scipy.spatial import cKDTree
 from p1_common import CFG, V3, require
 
 sys.path.insert(0,str(V3))
@@ -103,15 +103,31 @@ def windows(left,right,ej,width):
     return np.column_stack((starts,covariates(qc,width),mean,scores))
 
 
+@lru_cache(maxsize=128)
+def max_exceedances(k):
+    # Frozen candidate_screen is STRICTLY below .05, including when 20 divides k+1.
+    limit = k//20-1
+    require(all(((1+c)/(k+1)<.05)==(c<=limit) for c in range(k+1)), "p-value boundary")
+    return limit
+
+
+@lru_cache(maxsize=1)
+def legacy_ties(screen):
+    # Bounded process-local fallback. Never mutate the shared KD index.
+    from sklearn.neighbors import BallTree
+    return BallTree(screen.tree.data)
+
+
 class Screen:
-    """One genome-wide same-scale BallTree per channel and tuning split."""
+    """One genome-wide same-scale exact Euclidean index per channel and tuning split."""
     def __init__(self,pool,pan):
         self.cols = slice(1,5 if pan else 4)
         pool = pool[np.isfinite(pool[:,self.cols]).all(1)&np.isfinite(pool[:,5:]).all(1)]
         self.k = background.dynamic_k(len(pool))
         require(len(pool)>=self.k, f"KNN support {len(pool)}")
         self.scaler = [kn.robust_scaler_fit(v) for v in pool[:,self.cols].T]
-        self.tree = BallTree(self.scale(pool))
+        self.tree = cKDTree(self.scale(pool),leafsize=40,compact_nodes=False,balanced_tree=False)
+        self.limit = max_exceedances(self.k)
         self.scores = np.ascontiguousarray(pool[:,5:].T)
 
     def scale(self,rows):
@@ -123,11 +139,22 @@ class Screen:
         ok = np.flatnonzero(np.isfinite(rows[:,self.cols]).all(1)&np.isfinite(rows[:,5:]).any(1))
         for start in range(0,len(ok),128):
             ix = ok[start:start+128]
-            idx = self.tree.query(self.scale(rows[ix]),k=self.k,return_distance=False,sort_results=False)
+            q = self.scale(rows[ix])
+            k = self.k
+            dist,idx = self.tree.query(q,k=min(k+1,self.tree.n),eps=0.,p=2,workers=1)
+            if self.tree.n>k:
+                # Preserve the original traversal order only for ties at the cutoff.
+                tied = np.flatnonzero(dist[:,k-1]==dist[:,k])
+                idx = idx[:,:k]
+                if len(tied):
+                    idx[tied] = legacy_ties(self).query(q[tied],k=k,return_distance=False,sort_results=False)
             for j,bg in enumerate(self.scores):
                 value = rows[ix,5+j]
-                p = (1+(bg[idx]>=value[:,None]).sum(1))/(self.k+1)
-                selected[ix] |= np.isfinite(value)&(p<.05)
+                rem = np.flatnonzero(~selected[ix]&np.isfinite(value))
+                if len(rem):
+                    neighbours = idx if len(rem)==len(ix) else idx[rem]
+                    count = (bg[neighbours]>=value[rem,None]).sum(1)
+                    selected[ix[rem]] = count<=self.limit
         return rows[selected,0].astype(int)
 
 

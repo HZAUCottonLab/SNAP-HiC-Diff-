@@ -253,3 +253,66 @@ STEP2_RECAL_SEALED_CODE_ID = "f660e9183dbd8ca62dc1d72f52df4aaaa489362e0c2e875857
 STEP2_RECAL_MANIFEST_SHA = "f2cfb4a14dddbc5b291e671b5dc7b09ec67b4f07b5574784f4edc078b4f1bb9a"
 STEP2_RECAL_G2_SHA = "2da8b1b97c5e10e24f588eb44368969714f9c63b0f1f5072dd8cdcd932057612"
 STEP2_PARTIAL = "G2_PARTIAL_IS_BS_PASS_OWNER_SEALED_E1643"
+
+
+def cultivar(raw, train):
+    if raw in train:
+        return raw
+    if len(raw)>1 and raw[-1] in "ABCDEF" and raw[:-1] in train:
+        return raw[:-1]
+    return None
+
+
+def expression_means(rows,train):
+    import math
+    totals = {s:{} for s in train}
+    for row in rows:
+        s = cultivar(row["samples"],totals)
+        if s is None:
+            continue
+        gene = row["GeneId"]
+        value = float(row["TPM"])
+        require(gene and math.isfinite(value) and value>=0, "invalid TPM")
+        total,n = totals[s].get(gene,(0.,0))
+        totals[s][gene] = total+value,n+1
+    return {s:{g:v/n for g,(v,n) in genes.items()} for s,genes in totals.items()}
+
+
+def check_tpm():
+    """Probe distinct annotated genes without aggregating the expression matrix."""
+    import mmap
+    import math
+    train = set(CFG["train"])
+    annotation = json.loads((OUT/"step1/genes.json").read_text())
+    eligible = {g for g,(ch,*_) in annotation.items() if ch in CHROMS}
+    hits = {}
+    with FILES["tpm"].open("rb") as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as buf:
+        require(buf.readline().rstrip()==b"GeneId\tTPM\tsamples","TPM header")
+        # The published BED is grouped by library. Seek into blocks first,
+        # falling back to a full search for small or interleaved libraries.
+        offsets = {}
+        for offset in range(0,len(buf),512*1024):
+            buf.seek(offset)
+            buf.readline()
+            raw = buf.readline().rstrip().split(b"\t")[-1].decode()
+            offsets.setdefault(cultivar(raw,train),offset)
+        for s in sorted(train):
+            genes = set()
+            pos = offsets.get(s,0)
+            retry = bool(pos)
+            needle = b"\t"+s.encode()
+            while len(genes)<432:
+                i = buf.find(needle,pos)
+                if i<0 and retry:
+                    pos,retry = 0,False
+                    continue
+                require(i>=0,f"insufficient TPM genes: {s} ({len(genes)})")
+                buf.seek(buf.rfind(b"\n",0,i)+1)
+                gene,value,raw = buf.readline().decode().rstrip("\r\n").split("\t")
+                pos = buf.tell()
+                if cultivar(raw,train)==s and gene in eligible and math.isfinite(float(value)) and float(value)>=0:
+                    genes.add(gene)
+            hits[s] = genes
+    require(len(train)==14,"training cohort")
+    print("TPM probe:",len(hits),"cultivars, >=432 annotated genes each",flush=True)
+    return hits

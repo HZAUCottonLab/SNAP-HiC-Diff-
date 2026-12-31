@@ -929,6 +929,66 @@ def t9_step2_partial_seal_and_step3_compat():
     return dict(status=STEP2_PARTIAL,rejected=4,failed_g3_preserved=True)
 
 
+def t10_expression_screen_resume():
+    import tempfile
+    from unittest.mock import patch
+    import numpy as np
+    from sklearn.neighbors import BallTree
+    from p1_common import expression_means,check_tpm
+    import p1_counterfactual_snap as snap
+    from p1_windows import Screen,max_exceedances
+
+    rows = [dict(samples=s,GeneId="g",TPM=v) for s,v in
+            [("L021A",1),("L021B",2),("L021C",9),("L0210",90),("L021AA",99),("L070",3)]]
+    expr = expression_means(rows,["L021","L070"])
+    require(expr=={"L021":{"g":4.},"L070":{"g":3.}},"replicate averaging")
+    require(set(check_tpm())==set(CFG["train"]),"TPM coverage")
+    require(max_exceedances(1019)==49,"strict p=.05 boundary")
+    rng = np.random.default_rng(1031)
+    for pan in (False,True):
+        for ties in (False,True):
+            pool = rng.normal(size=(1500,10))
+            q = rng.normal(size=(301,10))
+            q[:,0] = np.arange(len(q))
+            pool[-1,5] = pool[-2,1] = q[0,1] = q[1,5:] = q[2,5] = np.nan
+            q[2,6] = 100.
+            q[3,5:] = -100.
+            if ties:
+                pool[:1100,1:5] = q[4:14,1:5] = 0.
+            sc = Screen(pool,pan)
+            valid = pool[np.isfinite(pool[:,sc.cols]).all(1)&np.isfinite(pool[:,5:]).all(1)]
+            ok = np.flatnonzero(np.isfinite(q[:,sc.cols]).all(1)&np.isfinite(q[:,5:]).any(1))
+            idx = BallTree(sc.scale(valid)).query(sc.scale(q[ok]),k=sc.k,
+                                                  return_distance=False,sort_results=False)
+            expected = np.zeros(len(q),bool)
+            for j,bg in enumerate(valid[:,5:].T):
+                val = q[ok,5+j]
+                p = (1+(bg[idx]>=val[:,None]).sum(1))/(sc.k+1)
+                expected[ok] |= np.isfinite(val)&(p<.05)
+            np.testing.assert_array_equal(sc.select(q),np.flatnonzero(expected))
+    units = snap.shards({ch:i for i,ch in enumerate(snap.CHROMS)})
+    require(len(set(units))==len(units)==26*53 and units[0][0]==snap.CHROMS[-1],"shard schedule")
+    require({snap.background_skip(key) for key in snap.KEYS}==set(range(-1,21)),"exclusions")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(snap,"SCRATCH",Path(tmp)):
+        pair = units[:2]
+        parents = ["synthetic"]
+        def run(unit):
+            for path in snap.stage_files(unit,"knn1"):
+                snap.write_cache(path,x=np.array([unit[1]]))
+            snap.checkpoint(unit,"knn1",parents)
+        for unit in reversed(pair):
+            run(unit)
+        before = snap.stage_digest(pair,"knn1")
+        require(not snap.intact((pair[0],"knn1",["stale"])),"stale checkpoint")
+        snap.stage_files(pair[0],"knn1")[0].write_bytes(b"damaged")
+        pending = [u for u in pair if not snap.intact((u,"knn1",parents))]
+        require(pending==pair[:1],"isolated shard recovery")
+        run(pending[0])
+        require(snap.stage_digest(pair,"knn1")==before and
+                all(snap.intact((u,"knn1",parents)) for u in pair),"resume consistency")
+    return dict(cultivars=14,queries=1204,shards=len(units))
+
+
 def main():
     import os
     if sys.argv[1:]==["pt","--preflight"] and os.getenv("P1_DONAU")!="1":
@@ -938,7 +998,7 @@ def main():
         import time
         import p1_train_eval
         start = time.monotonic()
-        print("synthetic preflight",equivalence(),t8_g2_recal_and_clean_noise(),t9_step2_partial_seal_and_step3_compat(),f"{time.monotonic()-start:.3f}s after imports",flush=True)
+        print("synthetic preflight",equivalence(),t8_g2_recal_and_clean_noise(),t9_step2_partial_seal_and_step3_compat(),t10_expression_screen_resume(),f"{time.monotonic()-start:.3f}s after imports",flush=True)
         return
     node()
     env = sys.argv[1]
@@ -952,7 +1012,7 @@ def main():
         import p1_tensor_pack
     tests = {"pt":[t1,t2,t3,t5,t7],"sn":[t4,t6]}[env]
     if "--preflight" in sys.argv[2:]:
-        tests = [t7,t8_g2_recal_and_clean_noise,t9_step2_partial_seal_and_step3_compat]
+        tests = [t7,t8_g2_recal_and_clean_noise,t9_step2_partial_seal_and_step3_compat,t10_expression_screen_resume]
     results = {}
     for test in tests:
         results[test.__name__] = test()
