@@ -34,7 +34,7 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_7
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_8
     manifest: config/multispecies_pairs.tsv
   second_scope:                    # the first scope and more species
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_second_scope

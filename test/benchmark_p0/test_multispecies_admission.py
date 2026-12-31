@@ -217,3 +217,6 @@ def test_a_job_is_refused_if_the_folder_exists_or_a_table_is_missing(tmp_path):
     done = admit()
     assert done.returncode == 1 and "already exists" in done.stderr
     assert admit("--sry-run").returncode == 2 and not (stub / "called").exists()
+    done = subprocess.run(["bash", str(tmp_path / "repo" / SUBMIT), "--test", "unit", "--dry-run"], text=True,
+                          capture_output=True, env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert done.returncode == 2 and "unknown part: --dry-run" in done.stderr and not (stub / "called").exists()

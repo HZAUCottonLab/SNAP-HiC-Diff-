@@ -27,7 +27,11 @@ case "$mode $#" in
     "--dry-run 2" | "--submit 2" | "--md5 2" | "--admit 2") ;;
     "--admit 3") [[ "$3" == --dry-run ]] || { echo "unknown option: $3" >&2; exit 2; } ;;
     "--sample 3") ;;
-    "--test "*) run=sample_test parts=" ${*:2} " ;;
+    "--test "*)
+        run=sample_test parts=" ${*:2} "
+        for part in "${@:2}"; do        # a word that is no part, such as --dry-run, must not submit anything
+            [[ " unit synthetic cotton_only backends sample " == *" $part "* ]] || { echo "unknown part: $part" >&2; exit 2; }
+        done ;;
     "--resubmit "[4-9] | "--resubmit "[1-9][0-9]*)
         seconds="$3" again=" ${*:4} "
         [[ "$seconds" =~ ^[1-9][0-9]*$ ]] || { echo "SECONDS must be a number: $seconds" >&2; exit 2; } ;;
