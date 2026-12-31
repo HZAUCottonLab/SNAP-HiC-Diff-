@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-08-15（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 读取候选区域、绝缘曲线和有效bin，输出主要位点、初步位点及缺失掩码。
-
 """Call multiscale IS-change loci within already selected candidate regions."""
 
 import argparse
@@ -17,6 +11,13 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from boundary_strength_state import (
+    BOUNDARY_STATE_COLUMNS,
+    BoundaryStrengthSettings,
+    blank_state,
+    parse_boundary_strength,
+    summit_state,
+)
 from cworld_is_config import parse_cworld_is_settings
 from is_change_config import parse_is_change_settings
 from is_change_detection import (
@@ -36,15 +37,12 @@ REFINEMENT_COLUMNS = [
     "refinement_direction", "refinement_support_scale_bands",
     "insulation_direction",
 ]
-# lower IS means a stronger boundary, so a valley in B is a strengthened
-# boundary and a peak in B is a weakened one.
-INSULATION_DIRECTION = {"valley": "stronger_in_B", "peak": "weaker_in_B"}
 PRIMARY_COLUMNS = [
     "comparison", "region_id", "chrom", "event_start", "event_end", "summit",
     "is_change_type", "confidence_tier", "support_scale_bands", "support_scales",
     "max_amplitude_percentile", "max_transition_percentile", "max_pulse_percentile",
     "broad_shift_length_bp", "mask_status", "coverage_state_summary", "rank_within_region",
-] + REFINEMENT_COLUMNS
+] + REFINEMENT_COLUMNS + list(BOUNDARY_STATE_COLUMNS)
 MASK_COLUMNS = ["chrom", "start", "end", "reason", "scale_bp"]
 TRACK_VALUE_COLUMNS = ["start", "IS"]
 
@@ -76,6 +74,14 @@ def parse_args():
     parser.add_argument("--out-preliminary", required=True)
     parser.add_argument("--out-masked", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument(
+        "--allow-terminal-end-mismatch",
+        action="store_true",
+        help=(
+            "Use the production terminal-end exception for candidate grids. "
+            "The strict chromosome-length check is the default."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -94,16 +100,28 @@ def _integer_column(frame, column, label):
     return values.astype(int)
 
 
+def read_chrom_sizes(paths):
+    """Read chromosome lengths from metadata, without reading contact matrices."""
+    sizes = {}
+    for path in paths:
+        for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
+            if chrom in sizes and sizes[chrom] != int(length):
+                raise ValueError(f"cooler chromosome lengths disagree: {chrom}")
+            sizes[chrom] = int(length)
+    return sizes
+
+
 def read_chrom_ends(paths):
+    """Return the shortest observed chromosome end for explicit legacy mode."""
     ends = {}
     for path in paths:
-        for chrom, size in cooler.Cooler(str(path)).chromsizes.items():
-            size = int(size)
-            ends[chrom] = min(ends[chrom], size) if chrom in ends else size
+        for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
+            length = int(length)
+            ends[chrom] = min(ends[chrom], length) if chrom in ends else length
     return ends
 
 
-def read_regions(path, resolution_bp, terminal_ends=None):
+def read_regions(path, resolution_bp, chrom_sizes=None, terminal_ends=None):
     regions = pd.read_csv(path, sep="\t")
     required = {"region_id", "chrom", "region_start", "region_end"}
     missing = required.difference(regions.columns)
@@ -116,12 +134,19 @@ def read_regions(path, resolution_bp, terminal_ends=None):
         raise ValueError("candidate region_id values must be unique")
     if (regions["region_start"] < 0).any() or (regions["region_end"] <= regions["region_start"]).any():
         raise ValueError("candidate regions must have non-negative, non-empty intervals")
-    bad_start = regions["region_start"] % resolution_bp != 0
-    bad_end = regions["region_end"] % resolution_bp != 0
-    if terminal_ends is not None:
-        chrom_ends = regions["chrom"].map(terminal_ends)
-        bad_end = bad_end & ~regions["region_end"].eq(chrom_ends)
-    if (bad_start | bad_end).any():
+    terminal = pd.Series(False, index=regions.index)
+    if chrom_sizes is not None:
+        lengths = regions["chrom"].map(chrom_sizes)
+        if lengths.isna().any() or (regions["region_end"] > lengths).any():
+            raise ValueError("candidate regions must lie within known chromosome lengths")
+        terminal = regions["region_end"].eq(lengths)
+    elif terminal_ends is not None:
+        lengths = regions["chrom"].map(terminal_ends)
+        if lengths.isna().any() or (regions["region_end"] > lengths).any():
+            raise ValueError("candidate regions must lie within the shortest chromosome lengths")
+        terminal = regions["region_end"].eq(lengths)
+    if ((regions["region_start"] % resolution_bp != 0)
+            | ((regions["region_end"] % resolution_bp != 0) & ~terminal)).any():
         raise ValueError(f"candidate regions must align to bin size {resolution_bp}")
     return regions.sort_values(["chrom", "region_start", "region_end"], kind="stable")
 
@@ -201,8 +226,8 @@ def _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b):
         frame["is_a"] = frame["is_a"].astype(float)
         frame["is_b"] = frame["is_b"].astype(float)
         scored = score_scale(chrom, frame["start"], frame["is_a"], frame["is_b"], frame["balanced_a"], frame["balanced_b"], scale, settings)
-        core = frame[(frame["start"] >= core_start) & (frame["start"] < core_end)].reset_index(drop=True)
-        core_scores = scored[(scored["coordinate"] >= core_start) & (scored["coordinate"] < core_end)].reset_index(drop=True)
+        core = frame[frame["start"].between(core_start, core_end, inclusive="left")].reset_index(drop=True)
+        core_scores = scored[scored["coordinate"].between(core_start, core_end, inclusive="left")].reset_index(drop=True)
         core_score_tracks[scale] = core_scores
         for index, row in core.iterrows():
             reasons = []
@@ -225,7 +250,7 @@ def _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b):
             )
         scale_events = classify_scale_events(scored, settings)
         points = scale_events[scale_events["event_type"] != "broad_shift"]
-        points = points[(points["summit"] >= core_start) & (points["summit"] < core_end)]
+        points = points[points["summit"].between(core_start, core_end, inclusive="left")]
         broad = scale_events[scale_events["event_type"] == "broad_shift"].copy()
         broad = broad[(broad["event_end"] > core_start) & (broad["event_start"] < core_end)]
         broad["event_start"] = broad["event_start"].clip(lower=core_start)
@@ -241,7 +266,30 @@ def _coverage_summary(region, mask_rows):
     return "clean" if not reasons else ",".join(reasons)
 
 
-def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison):
+def chromosome_is(track_index, chrom, settings, n_bins):
+    """Whole-chromosome (n_bins, n_scales) IS array; absent and non-finite values are NaN."""
+    values = np.full((n_bins, len(settings.scales_bp)), np.nan)
+    for column, scale in enumerate(settings.scales_bp):
+        track = track_values(track_index, chrom, scale)
+        index = track["start"].to_numpy(dtype=int) // settings.resolution_bp
+        if (index >= n_bins).any():
+            raise ValueError(f"IS track of {chrom} extends past the chromosome")
+        score = track["IS"].to_numpy(dtype=float)
+        values[index, column] = np.where(np.isfinite(score), score, np.nan)
+    return values
+
+
+def output_rows(
+    regions,
+    settings,
+    track_a,
+    track_b,
+    bins_a,
+    bins_b,
+    comparison,
+    allow_terminal_end_mismatch=False,
+    boundary=BoundaryStrengthSettings(),
+):
     primary, preliminary, masks, analyses = [], [], [], []
     for _, region in regions.iterrows():
         clusters, region_masks, core_score_tracks = _event_rows_for_region(
@@ -284,6 +332,23 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
             residuals_by_region[region_id] = pd.DataFrame()
         refined_analyses.append((region, clusters, region_masks))
 
+    whole_chromosomes = {}
+
+    def boundary_columns(cluster):
+        """Flanks come from the whole chromosome, never from the clipped candidate region."""
+        if cluster["event_type"] == "broad_shift" or pd.isna(cluster["summit"]):
+            return blank_state()
+        chrom = cluster["chrom"]
+        if chrom not in whole_chromosomes:
+            n_bins = 1 + max(
+                int(bins.loc[bins["chrom"].eq(chrom), "start"].max()) for bins in (bins_a, bins_b)
+            ) // settings.resolution_bp
+            whole_chromosomes[chrom] = [
+                chromosome_is(track, chrom, settings, n_bins) for track in (track_a, track_b)
+            ]
+        return summit_state(*whole_chromosomes[chrom], int(cluster["summit"]) // settings.resolution_bp,
+                            boundary.tau, boundary.delta)
+
     recovered_by_region = recover_residual_events(
         residuals_by_region, score_tracks_by_region, settings
     )
@@ -293,24 +358,25 @@ def output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
             clusters = pd.concat((clusters, recovered), ignore_index=True)
         summary = _coverage_summary(region, region_masks)
         for _, cluster in clusters.iterrows():
+            event_end = int(cluster["event_end"])
+            if not allow_terminal_end_mismatch:
+                event_end = min(event_end, int(region["region_end"]))
             row = {
                 "comparison": comparison, "region_id": region["region_id"], "chrom": cluster["chrom"],
-                "event_start": int(cluster["event_start"]), "event_end": int(cluster["event_end"]),
+                "event_start": int(cluster["event_start"]), "event_end": event_end,
                 "summit": cluster["summit"], "is_change_type": cluster["event_type"],
                 "confidence_tier": cluster["confidence_tier"], "support_scale_bands": cluster["support_scale_bands"],
                 "support_scales": cluster["support_scales"],
                 "max_amplitude_percentile": cluster["max_amplitude_percentile"],
                 "max_transition_percentile": cluster["max_transition_percentile"],
                 "max_pulse_percentile": cluster["max_pulse_percentile"],
-                "broad_shift_length_bp": int(cluster["event_end"] - cluster["event_start"]) if cluster["event_type"] == "broad_shift" else 0,
+                "broad_shift_length_bp": int(event_end - cluster["event_start"]) if cluster["event_type"] == "broad_shift" else 0,
                 "mask_status": "clean", "coverage_state_summary": summary, "rank_within_region": 0,
                 "discovery_mode": cluster["discovery_mode"], "original_summit": cluster["original_summit"],
                 "refinement_status": cluster["refinement_status"],
                 "refinement_direction": cluster["refinement_direction"],
                 "refinement_support_scale_bands": cluster["refinement_support_scale_bands"],
-                "insulation_direction": INSULATION_DIRECTION.get(
-                    cluster["refinement_direction"], ""
-                ),
+                **boundary_columns(cluster),
             }
             (primary if row["confidence_tier"] == "primary" else preliminary).append(row)
     def finish(rows):
@@ -358,14 +424,34 @@ def main():
     with open(args.config) as handle:
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
-    bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
-    bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
-    terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
-    regions = read_regions(args.candidate_regions, settings.resolution_bp, terminal_ends=terminal_ends)
+    if args.allow_terminal_end_mismatch:
+        terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
+        regions = read_regions(
+            args.candidate_regions,
+            settings.resolution_bp,
+            terminal_ends=terminal_ends,
+        )
+    else:
+        chrom_sizes = read_chrom_sizes(args.cool_a)
+        if chrom_sizes != read_chrom_sizes(args.cool_b):
+            raise ValueError("sample chromosome lengths disagree")
+        regions = read_regions(args.candidate_regions, settings.resolution_bp, chrom_sizes)
     track_a = index_is_track(read_is_track(args.is_a, settings))
     track_b = index_is_track(read_is_track(args.is_b, settings))
+    bins_a = read_balanced_bins(args.cool_a, settings.resolution_bp)
+    bins_b = read_balanced_bins(args.cool_b, settings.resolution_bp)
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
-    primary, preliminary, masked = output_rows(regions, settings, track_a, track_b, bins_a, bins_b, comparison)
+    primary, preliminary, masked = output_rows(
+        regions,
+        settings,
+        track_a,
+        track_b,
+        bins_a,
+        bins_b,
+        comparison,
+        allow_terminal_end_mismatch=args.allow_terminal_end_mismatch,
+        boundary=parse_boundary_strength(config),
+    )
     if list(primary.columns) != PRIMARY_COLUMNS or list(preliminary.columns) != PRIMARY_COLUMNS:
         raise AssertionError("invalid IS-change output schema")
     if list(masked.columns) != MASK_COLUMNS:

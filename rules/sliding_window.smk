@@ -6,6 +6,18 @@
 
 # Sliding-window processing for one sample at one scale.
 
+from window_backend import check_output_root as check_window_root, parse_backend as parse_window_backend
+
+SLIDING_WINDOW_BACKEND = parse_window_backend(config, "sliding_window")
+# Jobs of a fast run read the workflow again while others publish; the program itself checks its sample.
+if SLIDING_WINDOW_BACKEND == "reference" or workflow.is_main_process:
+    check_window_root(SCALE_ROOT, "sliding_window", SLIDING_WINDOW_BACKEND)
+# {backend: (program, its other inputs, threads, last command)}; the fast program makes .done while it holds its lock.
+SLIDING_WINDOW_PROGRAM, SLIDING_WINDOW_HELPERS, SLIDING_WINDOW_THREADS, SLIDING_WINDOW_END = {
+    "reference": ("sliding_window.py", (), config["parallel"]["threads_per_job"], 'touch "{output.manifest}"'),
+    "fast": ("sliding_window_fast.py", ("sliding_window.py", "window_backend.py"), 1, 'test -e "{output.manifest}"'),
+}[SLIDING_WINDOW_BACKEND]
+
 checkpoint sliding_window:
     input:
         gaps=expand(
@@ -16,7 +28,8 @@ checkpoint sliding_window:
             "{}/oe/{}/{}__{}_oe.npz".format(OUTDIR, w.sample, w.sample, chrom)
             for chrom in CHROMS
         ],
-        script=SCRIPT_DIR + "/scripts/sliding_window.py",
+        script=SCRIPT_DIR + "/scripts/" + SLIDING_WINDOW_PROGRAM,
+        helpers=[SCRIPT_DIR + "/scripts/" + name for name in SLIDING_WINDOW_HELPERS],
     output:
         manifest=SCALE_ROOT + "/{scale}/logs/windows/{sample}.done",
     log:
@@ -24,7 +37,7 @@ checkpoint sliding_window:
     benchmark:
         SCALE_ROOT + "/{scale}/benchmark/windows/{sample}.tsv",
     threads:
-        config["parallel"]["threads_per_job"]
+        SLIDING_WINDOW_THREADS
     params:
         chroms=CHROMS,
         resolution=lambda w: get_scale_value(w, "resolution_bp"),
@@ -63,7 +76,7 @@ checkpoint sliding_window:
             --n-jobs {threads} \
             > "{log}" 2>&1
 
-        touch "{output.manifest}"
+        """ + SLIDING_WINDOW_END + """
         """
 
 

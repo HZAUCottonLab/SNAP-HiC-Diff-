@@ -153,7 +153,7 @@ def test_paired_files_and_matrices_match_original_in_reverse_group_order(tmp_pat
     candidate = tmp_path / "candidate"
     manifest = {"input_uri": uri, "sample": "sample", "signal": signal,
                 "resolution": 4000, "settings": settings, "tags": ["tag", "gps", "mmcp", "hsvm"],
-                "code_dir": str(REPO / "scripts/python3_3dnetmod"), "retain_matrices": True,
+                "code_dir": str(REPO / "scripts/staged_backend/python3_3dnetmod"), "retain_matrices": True,
                 "scale": global_scale(clr) if signal == "balanced" else None}
     results = {group["id"]: inputs.build_superregion(group, manifest, candidate)
                for group in reversed(groups)}

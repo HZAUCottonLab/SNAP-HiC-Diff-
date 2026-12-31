@@ -113,14 +113,12 @@ def test_meltron_cpu_request_and_cli_cores_share_one_config_value():
 
     threads_start = rule.index("    threads:\n")
     params_start = rule.index("    params:\n")
-    conda_start = rule.index("    conda:\n")
     core_expression = 'config["meltron"]["cores"]'
     assert rule.index(core_expression, threads_start, params_start) > threads_start
-    params = rule[params_start:conda_start]
-    assert re.search(
-        rf"\bmeltron_cores\s*=\s*{re.escape(core_expression)}\s*,?",
-        params,
-    )
+    # The scheduler request is the only place that reads the config value.
+    assert rule.count(core_expression) == 1
+    assert "meltron_cores" not in rule
+    assert re.search(r"^meltron:\n  cores: 4\b", config_text, re.MULTILINE)
     assert "    chrom_job_threads: 2" in config_text
     assert "    merge_job_threads: 2" in config_text
 
@@ -128,7 +126,7 @@ def test_meltron_cpu_request_and_cli_cores_share_one_config_value():
         run_start = rule.index(f"--comparison-direction {direction}")
         log_start = rule.index('--log-file "{log}"', run_start)
         assert run_start < rule.index("--cutoff-na", run_start, log_start)
-        assert run_start < rule.index("--cores {params.meltron_cores}", run_start, log_start)
+        assert run_start < rule.index("--cores {threads}", run_start, log_start)
 
 
 def test_rule_all_uses_final_is_tsv_without_removed_done_markers():

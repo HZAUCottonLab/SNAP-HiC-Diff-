@@ -1,11 +1,3 @@
-# 项目脚本说明
-# 项目作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 执行广义Louvain模块度优化并返回分区和模块度。
-# 项目维护者: xianhuihuang
-# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
-
 import numpy as np
 import os
 
@@ -96,22 +88,12 @@ def genlouvain(B, seed=None):
 
         n = np.max(Mb)
         b1 = np.zeros((n, n))
-        if n == len(Mb) and B.dtype == np.float64 and np.isfinite(B).all():
-            # One-element sum starts from +0.0, including for negative zero.
-            order = np.argsort(Mb)
-            upper_i, upper_j = np.triu_indices(n)
-            values = np.add(0.0, B[order[upper_i], order[upper_j]])
-            b1[upper_i, upper_j] = values
-            b1[upper_j, upper_i] = values
-        else:
-            members = [np.flatnonzero(Mb == k) for k in range(1, n + 1)]
-            rows = [index.reshape(-1, 1) for index in members]
-            cols = [index.reshape(1, -1) for index in members]
-            for i in range(1, n + 1):
-                for j in range(i, n + 1):
-                    bm = B[rows[i - 1], cols[j - 1]].sum()
-                    b1[i - 1, j - 1] = bm
-                    b1[j - 1, i - 1] = bm
+        for i in range(1, n + 1):
+            for j in range(i, n + 1):
+                # pool weights of nodes in same module
+                bm = np.sum(B[np.ix_(Mb == i, Mb == j)])
+                b1[i - 1, j - 1] = bm
+                b1[j - 1, i - 1] = bm
         B = b1.copy()
 
         Mb = np.arange(1, n + 1)

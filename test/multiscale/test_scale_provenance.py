@@ -1,7 +1,9 @@
 from pathlib import Path
+import sys
 
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from scripts.compute_knn_empirical_pvalue import (
     SCALE_COLUMNS,
     attach_scale_metadata,
@@ -31,6 +33,7 @@ def test_attach_scale_metadata_adds_the_full_constant_identity():
 def test_empty_knn_output_keeps_the_final_schema():
     query = pd.DataFrame(columns=[
         "chrom", "window_id", "window_start", "window_end", "comparison",
+        "joint_valid_fraction",
     ])
     query = attach_scale_metadata(query, 4000, 25, 5)
     result = empty_knn_output(query, ["MSE", "d_SSIM"])
@@ -38,6 +41,7 @@ def test_empty_knn_output_keeps_the_final_schema():
     assert result.columns.tolist() == [
         *SCALE_COLUMNS,
         "chrom", "window_id", "window_start", "window_end", "comparison",
+        "joint_valid_fraction",
         "knn_valid_k", "knn_dist_median", "knn_dist_max",
         "MSE_empirical_pvalue", "bg_MSE_median",
         "d_SSIM_empirical_pvalue", "bg_d_SSIM_median",
@@ -54,6 +58,7 @@ def test_scale_h5_path_never_falls_back_to_legacy_results_windows():
 def test_empty_knn_scan_writes_a_valid_empty_summary(tmp_path):
     query = pd.DataFrame(columns=[
         "chrom", "window_id", "window_start", "window_end", "comparison",
+        "joint_valid_fraction",
     ])
     empty_knn = empty_knn_output(
         attach_scale_metadata(query, 4000, 25, 5), METRICS

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 设置3DNetMod运行环境、调用各阶段并整理结构域BED及BEDPE输出。
-
 from argparse import ArgumentParser
 import os
 from pathlib import Path

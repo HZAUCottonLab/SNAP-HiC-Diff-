@@ -15,8 +15,12 @@ import uuid
 
 import tad_staged_cluster as cluster
 from submit_tad_job import atomic_marker
+from tad_config import TAD_RESOLUTIONS
 
-KEYS = tuple(f"H1394/{signal}/{label}" for signal in ("raw", "balanced") for label in ("4kb", "8kb", "20kb"))
+KEYS = tuple(
+    f"H1394/{signal}/{resolution // 1000}kb"
+    for signal in ("raw", "balanced") for resolution in TAD_RESOLUTIONS
+)
 EXTRA_RULES = {"tad_staged_global_scale", "tad_staged_production_manifest", "publish_staged_tad", "extract_tad_boundaries", "merge_tad_boundaries"}
 TERMINAL = cluster.FAILED | {"SUCCEEDED"}
 
@@ -30,7 +34,7 @@ def immutable(path, value):
 
 def select_keys(keys):
     if not keys or len(keys) != len(set(keys)) or not set(keys) <= set(KEYS):
-        raise ValueError("select only explicit H1394 raw/balanced 4/8/20kb keys")
+        raise ValueError("select only explicit H1394 keys from " + ", ".join(KEYS))
     return list(keys)
 
 
@@ -210,7 +214,7 @@ def run(args):
                    "controller_lease": {"receipt": str(lease_path), "lock": str(lock_path), "nonce": nonce},
                    "science_python": str(cluster.SCIENCE_PYTHON), "gamma_cpus": 5,
                    "production_config": str(directory / "science.json")}
-        sources = {str(path): cluster.digest(path) for path in [config, cluster.REPO / "Snakefile", cluster.REPO / "rules/tad.smk", cluster.REPO / "rules/tad_staged_core.smk", cluster.REPO / "config/config.yaml", cluster.REPO / "config/chroms.yaml", cluster.REPO / "config/dsub_submit_tad.sh", cluster.REPO / "config/dsub_status.sh", cluster.REPO / "data/manifest_mcool.tsv", *[cluster.REPO / "scripts" / name for name in ("tad_staged_cluster.py", "tad_staged_production.py", "tad_staged_public.py", "tad_staged_config.py", "prepare_tad_staged.py", "run_3dnetmod_staged.py", "submit_tad_job.py", "tad_boundaries.py", "observe_tad_resources.py")]]}
+        sources = {str(path): cluster.digest(path) for path in [config, cluster.REPO / "Snakefile", cluster.REPO / "rules/tad.smk", cluster.REPO / "rules/tad_staged_main.smk", cluster.REPO / "rules/tad_staged_core.smk", cluster.REPO / "config/config.yaml", cluster.REPO / "config/chroms.yaml", cluster.REPO / "config/dsub_submit_tad.sh", cluster.REPO / "config/dsub_status.sh", cluster.REPO / "data/manifest_mcool.tsv", *[cluster.REPO / "scripts" / name for name in ("tad_staged_cluster.py", "tad_staged_production.py", "tad_staged_public.py", "tad_staged_config.py", "prepare_tad_staged.py", "run_3dnetmod_staged.py", "submit_tad_job.py", "tad_boundaries.py", "observe_tad_resources.py")]]}
         launch = dict(directory=str(directory), logs=str(logs), config=str(config), root=str(root), section=section,
                       sources=sources, workflow_python=str(cluster.WORKFLOW_PYTHON), science_python=str(cluster.SCIENCE_PYTHON),
                       expected_runtime=args.expected_runtime, uid=os.getuid(), user=getpass.getuser())

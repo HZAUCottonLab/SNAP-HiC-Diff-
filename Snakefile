@@ -1,14 +1,9 @@
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-06-02（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 读取配置、样本和比较关系，组织矩阵处理、多尺度差异分析、绝缘变化定位及TAD分支。
-
 # SNAP-HiC-Diff Window Comparison Pipeline
 # Main Snakefile entry point
 
 import json
 import os
+from dataclasses import replace
 import pandas as pd
 import yaml
 
@@ -21,12 +16,38 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(workflow.snakefile))
 import sys
 
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "scripts"))
+from blas_threads import command_prefix
 from cworld_is_config import parse_cworld_is_settings
-from tad_config import parse_tad_settings
+from is_boundary_config import parse_is_boundary_settings
+from knn_screen import parse_candidate_screen
+from locus_heatmap_config import parse_locus_heatmap_settings
+from locus_heatmap_workflow import heatmap_context, normalize_heatmap_cli, mcool_manifest_path
+from tad_config import TadConfigError, parse_tad_settings
 from window_scale_config import build_window_scales
 
+config = normalize_heatmap_cli(config, workflow.config_settings.config)
+if command_prefix(config):
+    shell.prefix(command_prefix(config))
 CWORLD_IS = parse_cworld_is_settings(config)
+CANDIDATE_SCREEN = parse_candidate_screen(config)
 TAD = parse_tad_settings(config)
+IS_BOUNDARY = parse_is_boundary_settings(config, CWORLD_IS, TAD)
+if IS_BOUNDARY.enabled and not TAD.enabled:
+    raise TadConfigError(
+        "ERROR[TAD_CONFIG_INVALID] is_boundary_annotation.enabled requires tad.enabled"
+    )
+LOCUS_HEATMAP = parse_locus_heatmap_settings(config, config["resolution"])
+KNN_HEATMAP_ENABLED = config.get("knn_significant_heatmap", {}).get("enabled", False)
+if LOCUS_HEATMAP.enabled and not IS_BOUNDARY.enabled:
+    # The annotated locus table this rule reads only exists when boundary
+    # annotation runs. Auto-disable instead of failing: turning annotation off
+    # is a supported configuration that the other plotting rules survive.
+    print(
+        "WARNING[LOCUS_HEATMAP_CONFIG_INVALID] locus_heatmap.enabled requires "
+        "is_boundary_annotation.enabled; locus heatmaps are disabled for this run",
+        file=sys.stderr,
+    )
+    LOCUS_HEATMAP = replace(LOCUS_HEATMAP, enabled=False)
 TAD_RESOLUTIONS = TAD.resolutions
 TAD_SIGNALS = TAD.signals
 TAD_LABELS = {resolution: "{}kb".format(resolution // 1000) for resolution in TAD_RESOLUTIONS}
@@ -82,6 +103,37 @@ def tad_boundary_path(sample, resolution, signal):
 def tad_merged_boundary_path(sample, signal):
     return "{}/tad_boundaries/{}.multires.{}.boundaries.bed".format(OUTDIR, sample, signal)
 
+
+def unified_boundary_path(sample):
+    return "{}/tad_boundaries/{}.multires.unified.boundaries.tsv".format(OUTDIR, sample)
+
+
+def boundary_jitter_path(sample):
+    return "{}/tad_boundaries/{}.boundary_jitter_offsets.tsv".format(OUTDIR, sample)
+
+
+def boundary_view_path(sample):
+    return "{}/tad_boundaries/{}.annotation_views.tsv".format(OUTDIR, sample)
+
+
+def boundary_tad_unevaluable_path(sample):
+    return "{}/tad_boundaries/{}.tad_unevaluable.tsv".format(OUTDIR, sample)
+
+
+def boundary_event_path(comparison):
+    return "{}/tad_boundary_events/{}.boundary_events.tsv".format(OUTDIR, comparison)
+
+
+def boundary_stability_path(comparison):
+    return "{}/tad_boundary_events/{}.boundary_event_stability.tsv".format(OUTDIR, comparison)
+
+
+def annotated_locus_path(comparison, tier):
+    suffix = "_preliminary" if tier == "preliminary" else ""
+    return MULTISCALE_ROOT + "/{}/is_change/{}_is_change_loci{}.boundary_annotated.tsv".format(
+        comparison, comparison, suffix
+    )
+
 # ==============================================================================
 # Helper Functions
 # ==============================================================================
@@ -92,19 +144,14 @@ def get_chroms():
 
 
 def get_sample_mcool(sample):
-    """Get mcool path for a sample.
-    
-    Reads data/manifest_mcool.tsv if it exists (output of convert_to_mcool),
-    otherwise falls back to the original config manifest.
-    Raises KeyError if sample not found in the active manifest.
-    """
-    if os.path.exists("data/manifest_mcool.tsv"):
-        manifest = pd.read_csv("data/manifest_mcool.tsv", sep="\t")
-    else:
-        manifest = pd.read_csv(config["manifest"], sep="\t")
+    """Resolve the sample in exactly the manifest bound to provenance."""
+    manifest = pd.read_csv(get_mcool_manifest_path(), sep="\t")
     row = manifest[manifest["sample_id"] == sample].iloc[0]
     return row["cool_uri"]
 
+
+def get_mcool_manifest_path():
+    return str(mcool_manifest_path(config, "."))
 
 
 def get_sample_pairs():
@@ -167,7 +214,10 @@ def get_comparison_is_file(comparison, member_index):
 
 include: "rules/convert_to_mcool.smk"
 include: "rules/validate_inputs.smk"
-include: "rules/extract_chrom.smk"
+if config.get("depth_matching", {}).get("enabled", False):
+    include: "rules/thin_extract.smk"
+else:
+    include: "rules/extract_chrom.smk"
 include: "rules/extract_expected.smk"
 include: "rules/compute_oe_matrix.smk"
 include: "rules/compute_gap_qc.smk"
@@ -178,7 +228,17 @@ include: "rules/knn_significant_heatmap.smk"
 include: "rules/compute_IS.smk"
 include: "rules/meltron.smk"
 include: "rules/is_change.smk"
-include: "rules/tad.smk"
+if TAD.enabled:
+    if TAD.method == "staged":
+        include: "rules/tad_staged_main.smk"
+    else:
+        include: "rules/tad.smk"
+    include: "rules/is_boundary_annotation.smk"
+if LOCUS_HEATMAP.enabled:
+    LOCUS_HEATMAP_CONTEXT = heatmap_context(config, SCRIPT_DIR)
+    LOCUS_HEATMAP_CONTEXT["MCOOL_MANIFEST"] = os.path.abspath(get_mcool_manifest_path())
+    include: "rules/locus_heatmap.smk"
+    include: "rules/locus_heatmap_provenance.smk"
 
 # ==============================================================================
 # Default Rules
@@ -234,11 +294,15 @@ SCALE_ALL_OUTPUTS = (
         scale=SCALE_LABELS,
         comparison=get_window_compare_pairs(),
     )
-    + expand(
-        SCALE_ROOT + "/{scale}/logs/knn_significant_heatmap/{comparison}/{chrom}.done",
-        scale=SCALE_LABELS,
-        comparison=get_window_compare_pairs(),
-        chrom=get_chroms(),
+    + (
+        expand(
+            SCALE_ROOT + "/{scale}/logs/knn_significant_heatmap/{comparison}/{chrom}.done",
+            scale=SCALE_LABELS,
+            comparison=get_window_compare_pairs(),
+            chrom=get_chroms(),
+        )
+        if KNN_HEATMAP_ENABLED
+        else []
     )
     + expand(
         SCALE_ROOT + "/{scale}/meltron/{comparison}/{comparison}_meltron_merged.tsv",
@@ -284,12 +348,96 @@ TAD_ALL_OUTPUTS = [
     tad_merged_boundary_path(sample, signal)
     for sample in SAMPLES
     for signal in TAD_SIGNALS
-]
+] if TAD.enabled else []
 
+# Keep a focused TAD-only entry point in addition to the complete pipeline.
+# The default `all` target below still includes the same TAD outputs.
 rule tads_all:
     input:
         TAD_ALL_OUTPUTS
 
+IS_BOUNDARY_ALL_OUTPUTS = (
+    expand(
+        OUTDIR + "/tad_boundaries/{sample}.multires.unified.boundaries.tsv",
+        sample=SAMPLES,
+    )
+    + expand(
+        OUTDIR + "/tad_boundaries/{sample}.boundary_jitter_offsets.tsv",
+        sample=SAMPLES,
+    )
+    + expand(
+        OUTDIR + "/tad_boundaries/{sample}.annotation_views.tsv",
+        sample=SAMPLES,
+    )
+    + expand(
+        OUTDIR + "/tad_boundaries/{sample}.tad_unevaluable.tsv",
+        sample=SAMPLES,
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.boundary_events.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.boundary_event_stability.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.matching_qc.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.boundary_strength_by_scale.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.boundary_strength_summary.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.annotation_qc.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.annotation_summary.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.boundary_point_map.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci.boundary_annotated.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci_preliminary.boundary_annotated.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    + expand(
+        MULTISCALE_ROOT + "/{comparison}/is_change/figures/manifest.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    if IS_BOUNDARY.enabled
+    else []
+)
+
+PERMUTATION_ALL_OUTPUTS = (
+    expand(
+        OUTDIR + "/tad_boundary_events/{comparison}.{tier}.permutation.tsv",
+        comparison=get_window_compare_pairs(), tier=("primary", "preliminary"),
+    )
+    if IS_BOUNDARY.permutation.enabled
+    else []
+)
+
+LOCUS_HEATMAP_ALL_OUTPUTS = (
+    expand(
+        MULTISCALE_ROOT + "/{comparison}/is_change/locus_heatmaps/prune_report.tsv",
+        comparison=get_window_compare_pairs(),
+    )
+    if LOCUS_HEATMAP.enabled
+    else []
+)
 
 rule all:
     input:
@@ -297,6 +445,9 @@ rule all:
         SCALE_ALL_OUTPUTS,
         MULTISCALE_ALL_OUTPUTS,
         TAD_ALL_OUTPUTS,
+        IS_BOUNDARY_ALL_OUTPUTS,
+        PERMUTATION_ALL_OUTPUTS,
+        LOCUS_HEATMAP_ALL_OUTPUTS,
     default_target: True
 
 

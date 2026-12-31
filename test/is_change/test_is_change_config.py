@@ -27,7 +27,6 @@ def valid_config():
             }
         },
         "is_change": {
-            "raw_knn_pvalue_threshold": 0.05,
             "meltron_score_threshold": 5.0,
             "merge_gap_bp": 0,
             "context_bp": 300000,
@@ -60,12 +59,25 @@ def test_parses_scales_and_bands(valid_config):
     assert settings.scale_bands["small"] == (32000, 60000, 92000)
 
 
+def test_omitted_diagnostic_plot_limit_defaults_to_fifty(valid_config):
+    del valid_config["is_change"]["diagnostic_plot_top_n"]
+    assert parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config)).diagnostic_plot_top_n == 50
+
+
 def test_zero_diagnostic_plot_limit_means_plot_all_regions(valid_config):
     valid_config["is_change"]["diagnostic_plot_top_n"] = 0
 
     settings = parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config))
 
     assert settings.diagnostic_plot_top_n == 0
+
+
+@pytest.mark.parametrize("value", [-1, 1.0, True, "0"])
+def test_diagnostic_plot_limit_rejects_negative_noninteger_or_boolean(valid_config, value):
+    valid_config["is_change"]["diagnostic_plot_top_n"] = value
+
+    with pytest.raises(ConfigError, match="diagnostic_plot_top_n"):
+        parse_is_change_settings(valid_config, parse_cworld_is_settings(valid_config))
 
 
 def test_repository_config_uses_exact_two_of_three_local_fraction():
@@ -78,6 +90,14 @@ def test_repository_config_uses_exact_two_of_three_local_fraction():
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
+        (
+            lambda c: c["is_change"].update(raw_knn_pvalue_threshold=0.05),
+            "candidate_screen.pvalue_threshold",
+        ),
+        (
+            lambda c: c["meltron"].update(min_significant=1),
+            "candidate_screen.min_metrics",
+        ),
         (lambda c: c["is_change"].update(merge_gap_bp=1), "merge_gap_bp"),
         (lambda c: c["is_change"].update(high_percentile=1.0), "high_percentile"),
         (

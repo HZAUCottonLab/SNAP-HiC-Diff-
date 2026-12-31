@@ -61,7 +61,7 @@ def test_cpu_change_does_not_change_scientific_fingerprint():
 
 def test_hsvm_global_rotation_preserves_original_even_nonempty():
     # Extract only the pure helper so the login-node/static test does not import NumPy.
-    source = ROOT / "scripts/python3_3dnetmod/3DNetMod_HSVM.py"
+    source = ROOT / "scripts/staged_backend/python3_3dnetmod/3DNetMod_HSVM.py"
     tree = ast.parse(source.read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "ordered_community_files")
@@ -424,7 +424,7 @@ def test_partition_real_window_batch_reads_once_and_preserves_pairs(tmp_path, mo
     monkeypatch.setattr(inputs, "_window_cursors", cursor)
     monkeypatch.setattr(sys, "path", list(sys.path))
     stat = Path(uri).stat()
-    run = {"code_dir": str(ROOT / "scripts/python3_3dnetmod"), "settings": settings,
+    run = {"code_dir": str(ROOT / "scripts/staged_backend/python3_3dnetmod"), "settings": settings,
            "input_uri": uri, "sample": "sample", "signal": "raw", "resolution": 4000,
            "tags": ["tag", "gps", "mmcp", "hsvm"], "retain_matrices": True,
            "source_hashes": [], "settings_inputs": [],
@@ -544,3 +544,37 @@ def test_partition_early_invalidation_removes_only_own_success(tmp_path, monkeyp
         staged.run_stage("build-windows", incoming, output, 1, batch_id="b1")
     assert not success.exists()
     assert state.read_bytes() == previous and upstream.exists()
+
+
+def test_staged_backend_isolated_and_provides_the_production_hooks(monkeypatch):
+    """Check the actual producer, planner and worker bindings without running science."""
+    import yaml
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    from staged_backend import tad_from_mcool
+    from tad_config import parse_tad_settings
+    from tad_window_inputs import _default_code_dir, _window_module
+    from prepare_tad_staged import producer_inputs
+
+    config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+    legacy = parse_tad_settings(config)
+    assert legacy.method == "legacy"
+    assert legacy.code_dir == "scripts/python3_3dnetmod"
+    config["tad"]["method"] = "staged"
+    code = Path(parse_tad_settings(config).code_dir)
+    assert code == ROOT / "scripts/staged_backend/python3_3dnetmod"
+    assert code == Path(_default_code_dir())
+    assert callable(_window_module(str(code)).window_plan)
+    assert callable(tad_from_mcool.global_scale_artifact)
+    for records in (producer_inputs(), staged.source_records(code, production=True)):
+        paths = {Path(r["path"]) for r in records}
+        assert Path(tad_from_mcool.__file__) in paths
+        assert ROOT / "scripts/tad_from_mcool.py" not in paths
+    for module, function, keywords in (
+        ("find_max_gamma", "find_max_gamma", {"candidate_mapper"}),
+        ("3DNetMod_HSVM", "ordered_community_files", {"files"}),
+        ("remove_chaos_communities", "remove_chaos_communities", {"community_files", "chaos_inputs"}),
+    ):
+        tree = ast.parse((code / (module + ".py")).read_text())
+        signature = next(node.args for node in tree.body
+                         if isinstance(node, ast.FunctionDef) and node.name == function)
+        assert keywords <= {arg.arg for arg in signature.args + signature.kwonlyargs}
