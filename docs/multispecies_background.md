@@ -32,6 +32,35 @@ config/dsub_submit_multispecies_background.sh --submit first_scope          # �
 
 提交前要先把改动提交到 git，输出目录不能已经存在。每个重复一个作业，每一对一个作业，然后是 `final` 和 `report`；前面的作业成功，后面的才开始。
 
+## 时间上限、环境和重投
+
+| 作业 | 核 | 上限（秒） | 依据 |
+|---|---|---|---|
+| 每个重复 `sample_*` | 2 | 2700 | 一个人类重复的 12 号染色体约 450 秒，平均只用约 1 核，内存 3.0 GB |
+| 每一对 `pair_*` | 4 | 1800 | 没有在真实规模上测过 |
+| `final` | 8 | 3600 | 同上 |
+| `report` | 8 | 1800 | 同上 |
+
+第一批最坏 22.0 核时；每多一对，最坏多 5.0 核时。每核 5 GB 内存，所以 `sample` 的内存上限是 10 GB；`.hic` 和 pairs 的真实大文件没有测过。
+
+每个作业用 `env -i` 开始，只保留脚本里列出的变量，所以 `hictk` 和 joblib 的工作进程也不受登录环境影响。
+
+作业失败或超时后，调度系统会把等它的作业也标为 FAILED，其他作业照常运行。用 `djob 作业号` 确认已经结束，看日志，再从输出目录里的代码副本重投：
+
+```bash
+cd /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_first_scope
+cat logs/dsub/submitted.tsv         # 作业号、作业名、依赖
+bash code/config/dsub_submit_multispecies_background.sh --resubmit first_scope 5400 sample_HFFc6_bio1
+```
+
+5400 是所列作业的新上限（秒）。等它们的作业会自动一起重投，用原来的上限；其他作业不动。
+
+- 有几个作业失败时，一次写全作业名；否则新作业会依赖一个已经失败的旧作业，马上又失败。
+- 做完的步骤保留：深度记录已写好的重复不再导入，Snakemake 只补没完成的文件。
+- 如果日志写 `output already exists`，说明上次恰好在发布抽稀结果时被杀。把 `groups/版本/raw/重复` 和 `groups/版本/balanced/重复` 改名移开，再重投。
+- 如果原因是代码错误，不能重投：代码副本固定在提交时的版本。改好并提交 git 后，换一个输出目录重新 `--submit`。
+- 旧作业号太久以后可能被调度系统清掉，那时依赖会不会被接受没有测过。
+
 ## 处理步骤和选择
 
 **深度。** 目标是每 Mb 130,594.8 个 cis 接触，等于棉花全基因组 300M。每个基因组的目标是这个密度乘以 `chrom_sizes` 的总长，人类是 403,312,127。先数全基因组的 cis 接触，算出保留概率，再对要计算的染色体抽稀。目标数、实际数和来源文件的大小与时间记录在 `groups/版本/import/重复.json`。

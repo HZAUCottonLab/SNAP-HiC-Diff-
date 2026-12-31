@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -126,6 +128,97 @@ def test_both_null_sets_of_the_locus_output_leave_the_own_unit_out(tmp_path):
     assert table.loc[("cotton_only", "c0"), "n_null_pairs"] == 2 and table.loc[("cotton_only", "c2"), "n_null_pairs"] == 3
     assert table.loc[("all_species", "c0"), "n_null_pairs"] == 3 and table.loc[("all_species", "c0"), "n_null_units"] == 1800
     assert len(list(tmp_path.glob("*/c?.tsv"))) == 8
+
+
+# ── submission ───────────────────────────────────────────────────────────────
+
+SUBMIT = "config/dsub_submit_multispecies_background.sh"
+PROBE = """
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from joblib import Parallel, delayed
+import multispecies_background as ms
+show, real = ["/usr/bin/env", "-0"], subprocess.run
+seen = dict(version=ms.hictk("--version"))
+ms.subprocess.run = lambda command, **options: real(show, **options)       # what hictk would get
+seen["hictk"] = ms.hictk("dump")
+ms.subprocess.run = real
+seen["worker"] = Parallel(n_jobs=2)(delayed(subprocess.check_output)(show, text=True) for _ in range(2))[0]
+print(json.dumps(seen))
+"""
+
+
+@slow
+def test_the_submitting_shell_reaches_neither_hictk_nor_a_worker(tmp_path):
+    """The command of a real job, with a probe in place of the program, started from a shell with wrong settings."""
+    import multispecies_background as ms
+    planned = subprocess.run(["bash", str(REPO / SUBMIT), "--dry-run", "first_scope"], check=True, capture_output=True,
+                             text=True).stdout.splitlines()
+    outdir = ms.load("first_scope")[0]["outdir"]
+    commands = [shlex.split(line)[-1] for line in planned if line.startswith("dsub")]
+    assert len(commands) == 8
+    before, program, _ = commands[0].partition(f"{outdir}/code/scripts/multispecies_background.py")
+    assert program and all(command.startswith(before) for command in commands)      # the same for all jobs
+    (tmp_path / "tmp").mkdir()
+    (tmp_path / "probe.py").write_text(PROBE)
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "hictk").write_text("#!/bin/sh\necho fake\n")
+    (fake / "hictk").chmod(0o755)
+    (tmp_path / "bash_env").write_text(f"export FROM_BASH_ENV=1 PATH={fake}:$PATH\n")
+    wrong = dict(PATH=f"{fake}:/usr/bin:/bin", BASH_ENV=str(tmp_path / "bash_env"), LD_LIBRARY_PATH=str(fake), LC_ALL="C")
+    done = subprocess.run(["bash", "-c", f"{before.replace(outdir, str(tmp_path))} {tmp_path}/probe.py {REPO}/scripts"],
+                          env={"HOME": os.environ["HOME"], "USER": "me", "LOGNAME": "me", "CCS_JOB_ID": "77", **wrong},
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    problems = [] if seen["version"].startswith("hictk") else ["version"]
+    for name in ("hictk", "worker"):
+        found = dict(entry.split("=", 1) for entry in seen[name].split("\0") if entry)
+        expected = dict(PATH=f"{ms.load('first_scope')[0]['snaphic']}/bin:/usr/bin:/bin", LANG="en_US.UTF-8", USER="me",
+                        CCS_JOB_ID="77", TMPDIR=f"{tmp_path}/tmp", OMP_NUM_THREADS="1")
+        problems += [f"{name}: {key}={found.get(key)}" for key in expected if found.get(key) != expected[key]]
+        problems += [f"{name}: {key}" for key in ("BASH_ENV", "FROM_BASH_ENV", "LD_LIBRARY_PATH", "LC_ALL") if key in found]
+    assert not problems
+
+
+def test_a_failed_job_is_resubmitted_with_the_jobs_that_wait_for_it(tmp_path):
+    shutil.copytree(REPO / "config", tmp_path / "repo/config")
+    (tmp_path / "repo/scripts").symlink_to(REPO / "scripts", target_is_directory=True)
+    plan, out = tmp_path / "repo/config/multispecies_background.yaml", tmp_path / "out"
+    plan.write_text(plan.read_text().replace(
+        "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_first_scope", str(out)))
+    (out / "logs/dsub").mkdir(parents=True)
+    table = out / "logs/dsub/submitted.tsv"
+    import multispecies_background as ms
+    human = ms.load("first_scope")[1][1]
+    names = [f"sample_{name}" for name in human.samples] + [f"pair_{p['pair_id']}" for p in human.pairs] + ["final", "report"]
+    table.write_text("".join(f"{20_000_001 + i}\t{name}\t\n" for i, name in enumerate(names)))
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "dsub").write_text(f"""#!/usr/bin/env bash
+printf '%s ' "$@" >> {stub}/calls; echo >> {stub}/calls
+echo "Submit job <$((40000000 + $(wc -l < {stub}/calls)))> successfully."
+""")
+    (stub / "dsub").chmod(0o755)
+
+    def resubmit(*arguments):
+        return subprocess.run(["bash", str(tmp_path / "repo" / SUBMIT), "--resubmit", "first_scope", *arguments],
+                              capture_output=True, text=True, env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path)})
+    for wrong in (["5400", "sample_none"], ["soon", names[0]], ["5400"]):
+        assert resubmit(*wrong).returncode == 2 and not (stub / "calls").exists()
+    done = resubmit("5400", names[0])
+    assert done.returncode == 0, done.stderr
+    rows = [line.split("\t") for line in table.read_text().splitlines()][len(names):]
+    # The other replicate of the pair and the other pair keep their jobs.
+    assert rows == [["40000001", names[0], ""],
+                    ["40000002", names[4], "40000001=SUCCEEDED&&20000002=SUCCEEDED"],
+                    ["40000003", "final", "40000002=SUCCEEDED&&20000006=SUCCEEDED"],
+                    ["40000004", "report", "40000003=SUCCEEDED"]]
+    calls = (stub / "calls").read_text().splitlines()
+    assert [call.split("-T ")[1].split()[0] for call in calls] == ["5400", "1800", "3600", "1800"]
+    assert resubmit("7200", "report").returncode == 0       # the last job of a name counts
+    assert table.read_text().splitlines()[-1] == "40000005\treport\t40000003=SUCCEEDED"
 
 
 # ── synthetic second species ─────────────────────────────────────────────────
