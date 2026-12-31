@@ -65,6 +65,25 @@ bedGraph bin start as Meltron `viewpoint` and verifies that every complete
 bedGraph bin has exactly that width, so Meltron infers the configured
 resolution rather than a midpoint-derived half-resolution.
 
+Before locus heatmaps, the workflow removes primary loci classified as
+`not_at_boundary`, then excludes the weakest 20% ranked by absolute summit
+ΔIS (B−A), pooling chromosomes within each comparison. Missing summits use
+`event_start`; missing IS values are reported separately. Adjust
+`locus_heatmap.drop_lowest_delta_is_percent` in `config/config.yaml` to change
+the percentage. Selection lists and counts are saved alongside the heatmaps;
+the original IS-change loci and boundary classifications are preserved.
+See [the heatmap workflow guide](docs/locus-heatmaps.md) for ranking details.
+
+Locus figures default to PDF. The five directional changes have separate
+directories. The two summary rings use primary loci before heatmap filtering.
+See [display labels, output paths and denominators](docs/locus_publication.md).
+
+Legacy KNN chromosome heatmaps are disabled by default with
+`knn_significant_heatmap.enabled: false`. This skips their scan and plotting jobs
+in `all`; KNN empirical p-values, Meltron, IS-change calls, boundary annotation,
+and the final locus heatmaps (50 loci per batch) remain enabled. Set the flag to
+`true` to restore the legacy plots. Existing figures are retained.
+
 ### Multiscale window-analysis contract
 
 At the 4 kb production resolution, the configured window scales are:
@@ -118,8 +137,9 @@ Louvain aggregation, consensus comparisons, and boundary matching. The existing
 parameters. See [the method decision](docs/adr/0002-3dnetmod-exact-performance.md)
 and [implementation and validation](docs/performance/3dnetmod-optimization-implementation.md).
 
-The default workflow runs raw and balanced 3DNetMod D calls at 4 kb, 8 kb,
-and 20 kb for every manifest sample. Raw calls use positive pixel counts;
+The default workflow runs raw and balanced 3DNetMod D calls at 4 kb and 20 kb
+for every manifest sample. Set `tad.enabled: false`, together with
+`is_boundary_annotation.enabled: false`, to skip 3DNetMod altogether. Raw calls use positive pixel counts;
 balanced calls use `count * weight1 * weight2` rescaled by one constant to raw-count depth. No chromosome is excluded by
 default.
 
@@ -135,14 +155,14 @@ Compute nodes do not create environments or access Conda channels.
 Stable outputs are:
 
 ```text
-results/tads/{sample}.{4kb|8kb|20kb}.{raw|balanced}.3dnetmod.bed
-results/tads/{sample}.{4kb|8kb|20kb}.{raw|balanced}.3dnetmod.bedpe
-results/tad_boundaries/{sample}.{4kb|8kb|20kb}.{raw|balanced}.boundaries.bed
+results/tads/{sample}.{4kb|20kb}.{raw|balanced}.3dnetmod.bed
+results/tads/{sample}.{4kb|20kb}.{raw|balanced}.3dnetmod.bedpe
+results/tad_boundaries/{sample}.{4kb|20kb}.{raw|balanced}.boundaries.bed
 results/tad_boundaries/{sample}.multires.{raw|balanced}.boundaries.bed
 ```
 
 Run one sample by targeting its two merged boundary files; Snakemake will pull
-the six required TAD calls:
+the four required TAD calls:
 
 ```bash
 snakemake --use-conda --conda-prefix "$PWD/.snakemake/conda" \
@@ -177,6 +197,96 @@ python scripts/cleanup_cworld_is.py --outdir results --samples H1394 H1395 H1396
 python scripts/cleanup_cworld_is.py --outdir results --samples H1394 H1395 H1396 H1397 H1398 H1406 H1409 H1410 H1436 L021 --execute
 dsub -s run_snakemake.sh
 ```
+
+## IS-change and TAD-boundary annotation
+
+This optional downstream layer annotates IS-change loci with a single,
+provenance-aware collection of TAD-boundary events. It is a boundary-level
+analysis: it does not infer complete-TAD split, fusion, or nested-domain
+topology. For `H1398_vs_L134`, direction is always A-to-B
+(`H1398` to `L134`): `gained_in_B` is present in L134 only and `lost_in_B` is
+present in H1398 only.
+
+Position and strength are deliberately separate axes. `position_state` reports
+whether a boundary is `conserved`, `gained_in_B`, `lost_in_B`, `shifted`,
+`complex`, or `ambiguous`. `strength_state` is evaluated only where useful
+from the multiscale IS curves: a conserved boundary can therefore be
+`weakened_in_B` or `strengthened_in_B` while its position remains conserved.
+IS and 3DNetMod both use the same Hi-C experiments, so their agreement is
+cross-method consistency evidence, not an independent biological replicate.
+
+Raw and balanced 3DNetMod boundary outputs remain intact. The annotation stage
+uses a downstream union only: overlapping calls retain `both` provenance and
+unmatched calls retain `raw_only` or `balanced_only` provenance. The raw and
+balanced calls are not pooled as replicates. Localization jitter is the 95th
+percentile of eligible technical offsets (at least 100 offsets); otherwise it
+falls back to 20 kb. The primary shifted-boundary search radius is 100 kb, and
+60/80/100 kb calls are retained as a sensitivity check. A shifted event is
+associated with an IS locus only through either endpoint support interval,
+never through the corridor between its old and new positions.
+
+The primary and `single_band_preliminary` IS-locus tables are annotated by the
+same algorithm but are published separately. Use the primary table for main
+summaries; preliminary calls are a sensitivity output and must not be pooled
+with it.
+
+Stable annotation outputs are:
+
+```text
+results/tad_boundaries/{sample}.multires.unified.boundaries.tsv
+results/tad_boundaries/{sample}.boundary_jitter_offsets.tsv
+results/tad_boundaries/{sample}.annotation_views.tsv
+results/tad_boundaries/{sample}.tad_unevaluable.tsv
+results/tad_boundary_events/{comparison}.boundary_events.tsv
+results/tad_boundary_events/{comparison}.boundary_event_stability.tsv
+results/tad_boundary_events/{comparison}.matching_qc.tsv
+results/tad_boundary_events/{comparison}.boundary_strength_by_scale.tsv
+results/tad_boundary_events/{comparison}.boundary_strength_summary.tsv
+results/tad_boundary_events/{comparison}.annotation_qc.tsv
+results/tad_boundary_events/{comparison}.annotation_summary.tsv
+results/multiscale/r4000/{comparison}/is_change/{comparison}_is_change_loci.boundary_annotated.tsv
+results/multiscale/r4000/{comparison}/is_change/{comparison}_is_change_loci_preliminary.boundary_annotated.tsv
+results/multiscale/r4000/{comparison}/is_change/figures/manifest.tsv
+results/tad_boundary_events/{comparison}.primary.permutation.tsv  # optional
+results/tad_boundary_events/{comparison}.preliminary.permutation.tsv  # optional
+```
+
+Target the H1398-to-L134 annotated primary table and its diagnostic figure
+manifest as follows. This schedules its required TAD, IS, unification,
+matching, annotation, and plotting dependencies; it does not claim that data
+are available or that a production run has completed.
+
+```bash
+CONDA_OFFLINE=true snakemake --use-conda --conda-prefix "$PWD/.snakemake/conda" \
+  --configfile config/config.yaml -- \
+  results/multiscale/r4000/H1398_vs_L134/is_change/H1398_vs_L134_is_change_loci.boundary_annotated.tsv \
+  results/multiscale/r4000/H1398_vs_L134/is_change/figures/manifest.tsv
+```
+
+The set-level permutation analysis is disabled by default and is not a
+locus-level P value. Enable it only for a deliberate sensitivity analysis:
+
+```yaml
+is_boundary_annotation:
+  permutation:
+    enabled: true
+```
+
+For a deterministic visual audit, use the annotation-mode figure manifest's
+`locus_id` (not the non-unique `region_id`) together with its
+`boundary_event_id`; an empty event ID explicitly records no endpoint event.
+The plot selector retains one deterministic representative for every available
+`position_state` before it fills the global top-N list. Filter to simple
+classes and inspect up to 20 loci from every sufficiently populated class.
+Record `boundary_event_id`, reviewer, `pass/fail`, and a note in
+`results/tad_boundary_events/{comparison}.visual_review.tsv`. This manual QC
+artifact is neither a Snakemake completion dependency nor a statistical test.
+
+The rationale and implementation contract are in the
+[design](docs/superpowers/specs/2026-09-03-is-change-tad-boundary-annotation-design.md),
+[implementation plan](docs/superpowers/plans/2026-09-03-is-change-tad-boundary-annotation.md),
+[ADR-0001](docs/adr/0001-3dnetmod-raw-and-balanced-signals.md), and
+[ADR-0002](docs/adr/0002-downstream-unified-tad-boundary-view.md).
 
 ---
 

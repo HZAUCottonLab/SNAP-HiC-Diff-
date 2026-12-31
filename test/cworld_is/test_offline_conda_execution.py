@@ -192,10 +192,10 @@ def test_meltron_gitlink_declares_its_official_source_mapping():
 
 def test_launcher_preflights_meltron_source_before_calling_snakemake():
     script = RUN_SNAKEMAKE.read_text()
-    source_file = "${WORKDIR}/env/Meltron/command_line_apps/Meltron.R"
+    source_file = "${WORKDIR}/scripts/vendor/meltron/Meltron.R"
 
     assert source_file in script
-    assert "git submodule update --init --recursive" in script
+    assert "git submodule" not in script
     assert script.index(source_file) < script.index("snakemake " + "\\")
 
 

@@ -17,7 +17,7 @@ def repository_config():
 
 def test_repository_tad_contract_is_exact():
     settings = parse_tad_settings(repository_config())
-    assert settings.resolutions == (4000, 8000, 20000)
+    assert settings.resolutions == (4000, 20000)
     assert settings.signals == ("raw", "balanced")
     assert settings.threads == 20
     assert settings.excluded_chromosomes == ()
@@ -29,7 +29,8 @@ def test_repository_tad_contract_is_exact():
 @pytest.mark.parametrize(
     "mutate,match",
     [
-        (lambda config: config["tad"].update(resolutions=[4000, 20000]), "resolutions"),
+        (lambda config: config["tad"].update(resolutions=[4000, 8000, 20000]), "resolutions"),
+        (lambda config: config["tad"].update(resolutions=[4000.0, 20000]), "resolutions"),
         (lambda config: config["tad"].update(signals=["raw"]), "signals"),
         (lambda config: config["tad"].update(threads=0), "threads"),
         (lambda config: config["tad"].update(parameter_set="A"), "parameter_set"),
@@ -142,3 +143,21 @@ def test_d_overrides_accept_json_normalized_4kb_key():
     override = config["tad"]["d"]["resolution_overrides"].pop(4000)
     config["tad"]["d"]["resolution_overrides"] = {"4000": override}
     parse_tad_settings(config)
+
+
+def test_staged_resolution_selection_matches_the_main_config(capsys):
+    import prepare_tad_staged
+    import tad_staged_production
+
+    for filename in ("config.yaml", "config-yjwang25.yaml"):
+        config = yaml.safe_load((REPO / "config" / filename).read_text())
+        assert parse_tad_settings(config).resolutions == (4000, 20000)
+        assert config["convert"]["resolutions"] == [4000, 10000, 20000, 100000]
+    assert set(tad_staged_production.KEYS) == {
+        f"H1394/{signal}/{label}" for signal in ("raw", "balanced") for label in ("4kb", "20kb")
+    }
+    for command in ("scale", "manifest"):
+        with pytest.raises(SystemExit) as error:
+            prepare_tad_staged.cli([command, "--resolution", "8000"])
+        assert error.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err

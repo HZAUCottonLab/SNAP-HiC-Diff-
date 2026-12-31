@@ -18,9 +18,9 @@ def load_converter():
     return module
 
 
-def test_conversion_builds_balanced_4_8_10_20_100kb_mcool():
+def test_conversion_builds_balanced_4_10_20_100kb_mcool():
     config = yaml.safe_load((REPO / "config" / "config.yaml").read_text())
-    assert config["convert"]["resolutions"] == [4000, 8000, 10000, 20000, 100000]
+    assert config["convert"]["resolutions"] == [4000, 10000, 20000, 100000]
 
     converter = load_converter()
     with patch.object(converter.subprocess, "run") as run:
@@ -36,7 +36,7 @@ def test_conversion_builds_balanced_4_8_10_20_100kb_mcool():
         [
             "cooler", "zoomify", "input.cool",
             "-o", "output.mcool",
-            "-r", "4000,8000,10000,20000,100000",
+            "-r", "4000,10000,20000,100000",
             "--balance",
             "--nproc", "20",
         ],

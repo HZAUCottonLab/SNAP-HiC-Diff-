@@ -1,12 +1,4 @@
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 从mcool提取raw或balanced互作，生成3DNetMod输入、设置文件和就绪标志。
-# 使用说明: balanced互作先乘两端权重，再按保留像素总量缩放到raw计数尺度；输入mcool保持只读。
-
 from argparse import ArgumentError, ArgumentParser
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -144,26 +136,6 @@ def validate_mcool_resolution(mcool_path, resolution, sample, signal):
             )
 
 
-def _balanced_keep_and_scale(bin1, bin2, count, weights, keep):
-    """Original global keep/NumPy reduction; no bin or chromosome restriction."""
-    weight1 = weights[bin1]
-    weight2 = weights[bin2]
-    keep &= (
-        np.isfinite(weight1) & np.isfinite(weight2)
-        & (weight1 > 0) & (weight2 > 0)
-    )
-    value = count * weight1 * weight2
-    keep &= np.isfinite(value) & (value > 0)
-    scale = raw_sum = weighted_sum = None
-    if keep.any():
-        # Keep the original contiguous filtered arrays, source ordering, dtype
-        # and NumPy sum operation. Partial/block sums are not equivalent.
-        raw_sum = count[keep].sum()
-        weighted_sum = value[keep].sum()
-        scale = raw_sum / weighted_sum
-    return keep, value, scale, raw_sum, weighted_sum
-
-
 def iter_pixels_as_triples(clr, signal):
     if signal not in VALID_SIGNALS:
         raise TadError("TAD_CONFIG_INVALID", signal=signal)
@@ -175,84 +147,20 @@ def iter_pixels_as_triples(clr, signal):
     value = count
     if signal == "balanced":
         weights = clr.bins()[:]["weight"].to_numpy(dtype=float)
-        keep, value, scale, _, _ = _balanced_keep_and_scale(bin1, bin2, count, weights, keep)
-        if scale is not None:
-            # Preserve multiplication over the entire original value array,
-            # including its masked entries. Do not filter again after scaling.
-            value = value * scale
+        weight1 = weights[bin1]
+        weight2 = weights[bin2]
+        keep &= (
+            np.isfinite(weight1) & np.isfinite(weight2)
+            & (weight1 > 0) & (weight2 > 0)
+        )
+        value = count * weight1 * weight2
+        keep &= np.isfinite(value) & (value > 0)
+        if keep.any():
+            # ICE weights make values ~1e-3, but 3DNetMod log2-transforms with
+            # a raw-count guard (>=1); rescale to the raw contact depth.
+            value = value * (count[keep].sum() / value[keep].sum())
     for b1, b2, v in zip(bin1[keep], bin2[keep], value[keep]):
         yield int(b1) + 1, int(b2) + 1, float(v)
-
-
-def _array_sha256(array):
-    """Hash existing 1-D arrays in storage order without a whole-array copy."""
-    array = np.asarray(array)
-    result = hashlib.sha256()
-    result.update(str(array.dtype).encode("ascii"))
-    result.update(str(array.shape).encode("ascii"))
-    for first in range(0, array.size, 1024 * 1024):
-        block = np.ascontiguousarray(array[first:first + 1024 * 1024])
-        result.update(memoryview(block).cast("B"))
-    return result.hexdigest()
-
-
-def global_scale_artifact(clr, signal="balanced"):
-    """Compute the original whole-cooler factor once, with reusable provenance.
-
-    All stored pixels, including trans and chromosomes excluded downstream,
-    contribute under the original keep rule. This deliberately retains the
-    original full-table memory cost and NumPy reduction. Raw performs no scan.
-    Empty keep does not receive an invented scale. Nonfinite/zero factors are
-    recorded as unusable for the positive-scale staged reader, while the legacy
-    iterator above retains its original behavior on those inputs.
-    """
-    if signal not in VALID_SIGNALS:
-        raise TadError("TAD_CONFIG_INVALID", signal=signal)
-    artifact = {"schema_version": 1, "signal": signal, "input_uri": clr.uri,
-                "scale": None, "scale_hex": None, "status": "not-required"}
-    if signal == "raw":
-        return artifact
-    pixels = clr.pixels()[:]
-    bin1 = pixels["bin1_id"].to_numpy()
-    bin2 = pixels["bin2_id"].to_numpy()
-    count = pixels["count"].to_numpy(dtype=float)
-    keep = np.isfinite(count) & (count > 0)
-    weights = clr.bins()[:]["weight"].to_numpy(dtype=float)
-    keep, _, scale, raw_sum, weighted_sum = _balanced_keep_and_scale(bin1, bin2, count, weights, keep)
-    status = "empty-keep" if scale is None else (
-        "nonfinite-scale" if not np.isfinite(scale) else "nonpositive-scale" if scale <= 0 else "ready")
-    source = Path(clr.filename).resolve()
-    stat = source.stat()
-    finite = lambda value: float(value) if value is not None and np.isfinite(value) else None
-    artifact.update(status=status, scale=finite(scale), scale_hex=None if scale is None else float(scale).hex(),
-        resolution=None if clr.binsize is None else int(clr.binsize), total_pixels=len(pixels), kept_pixels=int(keep.sum()),
-        raw_sum=finite(raw_sum), raw_sum_hex=None if raw_sum is None else float(raw_sum).hex(),
-        weighted_sum=finite(weighted_sum), weighted_sum_hex=None if weighted_sum is None else float(weighted_sum).hex(),
-        source={"path": str(source), "size_bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns},
-        source_code_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        hashes={"bin1_id": _array_sha256(bin1), "bin2_id": _array_sha256(bin2),
-                "count": _array_sha256(pixels["count"].to_numpy()), "weight": _array_sha256(weights),
-                "keep": _array_sha256(keep)},
-        keep_rule="finite positive count; finite positive endpoint weights; finite positive weighted product",
-        reduction="count[keep].sum()/value[keep].sum() in full source pixel order, float64",
-        scope="all stored pixels including trans; no chromosome exclusions or local rebalancing")
-    return artifact
-
-
-def write_global_scale_artifact(clr, path, signal="balanced"):
-    """Publish one new factor JSON; never overwrite or write through old links."""
-    path = Path(path).resolve()
-    project = Path(__file__).resolve().parents[1]
-    if not any(root in path.parents for root in (project / "results", project / "tmp", project / "logs", Path("/tmp"))):
-        raise ValueError("global scale artifact must be in this account's results/tmp/logs")
-    if path.exists():
-        raise FileExistsError("refusing to overwrite global scale artifact: " + str(path))
-    artifact = global_scale_artifact(clr, signal)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Exclusive publication avoids replacing a second task's successful factor.
-    with path.open("x", encoding="utf-8") as handle:
-        handle.write(json.dumps(artifact, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
-    return artifact
 
 
 def write_bed_from_bins(path: Path, clr: cooler.Cooler) -> int:

@@ -54,7 +54,9 @@ def merge_window_pair_metrics(comparison, sample_a, sample_b, covariates_path, g
 
         # Merge on common keys
         merge_keys = ["chrom", "window_id", "window_start", "window_end"]
-        merged = cov_df.merge(gauss_df[merge_keys + ["MSE", "SSIM", "Spearman", "NCC"]],
+        # A missing column raises here rather than reaching the background as NaN.
+        merged = cov_df.merge(gauss_df[merge_keys + ["MSE", "SSIM", "Spearman", "NCC",
+                                                     "joint_valid_fraction"]],
                              on=merge_keys, how="left")
         merged = merged.merge(tw_df[merge_keys + ["tw_statistic", "tw_pvalue"]],
                             on=merge_keys, how="left")

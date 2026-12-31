@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from scripts.validate_knn_background import REQUIRED_COLUMNS, validate_background
 
 
@@ -30,6 +31,11 @@ def row(start=0, end=100000, comparison="a_vs_b"):
     return values
 
 
+def many(n=1000, first=0, comparison="a_vs_b"):
+    """dynamic k needs at least 1,000 complete windows."""
+    return [row(20000 * i, 20000 * i + 100000, comparison) for i in range(first, first + n)]
+
+
 def write_table(path: Path, rows, columns=REQUIRED_COLUMNS):
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(
@@ -41,10 +47,10 @@ def write_table(path: Path, rows, columns=REQUIRED_COLUMNS):
 
 def test_validate_background_returns_scale_audit(tmp_path):
     path = tmp_path / "background.tsv"
-    write_table(path, [row(), row(20000, 120000, "c_vs_d")])
-    audit = validate_background(path, SCALE, knn_k=2)
-    assert audit["row_count"] == 2
-    assert audit["valid_knn_rows"] == 2
+    write_table(path, [*many(), row(20000, 120000, "c_vs_d")])
+    audit = validate_background(path, SCALE, knn_k_cap=10000)
+    assert audit["row_count"] == 1001
+    assert audit["valid_knn_rows"] == 1001
     assert audit["resolution_bp"] == 4000
     assert audit["window_bins"] == 25
     assert audit["step_bins"] == 5
@@ -52,8 +58,8 @@ def test_validate_background_returns_scale_audit(tmp_path):
 
 def test_validate_background_accepts_the_existing_partial_tail_rule(tmp_path):
     path = tmp_path / "background.tsv"
-    write_table(path, [row(20000, 67999)])
-    assert validate_background(path, SCALE, knn_k=1)["row_count"] == 1
+    write_table(path, [row(20000, 67999), *many(first=2)])
+    assert validate_background(path, SCALE, knn_k_cap=10000)["row_count"] == 1001
 
 
 @pytest.mark.parametrize(
@@ -62,21 +68,21 @@ def test_validate_background_accepts_the_existing_partial_tail_rule(tmp_path):
         ([row(1, 100001)], "not on the 20000 bp step grid"),
         ([row(0, 40000)], "window length 40000 is outside"),
         ([row(), row()], "duplicate logical background row"),
-        ([{**row(), "MSE": "nan"}], "valid KNN rows 0 is smaller than knn_k 1"),
+        ([{**row(), "MSE": "nan"}], "valid KNN rows 0 is smaller than k 1000"),
     ],
 )
 def test_validate_background_rejects_invalid_rows(tmp_path, rows, message):
     path = tmp_path / "background.tsv"
     write_table(path, rows)
     with pytest.raises(ValueError, match=message):
-        validate_background(path, SCALE, knn_k=1)
+        validate_background(path, SCALE, knn_k_cap=10000)
 
 
 def test_validate_background_rejects_missing_columns(tmp_path):
     path = tmp_path / "background.tsv"
     write_table(path, [row()], columns=["chrom", "window_start", "window_end"])
     with pytest.raises(ValueError, match="background missing columns"):
-        validate_background(path, SCALE, knn_k=1)
+        validate_background(path, SCALE, knn_k_cap=10000)
 
 
 def test_cli_rejects_zero_step_bins_before_validating_rows(tmp_path):
@@ -96,8 +102,8 @@ def test_cli_rejects_zero_step_bins_before_validating_rows(tmp_path):
             "25",
             "--step-bins",
             "0",
-            "--knn-k",
-            "1",
+            "--knn-k-cap",
+            "10000",
             "--out",
             str(audit),
         ],
@@ -115,7 +121,7 @@ def test_cli_rejects_zero_step_bins_before_validating_rows(tmp_path):
 def test_cli_writes_the_scale_audit(tmp_path):
     background = tmp_path / "background.tsv"
     audit = tmp_path / "audit.json"
-    write_table(background, [row()])
+    write_table(background, many())
 
     result = subprocess.run(
         [
@@ -129,8 +135,8 @@ def test_cli_writes_the_scale_audit(tmp_path):
             "25",
             "--step-bins",
             "5",
-            "--knn-k",
-            "1",
+            "--knn-k-cap",
+            "10000",
             "--out",
             str(audit),
         ],
@@ -144,10 +150,12 @@ def test_cli_writes_the_scale_audit(tmp_path):
         "background_file": str(background.resolve()),
         "observed_window_lengths_bp": [100000],
         "resolution_bp": 4000,
-        "row_count": 1,
+        "row_count": 1000,
+        "dynamic_k": 1000,
+        "meets_window_minimum": False,
         "step_bins": 5,
         "step_size_bp": 20000,
-        "valid_knn_rows": 1,
+        "valid_knn_rows": 1000,
         "window_bins": 25,
         "window_size_bp": 100000,
     }
@@ -172,8 +180,8 @@ def test_cli_preserves_an_existing_audit_after_validation_failure(tmp_path):
             "25",
             "--step-bins",
             "5",
-            "--knn-k",
-            "1",
+            "--knn-k-cap",
+            "10000",
             "--out",
             str(audit),
         ],

@@ -17,7 +17,7 @@ def _window_module(code_dir):
 
 
 def _default_code_dir():
-    return str(Path(__file__).resolve().parent / "python3_3dnetmod")
+    return str(Path(__file__).resolve().parent / "staged_backend" / "python3_3dnetmod")
 
 
 def plan_windows(chrom, n_bins, settings):

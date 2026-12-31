@@ -6,7 +6,7 @@
 # 脚本目的: 将绝缘分数和候选区间传入Meltron R命令，执行指定比较方向。
 
 """
-Python wrapper for Meltron R CLI.
+Python wrapper for the vendored Meltron R CLI (scripts/vendor/meltron).
 
 Meltron.R calculates melting scores for supplied genomic intervals by comparing
 insulation scores between two samples.
@@ -20,12 +20,17 @@ Usage:
         --outfile results/meltron/Mutant1_vs_Mutant2/Mutant1_vs_Mutant2_decondensation.tsv \
         --comparison-direction decondensation \
         --cutoff-na 0.5 \
+        --screen-json results/meltron/Mutant1_vs_Mutant2/Mutant1_vs_Mutant2_screen.json \
         --log-file results/logs/meltron/Mutant1_vs_Mutant2.log
 """
 
 import argparse
+import json
+from pathlib import Path
 import subprocess
-import sys
+
+
+MELTRON_R = Path(__file__).resolve().parent / "vendor" / "meltron" / "Meltron.R"
 
 
 def run():
@@ -61,17 +66,29 @@ def run():
         "--cores", type=int, default=None,
         help="Number of CPU cores for data.table (default: all available)"
     )
+    tests = parser.add_mutually_exclusive_group(required=True)
+    tests.add_argument(
+        "--n-tests", type=int,
+        help="Fixed number of tests for the Bonferroni term of the score"
+    )
+    tests.add_argument(
+        "--screen-json",
+        help="Screen summary of prepare_meltron_intervals.py; its n_tests value is used"
+    )
     parser.add_argument(
         "--log-file",
         help="Log file path"
     )
     args = parser.parse_args()
 
-    meltron_r = "env/Meltron/command_line_apps/Meltron.R"
+    n_tests = args.n_tests
+    if n_tests is None:
+        with open(args.screen_json) as handle:
+            n_tests = int(json.load(handle)["n_tests"])
 
     cmd = [
         "Rscript",
-        meltron_r,
+        str(MELTRON_R),
     ]
     if args.cores is not None:
         cmd.extend(["--cores", str(args.cores)])
@@ -82,6 +99,7 @@ def run():
         "--outfile", args.outfile,
         "--comparison", args.comparison_direction,
         "--cutoff_NA", str(args.cutoff_na),
+        "--n-tests", str(n_tests),
     ])
 
     print(f"[run_meltron] CMD: {' '.join(cmd)}")
@@ -90,7 +108,7 @@ def run():
             f.write(f"[run_meltron] Running {args.comparison_direction}\n")
             f.write(f"[run_meltron] CMD: {' '.join(cmd)}\n")
 
-    result = subprocess.run(cmd, check=True, capture_output=False, text=True)
+    subprocess.run(cmd, check=True, capture_output=False, text=True)
     print(f"[run_meltron] Done: {args.outfile}")
 
 

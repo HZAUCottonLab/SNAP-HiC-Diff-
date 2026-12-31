@@ -1,0 +1,109 @@
+job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	status	log
+43877694	Perl number parsing probe	1	4	600	0.17	0.001	SUCCEEDED	outputs/perf_accel_round1/probe/probe_43877694.log
+43877736	dev tests: parity (3 failures, fixed)	1	4	900	0.25	0.070	SUCCEEDED	outputs/perf_accel_round1/dev/test_is_banded_43877736.log
+43877737	dev tests: comparison	1	4	900	0.25	0.002	SUCCEEDED	outputs/perf_accel_round1/dev/test_compare_is_backends_43877737.log
+43877738	dev tests: backend switch	1	4	900	0.25	0.020	SUCCEEDED	outputs/perf_accel_round1/dev/test_is_backend_switch_43877738.log
+43877769	dev tests: BLAS option	1	4	600	0.17	0.010	SUCCEEDED	outputs/perf_accel_round1/dev/test_blas_43877769.log
+43877770	dev tests: numeric comparison	1	4	600	0.17	0.002	SUCCEEDED	outputs/perf_accel_round1/dev/test_num_43877770.log
+43877771	dev plan comparison (banner differed)	1	4	600	0.17	0.021	SUCCEEDED	outputs/perf_accel_round1/dev/plan_43877771.log
+43877773	dev tests: parity after fix (18 selected)	1	4	900	0.25	0.027	SUCCEEDED	outputs/perf_accel_round1/dev/test_is_banded2_43877773.log
+43877775	dev older tests, group 1	1	4	900	0.25	0.070	SUCCEEDED	outputs/perf_accel_round1/dev/old1_43877775.log
+43877776	same tests at f71808c, group 1	1	4	900	0.25	0.061	SUCCEEDED	outputs/perf_accel_round1/dev/old1_base_43877776.log
+43877777	dev older tests, group 2	1	4	900	0.25	0.160	SUCCEEDED	outputs/perf_accel_round1/dev/old2_43877777.log
+43877778	same tests at f71808c, group 2	1	4	900	0.25	0.160	SUCCEEDED	outputs/perf_accel_round1/dev/old2_base_43877778.log
+43877779	dev older tests, group 3	1	4	900	0.25	0.130	SUCCEEDED	outputs/perf_accel_round1/dev/old3_43877779.log
+43877780	same tests at f71808c, group 3	1	4	900	0.25	0.251	FAILED	outputs/perf_accel_round1/dev/old3_base_43877780.log
+43877786	dev plan comparison	1	4	600	0.17	0.017	SUCCEEDED	outputs/perf_accel_round1/dev/plan2_43877786.log
+43877791	stage A tests	4	16	1500	1.67	1.670	FAILED	outputs/perf_accel_round1/stage_a/logs/tests_43877791.log
+43877792	stage A plan	1	5	900	0.25	0.017	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/plan_43877792.log
+43877793	stage A crop_start	4	20	1500	1.67	0.380	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_start_43877793.log
+43877794	stage A crop_masked	4	20	1500	1.67	0.281	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_masked_43877794.log
+43877795	stage A crop_end	4	20	1500	1.67	0.278	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/crop_end_43877795.log
+43877796	stage A full	2	10	1800	1.00	0.013	FAILED	outputs/perf_accel_round1/stage_a/logs/full_43877796.log
+43877797	stage A pair	4	20	7200	8.00	0.017	FAILED	outputs/perf_accel_round1/stage_a/logs/pair_43877797.log
+43877804	stage A full	2	10	1800	1.00	0.032	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/full_43877804.log
+43877805	stage A pair	4	20	7200	8.00	1.943	SUCCEEDED	outputs/perf_accel_round1/stage_a/logs/pair_43877805.log
+43878036	review fixes: new tests against the old code (failures expected)	1	4	300	0.08	0.025	SUCCEEDED	outputs/perf_accel_round1/dev/red_43878036.log
+43878037	review fixes: parity tests	1	4	480	0.13	0.086	SUCCEEDED	outputs/perf_accel_round1/dev/green_is_43878037.log
+43878038	review fixes: guard and comparison tests	1	4	420	0.12	0.027	SUCCEEDED	outputs/perf_accel_round1/dev/green_tools_43878038.log
+43878049	review fixes: driver smoke run (hit its limit on a busy node)	1	4	300	0.08	0.084	FAILED	outputs/perf_accel_round1/dev/smoke_43878049.log
+43878122	review fixes: fixed comparison on the Stage A outputs, before the commit	1	4	240	0.07	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/smoke2_43878122.log
+43878123	review fixes: guard, comparison, numeric and driver tests	1	4	300	0.08	0.037	SUCCEEDED	outputs/perf_accel_round1/dev/green2_43878123.log
+43878162	stage A recheck_is	1	5	600	0.17	0.002	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_is_43878162.log
+43878163	stage A recheck_pair	1	5	2400	0.67	0.117	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_pair_43878163.log
+43878164	stage A recheck_plan	1	5	600	0.17	0.012	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/recheck_plan_43878164.log
+43878165	stage A full_again	2	10	450	0.25	0.027	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/full_again_43878165.log
+43878166	stage A suite_before	4	20	1800	2.00	1.176	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/suite_before_43878166.log
+43878167	stage A suite_after	4	20	1800	2.00	1.183	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix/logs/suite_after_43878167.log
+43878228	round 2 fixes: new tests against the old code (failures expected)	1	4	300	0.08	0.031	SUCCEEDED	outputs/perf_accel_round1/dev/red2_43878228.log
+43878232	round 2 fixes: backend switch tests	1	4	300	0.08	0.028	SUCCEEDED	outputs/perf_accel_round1/dev/green3a_43878232.log
+43878233	round 2 fixes: comparison tests	1	4	300	0.08	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/green3b_43878233.log
+43878235	round 2 fixes: empty job that waited for the tests	1	4	60	0.02	0.000	SUCCEEDED	outputs/perf_accel_round1/dev/wait_43878235.log
+43878244	stage A recheck_is	1	5	600	0.17	0.002	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/recheck_is_43878244.log
+43878245	stage A full_again	2	10	450	0.25	0.026	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/full_again_43878245.log
+43878246	round 2 fixes: final tests, parity	1	4	1200	0.33	0.073	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_parity_43878246.log
+43878247	round 2 fixes: final tests, switch	1	4	480	0.13	0.027	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_switch_43878247.log
+43878248	round 2 fixes: final tests, comparison	1	4	240	0.07	0.003	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_comparison_43878248.log
+43878249	round 2 fixes: final tests, driver	1	4	240	0.07	0.001	SUCCEEDED	outputs/perf_accel_round1/stage_a_fix2/logs/tests_driver_43878249.log
+43878477	pair controls: driver tests	1	4	300	0.08	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/controls1_43878477.log
+43878481	4 cores: new test against the old code (failure expected)	1	4	300	0.08	0.003	SUCCEEDED	outputs/perf_accel_round1/dev/cores_red_43878481.log
+43878482	4 cores: all tests of the calibration (3 errors, no git on the node)	1	4	900	0.25	0.043	SUCCEEDED	outputs/perf_accel_round1/dev/cores_green_43878482.log
+43878498	pair control L319_rep1_vs_rep2	4	20	3000	3.33	1.541	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/L319_rep1_vs_rep2_43878498.log
+43878499	pair control H1409_rep1_vs_rep2	4	20	5400	6.00	1.766	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/H1409_rep1_vs_rep2_43878499.log
+43878500	pair control L227_rep1_vs_rep2	4	20	3000	3.33	1.906	SUCCEEDED	outputs/perf_accel_round1/pair_controls/logs/L227_rep1_vs_rep2_43878500.log
+43878511	4 cores: selected tests (1 error, no git on the node)	1	4	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final_43878511.log
+43878512	4 cores: tests after the fix	1	4	300	0.08	0.007	SUCCEEDED	outputs/perf_accel_round1/dev/cores_final2_43878512.log
+43879289	round 2 probe: sliding windows w25	4	20	600	0.67	0.236	SUCCEEDED	outputs/perf_accel_round2/dev/probe_w25_43879289.log
+43879290	round 2 probe: sliding windows w125	4	20	600	0.67	0.090	SUCCEEDED	outputs/perf_accel_round2/dev/probe_w125_43879290.log
+43879346	round 2: new tests before the code exists (failures expected)	1	4	300	0.08	0.003	FAILED	outputs/perf_accel_round2/dev/gw_red_43879346.log
+43879401	round 2: new and related tests (3 failures, wrong expectations in the tests, fixed)	4	16	600	0.67	0.117	FAILED	outputs/perf_accel_round2/dev/gw_g1_43879401.log
+43879418	round 2 steps_L319 (no code: prepare was killed on the login node)	4	20	900	1.00	0.000	FAILED	outputs/perf_accel_round2/validation/logs/steps_L319_43879418.log
+43879419	round 2 plan (no code, as above)	1	5	600	0.17	0.000	FAILED	outputs/perf_accel_round2/validation/logs/plan_43879419.log
+43879420	round 2: new tests (no code, as above)	2	8	600	0.33	0.000	FAILED	outputs/perf_accel_round2/dev/gw_g2_43879420.log
+43879430	round 2: new tests, all 109 pass	2	8	600	0.33	0.047	SUCCEEDED	outputs/perf_accel_round2/dev/gw_g2_43879430.log
+43879428	round 2 steps_L319	4	20	900	1.00	0.226	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L319_43879428.log
+43879429	round 2 plan	1	5	600	0.17	0.011	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/plan_43879429.log
+43879480	round 2 steps_H1409	4	20	900	1.00	0.224	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_H1409_43879480.log
+43879481	round 2 steps_L227	4	20	900	1.00	0.216	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L227_43879481.log
+43879482	round 2 steps_L158	4	20	900	1.00	0.248	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/steps_L158_43879482.log
+43879483	round 2 pair	4	20	2400	2.67	0.922	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/pair_43879483.log
+43879484	round 2 suite_before	4	20	1800	2.00	1.531	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/suite_before_43879484.log
+43879485	round 2 suite_after	4	20	1800	2.00	1.531	SUCCEEDED	outputs/perf_accel_round2/validation1/logs/suite_after_43879485.log
+43879887	round 2 rest_1	4	20	1000	1.11	0.951	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_1_43879887.log
+43879958	round 2 rest_2 (stopped by its time limit, 210 of 240 files compared)	4	20	1000	1.11	1.119	FAILED	outputs/perf_accel_round2/validation_rest/logs/rest_2_43879958.log
+43879959	round 2 rest_3	4	20	1000	1.11	0.831	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_3_43879959.log
+43879960	round 2 rest_4	4	20	1000	1.11	0.758	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_4_43879960.log
+43879961	round 2 rest_5	4	20	1000	1.11	0.738	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_5_43879961.log
+43879962	round 2 rest_6	4	20	1000	1.11	0.757	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_6_43879962.log
+43879963	round 2 rest_7	4	20	1000	1.11	0.734	SUCCEEDED	outputs/perf_accel_round2/validation_rest/logs/rest_7_43879963.log
+43879919	round 2: is git installed on agent-ARM-35? (no, so the exit code is not 0)	1	1	60	0.02	0.000	FAILED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-35.log
+43879920	round 2: is git installed on agent-ARM-40? (yes, 2.33.0)	1	1	60	0.02	0.000	SUCCEEDED	outputs/perf_accel_round2/dev/git_probe/agent-ARM-40.log
+43880106	round 2 rest_2_tail (the other 30 files of rest_2)	2	10	1500	0.83	0.053	SUCCEEDED	outputs/perf_accel_round2/validation_rest_tail/logs/rest_2_tail_43880106.log
+43880215	round 2, independent review (Codex): comparison of all A01 files	4	20	7650	8.50	1.760	SUCCEEDED	outputs/perf_accel_round2/review_codex/audit_43880215.log
+43880216	round 2, independent review (Codex): cases, faults, readers	2	10	2700	1.50	0.029	SUCCEEDED	outputs/perf_accel_round2/review_codex/checks_43880216.log
+43880812	round 2 review fixes: file locks between two nodes, side a	1	2	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round2/dev/lock_probe/lock_a_43880812.log
+43880813	round 2 review fixes: file locks between two nodes, side b	1	2	400	0.11	0.004	SUCCEEDED	outputs/perf_accel_round2/dev/lock_probe/lock_b_43880813.log
+43880838	round 2 review fixes: new tests before the fix (failures expected); n_gaps of the 320 gap tables of r2	3	15	600	0.50	0.079	FAILED	outputs/perf_accel_round2/dev/gw_red3_43880838.log
+43880856	round 2 review fixes: new tests (1 failure and 4 errors, wrong tests, fixed)	3	15	900	0.75	0.067	FAILED	outputs/perf_accel_round2/dev/gw_green1_43880856.log
+43880863	round 2 review fixes: new and related tests, all 184 pass	3	15	900	0.75	0.068	SUCCEEDED	outputs/perf_accel_round2/dev/gw_green2_43880863.log
+43880864	round 2 review fixes: new tests against the old code (failures expected)	2	10	900	0.50	0.045	FAILED	outputs/perf_accel_round2/dev/gw_red4_43880864.log
+43880892	round 2 review fixes: new tests against the old code, test of two writers corrected (failures expected)	1	5	600	0.17	0.010	FAILED	outputs/perf_accel_round2/dev/gw_red5_43880892.log
+43880891	round 2 review fixes: the reviewer's cases on c4cc003	1	5	900	0.25	0.007	SUCCEEDED	outputs/perf_accel_round2/dev/codex_cases/cases_43880891.log
+43880889	round 2 review fixes: the programs on two nodes and one target, side a	1	5	900	0.25	0.048	SUCCEEDED	outputs/perf_accel_round2/validation_final/logs/two_nodes_a_43880889.log
+43880890	round 2 review fixes: the programs on two nodes and one target, side b	1	5	900	0.25	0.048	SUCCEEDED	outputs/perf_accel_round2/validation_final/logs/two_nodes_b_43880890.log
+43880923	round 2 review fixes: the reviewer's cases on 33b673c	1	5	600	0.17	0.007	SUCCEEDED	outputs/perf_accel_round2/dev/codex_cases_v2/cases_43880923.log
+43880908	round 2 on 33b673c: steps_L319	3	15	1200	1.00	0.176	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/steps_L319_43880908.log
+43880909	round 2 on 33b673c: steps_H1409	3	15	1200	1.00	0.187	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/steps_H1409_43880909.log
+43880910	round 2 on 33b673c: steps_L227	3	15	1200	1.00	0.185	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/steps_L227_43880910.log
+43880911	round 2 on 33b673c: steps_L158	3	15	1200	1.00	0.182	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/steps_L158_43880911.log
+43880912	round 2 on 33b673c: rest_1	3	15	2400	2.00	0.703	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_1_43880912.log
+43880913	round 2 on 33b673c: rest_2	3	15	2400	2.00	0.707	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_2_43880913.log
+43880914	round 2 on 33b673c: rest_3	3	15	2400	2.00	0.704	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_3_43880914.log
+43880915	round 2 on 33b673c: rest_4	3	15	2400	2.00	0.708	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_4_43880915.log
+43880916	round 2 on 33b673c: rest_5	3	15	2400	2.00	0.699	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_5_43880916.log
+43880917	round 2 on 33b673c: rest_6	3	15	2400	2.00	0.692	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_6_43880917.log
+43880918	round 2 on 33b673c: rest_7	3	15	2400	2.00	0.703	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/rest_7_43880918.log
+43880919	round 2 on 33b673c: pair	4	20	2400	2.67	1.176	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/pair_43880919.log
+43880920	round 2 on 33b673c: plan	1	5	600	0.17	0.009	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/plan_43880920.log
+43880921	round 2 on 33b673c: suite_before	3	15	3000	2.50	0.932	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/suite_before_43880921.log
+43880922	round 2 on 33b673c: suite_after	3	15	3000	2.50	0.951	SUCCEEDED	outputs/perf_accel_round2/validation_v2/logs/suite_after_43880922.log

@@ -1,11 +1,3 @@
-# 项目脚本说明
-# 项目作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 确定模块度参数扫描上限。
-# 项目维护者: xianhuihuang
-# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
-
 import os
 from outdir_helper import OUTDIR
 import glob
@@ -17,7 +9,7 @@ from determine_max_gamma_per_region import determine_max_gamma_per_region
 from convert_tag_genomewide import convert_tag_genomewide
 
 
-def find_max_gamma(settings, tags_GPS, tags_preprocessing, samples,chrom, candidate_mapper=None):
+def find_max_gamma(settings, tags_GPS, tags_preprocessing, samples,chrom):
         dir = OUTDIR + '/GPS/gamma_dynamic_range/'
         if not os.path.isdir(dir): os.makedirs(dir)
 
@@ -92,16 +84,11 @@ def find_max_gamma(settings, tags_GPS, tags_preprocessing, samples,chrom, candid
         max_gamma_input = list(zip(settings_superlist, chr_superlist, region_superlist, tags_preprocess_superlist, tags_GPS_superlist, cell_type_superlist))
         print('max_gamma_input: ')
         print(max_gamma_input)
-        if candidate_mapper is None:
-                pool = multiprocessing.Pool(worker_count(settings, len(max_gamma_input)))
-                max_gamma_dict_list = pool.map(determine_max_gamma_per_region, max_gamma_input)
-                pool.close()
-                pool.join()
-        else:
-                # Stage callers isolate candidates without changing selection/order.
-                max_gamma_dict_list = candidate_mapper(max_gamma_input)
+        pool = multiprocessing.Pool(worker_count(settings, len(max_gamma_input)))
+        max_gamma_dict_list  = pool.map(determine_max_gamma_per_region, max_gamma_input)
         #for i in range(len(cell_type_superlist)):
                 #max_gamma_dict = determine_max_gamma_per_region((settings_superlist[i], chr_superlist[i], region_superlist[i], tags_preprocess_superlist[i], tags_GPS_superlist[i], cell_type_superlist[i]))
+        pool.close()
 
         print('max_gamma_dict_list: ', max_gamma_dict_list)
 

@@ -39,18 +39,18 @@ def test_same_resolution_and_transitive_overlap_take_union():
         [
             interval(0, 8000, 4000),
             interval(4000, 12000, 4000),
-            interval(10000, 20000, 8000),
+            interval(10000, 20000, 20000),
         ],
         {"A02": 0},
     )
-    assert merged == [Interval("A02", 0, 20000, {4000, 8000}, 3)]
+    assert merged == [Interval("A02", 0, 20000, {4000, 20000}, 3)]
 
 
 def test_endpoint_adjacency_does_not_merge():
     assert merge_intervals(
-        [interval(0, 8000, 4000), interval(8000, 16000, 8000)],
+        [interval(0, 8000, 4000), interval(8000, 16000, 20000)],
         {"A02": 0},
-    ) == [interval(0, 8000, 4000), interval(8000, 16000, 8000)]
+    ) == [interval(0, 8000, 4000), interval(8000, 16000, 20000)]
 
 
 def test_invalid_tad_coordinate_has_dynamic_stable_error():
@@ -71,20 +71,20 @@ def test_provenance_counts_survive_second_merge_pass():
     merged = merge_intervals(
         [
             Interval("A02", 0, 12000, {4000}, 2),
-            Interval("A02", 10000, 20000, {8000, 20000}, 4),
+            Interval("A02", 10000, 20000, {4000, 20000}, 4),
         ],
         {"A02": 0},
     )
-    assert merged == [Interval("A02", 0, 20000, {4000, 8000, 20000}, 6)]
+    assert merged == [Interval("A02", 0, 20000, {4000, 20000}, 6)]
 
 
 def test_bed6_and_bed7_contracts_have_no_header(tmp_path):
-    interval_row = Interval("A02", 8000, 20000, {4000, 8000}, 3)
+    interval_row = Interval("A02", 8000, 20000, {4000, 20000}, 3)
     bed6 = tmp_path / "resolution.bed"
     bed7 = tmp_path / "multires.bed"
     write_resolution_boundaries(bed6, [interval_row], 4000)
     write_multires_boundaries(bed7, [interval_row])
     assert bed6.read_text() == "A02\t8000\t20000\tboundary_000001\t4000\t3\n"
     assert bed7.read_text() == (
-        "A02\t8000\t20000\tboundary_000001\t4000,8000\t2\t3\n"
+        "A02\t8000\t20000\tboundary_000001\t4000,20000\t2\t3\n"
     )

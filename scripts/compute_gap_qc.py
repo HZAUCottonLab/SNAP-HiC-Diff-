@@ -159,7 +159,7 @@ def process_chromosome(balanced_cool_path, outdir, chrom, sample,
             "genomic_start": ws,
             "genomic_end": we,
             "bin_start": int(bin_idx[0]),
-            "bin_end": int(bin_idx[-1]),
+            "bin_end": int(bin_idx[-1]) + 1,  # exclusive
             "bin_count": len(bin_idx),
         })
         window_id += 1

@@ -27,7 +27,7 @@ EMPTY_OUTPUT_COLUMNS = [
     "meltron_compaction_score",
     "meltron_best_score",
     "meltron_best_direction",
-    "meltron_is_significant",
+    "meltron_passes_filter",
     "n_significant_metrics",
 ]
 
@@ -135,7 +135,7 @@ def test_merge_normalizes_direction_specific_meltron_scores(tmp_path):
     assert row["meltron_compaction_score"] == 8.0
     assert row["meltron_best_score"] == 8.0
     assert row["meltron_best_direction"] == "condensation"
-    assert row["meltron_is_significant"] == 1
+    assert row["meltron_passes_filter"] == 1
     assert row[
         [
             "perc_na_or_missing_ref_decondensation",
@@ -296,7 +296,7 @@ def test_merge_uses_compaction_score_when_only_condensation_is_available(tmp_pat
     assert row["meltron_compaction_score"] == 4.0
     assert row["meltron_best_score"] == 4.0
     assert row["meltron_best_direction"] == "condensation"
-    assert row["meltron_is_significant"] == 0
+    assert row["meltron_passes_filter"] == 0
     assert row["perc_na_or_missing_ref_condensation"] == 0.3
     assert row["perc_na_or_missing_inp_condensation"] == 0.4
 
