@@ -245,11 +245,27 @@ def build(run, groups):
         pilot.make_run_folders(group.settings, group.pairs, group.samples, group.out)
 
 
+def check_size(run, entry):
+    """Refuse a pairs file that is not complete.
+
+    gzip reports a file that ends within a block, but not one that ends between two blocks. 4DN files consist of many.
+    """
+    if entry["format"] not in TEXT_FORMATS:
+        return
+    wanted = {row["path"]: int(row["bytes"]) for row in pilot.records(ROOT / run["input_sizes"])}
+    path, size = entry["raw"], os.path.getsize(entry["raw"])
+    if path not in wanted:
+        raise ValueError(f"{path}: add its size to {run['input_sizes']}")
+    if size != wanted[path]:
+        raise ValueError(f"{path} is not complete: {size} of {wanted[path]} bytes")
+
+
 def prepare(run, groups):
     for group in groups:
         for sample, entry in group.samples.items():
             if not group.finished and not all(map(os.path.isfile, source_files(entry, group.source_sizes))):
                 raise FileNotFoundError(f"{sample}: {entry['raw']}")
+            check_size(run, entry)
     pilot.prepare(run, None, None, probe=True)              # clone of HEAD, provenance and Rscript only
     build(run, groups)
 
@@ -341,6 +357,7 @@ def import_sample(group, sample, threads):
     entry, out = group.samples[sample], group.out
     if (out / f"depth/{sample}.depth.json").exists():       # written last
         return
+    check_size(group.settings, entry)
     env = pilot.environment(group.settings, "thin")
     os.environ.update(PATH=env["PATH"], TMPDIR=env["TMPDIR"])
     with tempfile.TemporaryDirectory(dir=out / "tmp", prefix=f"import-{sample}-") as work:

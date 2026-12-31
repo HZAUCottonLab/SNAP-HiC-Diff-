@@ -3,6 +3,7 @@
 target_genome_bp: 2297180987       # 26 cotton chromosomes: 300M cis contacts are 130,594.8 per Mb, the density of all
 reference_species: cotton          # enters the pool unchanged and is the measure for all others
 finished_run: drop10_h1410         # run of config/hc04_a01_clean_pool.yaml with the same cotton pairs
+input_sizes: config/multispecies_input_sizes.tsv   # bytes of every complete pairs file, from the download manifests
 backend: fast                      # new replicates; one CWorld job of the reference backend takes 19 hours
 # final: 16 Snakemake slots on 8 allocated cores, as in the clean-pool runs
 cpu: {thin: 4, audit: 1, pair: 4, is: 2, final: 16, report: 8}

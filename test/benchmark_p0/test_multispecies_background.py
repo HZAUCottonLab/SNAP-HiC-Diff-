@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import cooler
 import numpy as np
@@ -397,6 +398,36 @@ def test_all_formats_give_the_same_matrix_and_bad_input_is_refused(tmp_path, own
         ms.open_source(dict(raw=str(inputs["cool"]), format="cool"), {**SIZES, "3": 5}, tmp_path, 2)
 
 
+@slow
+def test_an_incomplete_pairs_file_is_refused(tmp_path, own_environment):
+    import multispecies_background as ms
+    table = contacts(1, 2_000)
+    first, second = (Path(write_pairs(part, tmp_path / f"{name}.pairs")) for name, part in (
+        ("first", table.iloc[:9000]), ("second", table.iloc[9000:])))
+    whole = tmp_path / "whole.pairs.gz"         # two gzip blocks, as in a file of 4DN, which has thousands
+    whole.write_bytes(first.read_bytes() + second.read_bytes())
+    sizes = tmp_path / "sizes.tsv"
+    sizes.write_text(f"path\tbytes\n{whole}\t{whole.stat().st_size}\n")
+    run, entry = dict(input_sizes=str(sizes)), dict(raw=str(whole), format="pairs")
+    ms.check_size(run, entry)
+
+    def load():
+        work = Path(tempfile.mkdtemp(dir=tmp_path))
+        return ms.open_source(entry, SIZES, work, 2)
+    load()
+    whole.write_bytes(first.read_bytes() + second.read_bytes()[:-2000])
+    with pytest.raises(RuntimeError, match="unexpected end of file"):
+        load()
+    whole.write_bytes(first.read_bytes())
+    load()                                      # gzip sees nothing wrong, hence the size
+    with pytest.raises(ValueError, match="not complete"):
+        ms.check_size(run, entry)
+    sizes.write_text("path\tbytes\n/x/y\t1\n")
+    with pytest.raises(ValueError, match="add its size"):
+        ms.check_size(run, entry)
+    ms.check_size(run, {**entry, "format": "mcool"})
+
+
 def moss_rows(folder, inputs, pairs):
     (folder / "moss.sizes").write_text("".join(f"{c}\t{s}\n" for c, s in SIZES.items()))
     return [row(name, a, b, chrom_sizes=str(folder / "moss.sizes"), chroms="1,2", input_a=inputs[a][1],
@@ -425,9 +456,10 @@ def test_a_synthetic_species_joins_the_real_cotton_pool(tmp_path, own_environmen
     write_cool(contacts(3), tmp_path / "c.cool", 4000)
     inputs = dict(a=("mcool", f"{tmp_path}/a.mcool"), b=("pairs", write_pairs(contacts(2), tmp_path / "b.pairs")),
                   c=("cool", str(tmp_path / "c.cool")))
+    (tmp_path / "sizes.tsv").write_text(f"path\tbytes\n{inputs['b'][1]}\t{os.path.getsize(inputs['b'][1])}\n")
     rows = pilot.records(REPO / "config/multispecies_pairs.tsv")[:21] + moss_rows(
         tmp_path, inputs, [("ab", "a", "b"), ("ac", "a", "c")])
-    run, groups = output_folder(ms, ms.load("first_scope")[0],
+    run, groups = output_folder(ms, {**ms.load("first_scope")[0], "input_sizes": str(tmp_path / "sizes.tsv")},
                                 ms.read_manifest(write_manifest(tmp_path / "m.tsv", rows)), tmp_path / "out")
     cotton, moss = groups
     assert moss.chroms == ["chr1", "chr2"] and moss.target == round(10_601_500 * 3e8 / 2_297_180_987)
