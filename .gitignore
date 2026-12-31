@@ -3,3 +3,43 @@
 
 # Pipeline outputs
 results/
+result_old/
+result_pyb/
+logs/
+
+# Isolated development worktrees
+.worktrees/
+
+# Subagent development scratch state
+.superpowers/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Large intermediate matrices
+tmp/cworld_matrix/
+
+# Local smoke-test fixtures and logs
+tmp/e2e/
+tmp/testlogs/
+
+# Stray conda environments built inside the worktree (snakemake --use-conda
+# without --conda-prefix creates these here instead of .snakemake/conda/)
+/[0-9a-f]*_/
+/[0-9a-f]*_.yaml
+
+# Sequencing data, matrices and outputs never go to GitHub
+outputs/
+rawdata/
+*.hic
+*.cool
+*.mcool
+*.bam
+*.bw
+*.fastq*
+*.fq*
+*.gz
+*.rds
+*.h5
+*.npz

@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 from joblib import Parallel, delayed
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 
 def log(msg, log_file):
@@ -37,174 +37,207 @@ def log(msg, log_file):
             f.write(f"{msg}\n")
 
 
-def global_robust_zscore(matrix):
-    """Per-window global robust z-score: (x - median) / MAD over all finite values.
-    Matches SNAP-HiC-Diff_v2 robust_zscore() strategy.
-    NaN positions (d≤1 diagonal, gap hard-mask) stay NaN.
+DIAGONAL_SKIP = 1       # pixels with |i - j| <= DIAGONAL_SKIP carry no usable signal
+MIN_MAD = 1e-6
+MIN_SMOOTHING_SUPPORT = 0.5
+
+
+# ── Stage 1: presence ──────────────────────────────────────────────────────────
+
+def densify_ln_oe(sparse_oe, dtype=np.float32):
+    """Dense ln(O/E) in which every pixel that is not stored is NaN.
+
+    The O/E writer stores only pixels with O/E > 0, so an absent pixel has no
+    observation. A stored 0.0 means "exactly as expected" and stays 0.0.
     """
-    valid = np.isfinite(matrix)
-    if not np.any(valid):
-        return np.full_like(matrix, np.nan)
-
-    center = float(np.nanmedian(matrix[valid]))
-    spread = float(np.nanmedian(np.abs(matrix[valid] - center)))
-    spread = max(spread, 1e-10)
-    zscore_mat = np.where(valid, (matrix - center) / spread, np.nan)
-    return zscore_mat
+    coo = sparse_oe.tocoo()
+    coo.sum_duplicates()
+    dense = np.full(coo.shape, np.nan, dtype=dtype)
+    dense[coo.row, coo.col] = coo.data
+    return dense
 
 
-# ── Stage 2 helpers ────────────────────────────────────────────────────────────
+def check_symmetric_oe(sparse_oe, atol=1e-6):
+    """Raise unless both triangles store the same pixels and values.
 
-def _fill_gaps_2d_nearest(sub_oe, gap_bin_mask):
+    The comparison stays sparse because a whole chromosome is passed in.
     """
-    Fill 1-2 consecutive gap bins with 2D nearest interpolation.
-    Hard-mask 3+ consecutive gap bins (fill with NaN).
-    Skip diagonal zone (|i-j| <= 1) from interpolation.
+    lower, upper = sparse_oe.tocsr(copy=True), sparse_oe.T.tocsr()
+    for matrix in (lower, upper):
+        matrix.sum_duplicates()
+    if (lower.shape != upper.shape
+            or not np.array_equal(lower.indptr, upper.indptr)
+            or not np.array_equal(lower.indices, upper.indices)
+            or not np.allclose(lower.data, upper.data, rtol=0, atol=atol, equal_nan=True)):
+        raise ValueError("ln(O/E) matrix is not symmetric")
 
-    Parameters
-    ----------
-    sub_oe       : np.ndarray[n, n]  Ln(O/E) matrix, may contain NaN and gap bins.
-    gap_bin_mask : np.ndarray[n]     **1D** boolean mask of gap bins for the current window.
 
-        IMPORTANT — dimensionality semantics:
-        gap_bin_mask[k] = True means: row k AND column k of the Hi-C matrix
-        are gap regions. In 2D matrix terms, position (i, j) is a gap iff
-        gap_bin_mask[i] == True OR gap_bin_mask[j] == True.
-        This is NOT directly indexable as a 2D array — use _build_2d_gap_masks()
-        to convert to 2D masks.
+# ── Stage 2: gap fill ──────────────────────────────────────────────────────────
 
-    Returns
-    -------
-    stage_filled : np.ndarray[n, n]
-    """
-    n = sub_oe.shape[0]
-
-    # Build 2D masks from consecutive run analysis on gap_bin_mask
-    fill_cand_2d, hard_mask_2d = _build_2d_gap_masks(gap_bin_mask, n)
-
-    # Diagonal skip zone
-    idx = np.arange(n)
-    diag_skip_2d = np.abs(idx[:, None] - idx[None, :]) <= 1
-    fill_cand_2d[diag_skip_2d] = False   # gap 区域的对角线不参与插值
-
-    # NaN mask (non-gap, non-diag-skip)
-    gap_2d = np.broadcast_to(gap_bin_mask, (n, n)) | np.broadcast_to(gap_bin_mask, (n, n)).T
-    nan_mask = np.isnan(sub_oe) & ~gap_2d & ~diag_skip_2d
-
-    # Build interpolation input: preserve real values, zero only positions that
-    # should NOT contribute to interpolation.
-    # We only zero the diagonal zone IF there are gaps to fill; otherwise
-    # preserve backward compatibility (original NaN stays NaN → zeroed in z-score).
-    has_gaps = gap_bin_mask.any()
-    fill_input = sub_oe.copy()
-    fill_input[np.isnan(fill_input)] = 0.0
-    if has_gaps:
-        fill_input[diag_skip_2d] = 0.0
-    fill_input[hard_mask_2d] = 0.0
-
-    # Interpolate gap fill candidates and non-gap NaN positions
-    target_mask = np.zeros((n, n), dtype=bool)
-    target_mask[fill_cand_2d] = True
-    target_mask[nan_mask] = True
-
-    filled = _interpolate_2d_nearest(fill_input, target_mask, fallback=0.0)
-    filled[hard_mask_2d] = np.nan
-    filled[diag_skip_2d & ~hard_mask_2d] = np.nan  # diagonal-adjacent → NaN, not fill
-
-    return filled
+def classify_gap_bins(gap_bin_mask, *, max_fill_bins=2):
+    mask = np.asarray(gap_bin_mask, dtype=bool)
+    if mask.ndim != 1 or isinstance(max_fill_bins, bool) or not isinstance(max_fill_bins, int) or max_fill_bins < 0:
+        raise ValueError("invalid gap mask or max_fill_bins")
+    short = np.zeros(mask.size, dtype=bool)
+    hard = np.zeros(mask.size, dtype=bool)
+    edges = np.diff(np.r_[False, mask, False].astype(np.int8))
+    for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+        (short if end - start <= max_fill_bins else hard)[start:end] = True
+    return short, hard
 
 
 def _build_2d_gap_masks(gap_bin_mask, n):
+    if len(gap_bin_mask) != n:
+        raise ValueError("gap mask length mismatch")
+    short, hard = classify_gap_bins(gap_bin_mask)
+    return short[:, None] | short[None, :], hard[:, None] | hard[None, :]
+
+
+def _tie_offsets(aligned, squared):
+    """Row-major (dy, dx) of every source position at one weighted distance."""
+    reach = int(np.sqrt(squared)) + 1
+    span = np.arange(-reach, reach + 1)
+    dy, dx = np.meshgrid(span, span, indexing="ij")
+    keep = (dy * dy + dx * dx == squared) & (((dy == 0) | (dx == 0)) == aligned)
+    return list(zip(dy[keep].tolist(), dx[keep].tolist()))
+
+
+def _nearest_source_indices(source_mask, target_mask):
+    """Nearest source of each target; score = Euclidean distance - 0.5 if aligned.
+
+    "Aligned" means on the target's own row or column. An ordinary EDT covers
+    the unaligned sources, and directional scans cover the aligned ones, so
+    work and memory stay O(matrix cells) rather than O(targets * sources).
+    Equal scores resolve to the first source in row-major order, which is also
+    what the reference search returns. An aligned score is a half integer and
+    an unaligned squared distance is an integer, so the two never tie.
     """
-    Analyze consecutive gap runs on the **1D** gap_bin_mask, then construct 2D masks.
+    indices = distance_transform_edt(~source_mask, return_distances=False, return_indices=True)
+    y, x = np.where(target_mask)
+    best_y, best_x = indices[0][target_mask], indices[1][target_mask]
+    best_score = (np.hypot(y - best_y, x - best_x)
+                  - 0.5 * ((y == best_y) | (x == best_x)))
+    for axis in (0, 1):
+        size = source_mask.shape[axis]
+        coordinate = np.arange(size).reshape((-1, 1) if axis == 0 else (1, -1))
+        before = np.maximum.accumulate(np.where(source_mask, coordinate, -size), axis=axis)
+        after = np.flip(np.minimum.accumulate(
+            np.flip(np.where(source_mask, coordinate, 2 * size), axis=axis), axis=axis), axis=axis)
+        target_coordinate = y if axis == 0 else x
+        for candidates in (before, after):
+            candidate = candidates[target_mask]
+            score = np.abs(target_coordinate - candidate) - 0.5
+            better = (candidate >= 0) & (candidate < size) & (score < best_score)
+            best_y[better] = candidate[better] if axis == 0 else y[better]
+            best_x[better] = x[better] if axis == 0 else candidate[better]
+            best_score[better] = score[better]
 
-    IMPORTANT — dimensionality semantics:
-    gap_bin_mask[k] = True  →  row k AND column k are gap regions.
-    Position (i, j) belongs to run [start, end) iff i∈[start,end) OR j∈[start,end).
+    dy, dx = best_y - y, best_x - x
+    aligned = (dy == 0) | (dx == 0)
+    squared = dy * dy + dx * dx
+    height, width = source_mask.shape
+    for flag, value in sorted(set(zip(aligned.tolist(), squared.tolist()))):
+        pending = np.flatnonzero((aligned == flag) & (squared == value))
+        for oy, ox in _tie_offsets(flag, value):
+            sy, sx = y[pending] + oy, x[pending] + ox
+            inside = (sy >= 0) & (sy < height) & (sx >= 0) & (sx < width)
+            hit = np.zeros(pending.size, dtype=bool)
+            hit[inside] = source_mask[sy[inside], sx[inside]]
+            best_y[pending[hit]], best_x[pending[hit]] = sy[hit], sx[hit]
+            pending = pending[~hit]
+            if not pending.size:
+                break
+    return best_y, best_x
 
-    Returns two n×n boolean masks:
-        fill_cand_2d : positions in a 1-2 consecutive gap run
-        hard_mask_2d : positions in a 3+ consecutive gap run
+
+def _nearest_source_reference(source_mask, target_mask):
+    """Exhaustive search with the same contract; the tests compare against it."""
+    sy, sx = np.where(source_mask)
+    y, x = np.where(target_mask)
+    best = [int(np.argmin(np.hypot(ty - sy, tx - sx) - 0.5 * ((ty == sy) | (tx == sx))))
+            for ty, tx in zip(y, x)]
+    return sy[best], sx[best]
+
+
+def fill_gaps_classified(ln_oe, short_bins, hard_bins, *, lookup=_nearest_source_indices):
+    """Fill missing pixels on short-gap rows/columns from the nearest source.
+
+    Only short-gap pixels are targets. A pixel missing elsewhere stays NaN, as
+    do hard gaps, the diagonal band, and targets for which no source exists.
+    Any finite value, zero included, is a source.
     """
-    fill_cand_2d = np.zeros((n, n), dtype=bool)
-    hard_mask_2d = np.zeros((n, n), dtype=bool)
+    values = np.asarray(ln_oe)
+    n = len(short_bins)
+    if values.shape != (n, n) or len(hard_bins) != n:
+        raise ValueError("classified gap grid mismatch")
+    short_bins = np.asarray(short_bins, dtype=bool)
+    hard_bins = np.asarray(hard_bins, dtype=bool)
+    if np.any(short_bins & hard_bins):
+        raise ValueError("short and hard gap bins overlap")
+    positions = np.arange(n)
+    excluded = (hard_bins[:, None] | hard_bins[None, :]
+                | (np.abs(positions[:, None] - positions[None, :]) <= DIAGONAL_SKIP))
+    sources = np.isfinite(values) & ~excluded
+    targets = (short_bins[:, None] | short_bins[None, :]) & ~sources & ~excluded
+    result = np.where(sources, values, np.nan).astype(values.dtype)
+    if sources.any() and targets.any():
+        # Equidistant sources would otherwise resolve differently at (i, j) and
+        # (j, i), so a symmetric matrix is filled above the diagonal and mirrored.
+        symmetric = np.array_equal(result, result.T, equal_nan=True)
+        if symmetric:
+            targets = np.triu(targets)
+        y, x = np.where(targets)
+        filled = values[lookup(sources, targets)]
+        result[y, x] = filled
+        if symmetric:
+            result[x, y] = filled
+    return result
 
-    # Find consecutive runs in gap_bin_mask
-    runs = []  # list of (start, end, length)
-    j = 0
-    while j < n:
-        if gap_bin_mask[j]:
-            start = j
-            while j < n and gap_bin_mask[j]:
-                j += 1
-            runs.append((start, j, j - start))
-        else:
-            j += 1
 
-    for start, end, run_len in runs:
-        if run_len <= 2:
-            target = fill_cand_2d
-        else:
-            target = hard_mask_2d
-
-        # Row side: any column, rows in [start, end)
-        target[start:end, :] = True
-        # Column side: any row, columns in [start, end)
-        target[:, start:end] = True
-
-    return fill_cand_2d, hard_mask_2d
+def _fill_gaps_2d_nearest(sub_oe, gap_bin_mask):
+    """Reference gap fill using the exhaustive search. Used by tests only."""
+    return fill_gaps_classified(sub_oe, *classify_gap_bins(gap_bin_mask),
+                                lookup=_nearest_source_reference)
 
 
-def _interpolate_2d_nearest(fill_input, target_mask, fallback=0.0):
+# ── Stage 3: z-score ───────────────────────────────────────────────────────────
+
+def global_robust_zscore(matrix):
+    """Per-window (x - median) / MAD over the finite values.
+
+    Non-finite pixels stay NaN. A window whose MAD is below MIN_MAD has no
+    spread to scale by and is returned as all NaN.
     """
-    Nearest-neighbor interpolation that finds the closest non-zero source for each target.
-
-    For each target (yi, xi), searches all grid positions for the nearest one
-    with a non-zero value (not in skip or hard_mask zones), breaking ties by
-    preferring same-row > same-column > nearest grid distance.
-
-    Parameters
-    ----------
-    fill_input   : np.ndarray[n, n]  Valid positions have real values; zeros are placeholder.
-    target_mask  : bool[n, n]        Positions to interpolate.
-    fallback    : float              Value when no source found.
-
-    Returns
-    -------
-    result : np.ndarray[n, n]
-    """
-    n = fill_input.shape[0]
-    yy, xx = np.where(target_mask)
-    if len(yy) == 0:
-        return fill_input.copy()
-
-    # Build source mask: positions with valid (non-zero) values
-    source_mask = (fill_input != 0.0)
-    if not source_mask.any():
-        result = fill_input.copy()
-        result[target_mask] = fallback
+    valid = np.isfinite(matrix)
+    result = np.full_like(matrix, np.nan)
+    if not np.any(valid):
         return result
+    center = float(np.median(matrix[valid]))
+    spread = float(np.median(np.abs(matrix[valid] - center)))
+    if spread >= MIN_MAD:
+        result[valid] = (matrix[valid] - center) / spread
+    return result
 
-    src_yy, src_xx = np.where(source_mask)
 
-    result = fill_input.copy()
-    for yi, xi in zip(yy, xx):
-        best_val = fallback
-        min_dist = np.inf
+# ── Stage 4: smoothing ─────────────────────────────────────────────────────────
 
-        for sy, sx in zip(src_yy, src_xx):
-            # Same-row sources preferred (distance bias = 0.5)
-            row_bias = 0.5 if sy == yi else 0.0
-            # Same-column sources preferred (distance bias = 0.5)
-            col_bias = 0.5 if sx == xi else 0.0
-            dist = np.sqrt((yi - sy) ** 2 + (xi - sx) ** 2) - row_bias - col_bias
+def normalized_gaussian(zscore, sigma, min_support=MIN_SMOOTHING_SUPPORT):
+    """Gaussian smoothing that averages finite pixels only: G(m * z) / G(m).
 
-            if dist < min_dist:
-                min_dist = dist
-                best_val = fill_input[sy, sx]
+    Support is G(m) / G(1), the share of the kernel mass inside the matrix that
+    falls on finite pixels. Pixels that were missing, or whose support is below
+    min_support, are NaN.
+    """
+    valid = np.isfinite(zscore)
 
-        result[yi, xi] = best_val
+    def smooth(values):
+        return gaussian_filter(values.astype(np.float64), sigma=sigma, mode="constant", cval=0.0)
 
+    weight = smooth(valid)
+    support = weight / smooth(np.ones(zscore.shape))
+    keep = valid & (support >= min_support)
+    result = np.full_like(zscore, np.nan)
+    result[keep] = (smooth(np.where(valid, zscore, 0.0))[keep] / weight[keep])
     return result
 
 
@@ -232,13 +265,21 @@ def process_chromosome(gap_tsv_path, ln_oe_npz_path, outdir, chrom, sample,
 
     # ── Load ln(O/E) matrix ────────────────────────────────────────────────────
     sparse_oe = sp.load_npz(ln_oe_npz_path)
-    ln_oe = sparse_oe.toarray().astype(np.float32)
-    ln_oe = (ln_oe + ln_oe.T) / 2.0
+    check_symmetric_oe(sparse_oe)
+    ln_oe = densify_ln_oe(sparse_oe)
     n_bins = ln_oe.shape[0]
-    # Diagonal-adjacent: d ≤ 1 → NaN (no valid ln_oe signal, would explode z-score)
-    diag_skip_1d = np.abs(np.arange(n_bins)[:, None] - np.arange(n_bins)[None, :]) <= 1
-    ln_oe[diag_skip_1d] = np.nan
+    index = np.arange(n_bins)
+    for offset in range(-DIAGONAL_SKIP, DIAGONAL_SKIP + 1):
+        row = index[max(0, -offset):n_bins - max(0, offset)]
+        ln_oe[row, row + offset] = np.nan
     _log(f"  Ln(O/E) shape: {ln_oe.shape}, nnz: {sparse_oe.nnz}")
+
+    # Classify gap runs on the whole chromosome: a window edge must not turn a
+    # long run into a short one.
+    gap_bin_mask = np.zeros(n_bins, dtype=bool)
+    gap_index = np.array(sorted(gap_bins), dtype=np.int64) // resolution
+    gap_bin_mask[gap_index[gap_index < n_bins]] = True
+    short_bins, hard_bins = classify_gap_bins(gap_bin_mask)
 
     # ── Build sliding windows ──────────────────────────────────────────────────
     # Reconstruct bin boundaries from resolution
@@ -261,7 +302,7 @@ def process_chromosome(gap_tsv_path, ln_oe_npz_path, outdir, chrom, sample,
             "genomic_start": ws,
             "genomic_end": we,
             "bin_start": int(bin_idx[0]),
-            "bin_end": int(bin_idx[-1]),
+            "bin_end": int(bin_idx[-1]) + 1,  # exclusive
         })
         window_id += 1
 
@@ -279,36 +320,10 @@ def process_chromosome(gap_tsv_path, ln_oe_npz_path, outdir, chrom, sample,
         if n <= 0:
             return None
 
-        sub_oe = ln_oe[s:e, s:e].copy().astype(np.float32)
-
-        # Gap bin mask
-        gap_bin_mask = np.zeros(n, dtype=bool)
-        for gbin_start in gap_bins:
-            gbin = gbin_start // resolution
-            local = gbin - s
-            if 0 <= local < n:
-                gap_bin_mask[local] = True
-
-        # Stage 1: ln(O/E) — preserve NaN
-        stage_ln_oe = sub_oe.copy()
-
-        # Stage 2: gap fill — 2D nearest interpolation
-        stage_filled = _fill_gaps_2d_nearest(sub_oe, gap_bin_mask)
-
-        # Stage 3: z-score
+        stage_ln_oe = ln_oe[s:e, s:e].copy()
+        stage_filled = fill_gaps_classified(stage_ln_oe, short_bins[s:e], hard_bins[s:e])
         stage_zscore = global_robust_zscore(stage_filled)
-
-        # Stage 4: Gaussian smooth
-        # gaussian_filter does not support NaN, so:
-        # 1. Save NaN positions (3+ gap regions)
-        # 2. Fill NaN with 0 for smoothing
-        # 3. Apply gaussian
-        # 4. Restore NaN positions
-        nan_mask = np.isnan(stage_zscore)
-        stage_gaussian_temp = stage_zscore.copy()
-        stage_gaussian_temp[nan_mask] = 0.0
-        stage_gaussian = gaussian_filter(stage_gaussian_temp, sigma=sigma, mode='constant', cval=0.0)
-        stage_gaussian[nan_mask] = np.nan
+        stage_gaussian = normalized_gaussian(stage_zscore, sigma)
 
         return {
             "window_id": w["window_id"],

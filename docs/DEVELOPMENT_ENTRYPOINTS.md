@@ -8,7 +8,7 @@
 | 新 gap fill 算法 | `scripts/sliding_window.py` — `_fill_gaps_2d_nearest` | 替换 `_build_2d_gap_masks` 或新增 stage |
 | 新 QC 指标 | `scripts/compute_gap_qc.py` — `process_window()` | 添加新列到 window_qc.tsv |
 | 新比较指标 | `scripts/compare_gaussian_smoothed_windows.py` — `compute_window_metrics()` | 添加新 metric dict key |
-| 新 TW 指标 | `scripts/compare_iced_windows_tw.py` — `compute_tracy_widom_stat()` | 添加新统计量 |
+| 新 TW 指标 | `scripts/compare_iced_windows_tw.py` — `tracy_widom_difference()` | 添加新统计量 |
 | 新协变量 | `scripts/compute_window_pair_covariates.py` — vectorized 计算块 | 添加新列到 covariates.tsv |
 | 新 merge 逻辑 | `scripts/merge_window_pair_metrics.py` | 在 merge_keys 后追加新列 |
 | 全新 pipeline stage | 新建 `rules/new_stage.smk` + `scripts/new_stage.py`，在 Snakefile 添加 include | 最高侵入量 |

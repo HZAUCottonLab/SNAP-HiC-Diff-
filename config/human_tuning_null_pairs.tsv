@@ -1,0 +1,4 @@
+pair_id	sample_a	sample_b	role
+GM12878_bio3_bio5	GM12878_bio3	GM12878_bio5	tuning
+IMR90_bio1_bio2	IMR90_bio1	IMR90_bio2	tuning
+HFFc6_bio1_bio2	HFFc6_bio1	HFFc6_bio2	tuning

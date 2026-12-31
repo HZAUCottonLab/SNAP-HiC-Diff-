@@ -2,7 +2,8 @@
 """
 Compute Tracy-Widom test statistics for ICE window pairs.
 Fetches ICE-balanced contact matrices from .cool files, computes
-Diffmat = mat_A / mat_B, then applies Tracy-Widom test.
+D = ln(mat_A) - ln(mat_B), then applies the Tracy-Widom test. Swapping the two
+samples only flips the sign of D and leaves the statistic unchanged.
 
 Usage:
     python scripts/compare_iced_windows_tw.py \
@@ -42,84 +43,80 @@ def log(msg, log_file):
             f.write(f"{msg}\n")
 
 
-def normdiff_by_mean_sd(mat):
-    """
-    Normalize off-diagonal entries by their row-wise mean and SD.
-    For each off-diagonal element D[i,j] (i != j):
-        D_norm[i,j] = (D[i,j] - mean_k) / std_k
-    where k = |i - j| (distance from diagonal).
-    """
-    n = mat.shape[0]
-    result = np.full_like(mat, np.nan)
+def log_difference(mat_a, mat_b):
+    """ln(A) - ln(B) where both are finite and positive, NaN elsewhere.
 
+    No pseudocount: it would add a bias that depends on sequencing depth.
+    """
+    valid = np.isfinite(mat_a) & np.isfinite(mat_b) & (mat_a > 0) & (mat_b > 0)
+    diff = np.full(mat_a.shape, np.nan)
+    diff[valid] = np.log(mat_a[valid]) - np.log(mat_b[valid])
+    return diff
+
+
+def standardize_diagonals(diff):
+    """Scale each off-diagonal k >= 1 to mean 0, SD 1 over its finite entries.
+
+    Missing entries, the main diagonal, and diagonals with fewer than two
+    values or no spread are 0. The spread is compared with rounding error
+    because A = c * B leaves a constant diagonal whose SD is not exactly 0.
+    """
+    n = diff.shape[0]
+    result = np.zeros((n, n))
     for k in range(1, n):
-        off_diag = np.full(n - k, np.nan)
-        valid = np.isfinite(mat[np.arange(k, n), np.arange(n - k)])
-        off_diag[valid] = mat[np.arange(k, n), np.arange(n - k)][valid]
-
-        valid_mask = np.isfinite(off_diag)
-        if np.sum(valid_mask) < 2:
+        row = np.arange(n - k)
+        values = diff[row, row + k]
+        valid = np.isfinite(values)
+        if valid.sum() < 2:
             continue
-
-        vals = off_diag[valid_mask]
-        mu = np.mean(vals)
-        sigma = np.std(vals, ddof=1)
-
-        if sigma > 0:
-            normalized = (off_diag - mu) / sigma
-            result[np.arange(k, n), np.arange(n - k)] = normalized
-            result[np.arange(n - k), np.arange(k, n)] = normalized
-
+        mean = values[valid].mean()
+        sd = values[valid].std(ddof=1)
+        if sd <= 1e-12 * max(1.0, abs(mean)):
+            continue
+        scaled = np.where(valid, (values - mean) / sd, 0.0)
+        result[row, row + k] = result[row + k, row] = scaled
     return result
 
 
-def compute_tracy_widom_stat(mat):
+def tracy_widom_difference(mat_a, mat_b, min_nbin, na_fraction):
+    """Return (T, p, status) for the difference of two symmetric matrices.
+
+    T = n^(2/3) * (max|eigenvalue| - 2) of the standardised difference divided
+    by sqrt(n). The absolute value covers both spectral edges, which are
+    asymptotically independent, hence p = 1 - F1(T)^2. The p-value is nominal
+    only: Hi-C pixels are correlated. T and p are NaN on every failure.
     """
-    Compute Tracy-Widom statistic for a normalized difference matrix.
-    Steps:
-        1. D = log(Diffmat)  -- off-diagonal already normalized by normdiff_by_mean_sd
-        2. D_normalized = D / sqrt(n)
-        3. TW_stat = n^(2/3) * (max_eigenvalue(D_normalized) - 2)
-    """
-    n = mat.shape[0]
-    valid_mask = np.isfinite(mat)
-
-    row_valid = np.sum(valid_mask, axis=1) >= n * 0.5
-    col_valid = np.sum(valid_mask, axis=0) >= n * 0.5
-    keep = row_valid & col_valid
-
-    if np.sum(keep) < max(10, n * 0.3):
-        return np.nan, 1.0, "INSUFFICIENT_VALID"
-
-    sub_mat = mat[np.ix_(keep, keep)]
-    sub_n = sub_mat.shape[0]
-
-    # Replace any remaining NaN with 0 for eigenvalue computation
-    nan_mask = np.isnan(sub_mat)
-    if np.any(nan_mask):
-        sub_mat = np.where(nan_mask, 0.0, sub_mat)
-
+    diff = log_difference(mat_a, mat_b)
+    keep = np.mean(np.isnan(diff), axis=1) <= na_fraction
+    n = int(keep.sum())
+    if n < min_nbin:
+        return np.nan, np.nan, "INSUFFICIENT_VALID"
+    normed = standardize_diagonals(diff[np.ix_(keep, keep)])
     try:
-        eigenvalues = np.linalg.eigvalsh(sub_mat / np.sqrt(sub_n))
-        lambda_max = np.max(np.abs(eigenvalues))
-        tw_stat = (sub_n ** (2.0 / 3.0)) * (lambda_max - 2.0)
-    except Exception:
-        return np.nan, 1.0, "EIGENVALUE_ERROR"
-
-    p_value = 1.0 - TW_DIST.cdf(tw_stat)
-
-    return float(tw_stat), float(p_value), "OK"
+        eigenvalues = np.linalg.eigvalsh(normed / np.sqrt(n))
+    except np.linalg.LinAlgError:
+        return np.nan, np.nan, "EIGENVALUE_ERROR"
+    tw_stat = float(n ** (2.0 / 3.0) * (np.abs(eigenvalues).max() - 2.0))
+    return tw_stat, float(np.clip(1.0 - TW_DIST.cdf(tw_stat) ** 2, 0.0, 1.0)), "OK"
 
 
 def fetch_ice_matrix(sample, chrom, win_start, win_end, resolution, outdir):
     """
-    Fetch ICE-balanced matrix from .cool file for a genomic window.
+    Fetch the ICE-balanced matrix of exactly the bins that make up a window.
     Returns symmetric matrix with NaN for masked/gap bins.
+
+    A window ends on the bin grid or at the chromosome end, so rounding the end
+    up adds only the partial last bin, which the window QC counts as well.
     """
     cool_path = f"{outdir}/balanced/{sample}/{sample}__{chrom}_iced.cool"
 
     clr = cooler.Cooler(cool_path)
-    mat = clr.matrix(balance=True, sparse=False).fetch(f"{chrom}:{win_start}-{win_end}")
+    lo, hi = clr.extent(chrom)
+    if win_start % resolution:
+        raise ValueError(f"window start {win_start} is off the {resolution} bp bin grid")
+    s = win_start // resolution
+    e = min(-(-win_end // resolution), hi - lo)
+    mat = clr.matrix(balance=True, sparse=False)[lo + s:lo + e, lo + s:lo + e]
 
     mat = np.asarray(mat, dtype=np.float64)
     mat = (mat + mat.T) / 2.0
@@ -127,31 +124,17 @@ def fetch_ice_matrix(sample, chrom, win_start, win_end, resolution, outdir):
 
 
 def process_single_window(row, chrom, sample_a, sample_b, resolution, outdir, min_nbin, na_fraction, log_file):
-    """Process a single window: fetch ICE matrices, compute Diffmat, run TW."""
+    """Process a single window: fetch ICE matrices, take the log difference, run TW."""
     window_id = row["window_id"]
     win_start = int(row["window_start"])
     win_end = int(row["window_end"])
 
-    try:
-        mat_a = fetch_ice_matrix(sample_a, chrom, win_start, win_end, resolution, outdir)
-        mat_b = fetch_ice_matrix(sample_b, chrom, win_start, win_end, resolution, outdir)
-    except Exception as e:
-        log(f"[WARN] Failed to fetch matrices for window {window_id}: {e}", log_file)
-        return {
-            "chrom": chrom,
-            "window_id": window_id,
-            "window_start": win_start,
-            "window_end": win_end,
-            "tw_statistic": np.nan,
-            "tw_pvalue": np.nan,
-            "n_bins": 0,
-            "status": "FETCH_ERROR",
-        }
+    mat_a = fetch_ice_matrix(sample_a, chrom, win_start, win_end, resolution, outdir)
+    mat_b = fetch_ice_matrix(sample_b, chrom, win_start, win_end, resolution, outdir)
 
     if mat_a.shape != mat_b.shape:
-        min_n = min(mat_a.shape[0], mat_b.shape[0])
-        mat_a = mat_a[:min_n, :min_n]
-        mat_b = mat_b[:min_n, :min_n]
+        raise ValueError(
+            f"{chrom}:{win_start}-{win_end} matrices differ in shape: {mat_a.shape} and {mat_b.shape}")
 
     n = mat_a.shape[0]
     if n < min_nbin:
@@ -166,35 +149,7 @@ def process_single_window(row, chrom, sample_a, sample_b, resolution, outdir, mi
             "status": "TOO_SMALL",
         }
 
-    with np.errstate(divide="ignore", invalid="ignore"):
-        diffmat = mat_a / mat_b
-
-    nan_mask = np.isnan(diffmat) | np.isinf(diffmat)
-    nan_row_frac = np.mean(nan_mask, axis=1)
-    valid_rows = nan_row_frac <= na_fraction
-    valid_cols = nan_row_frac <= na_fraction
-
-    if np.sum(valid_rows) < min_nbin:
-        return {
-            "chrom": chrom,
-            "window_id": window_id,
-            "window_start": win_start,
-            "window_end": win_end,
-            "tw_statistic": np.nan,
-            "tw_pvalue": np.nan,
-            "n_bins": n,
-            "status": "INSUFFICIENT_VALID",
-        }
-
-    sub_diff = diffmat[np.ix_(valid_rows, valid_cols)]
-    sub_diff[~np.isfinite(sub_diff)] = 1.0
-
-    normed = normdiff_by_mean_sd(sub_diff)
-
-    # Fill diagonal with 0 (normalized difference on diagonal should be ~0)
-    np.fill_diagonal(normed, 0.0)
-
-    tw_stat, p_value, status = compute_tracy_widom_stat(normed)
+    tw_stat, p_value, status = tracy_widom_difference(mat_a, mat_b, min_nbin, na_fraction)
 
     return {
         "chrom": chrom,
@@ -251,6 +206,8 @@ def compare_iced_windows_tw(
 
         valid_results = result_df.dropna(subset=["tw_statistic"])
         log(f"[INFO] Valid TW results: {len(valid_results)}/{len(result_df)}", log_file)
+        missing = len(result_df) - len(valid_results)
+        log(f"[INFO] Missing TW results (kept as NaN rows): {missing}/{len(result_df)}", log_file)
 
         if len(valid_results) > 0:
             sig_count = (valid_results["tw_pvalue"] < 0.05).sum()

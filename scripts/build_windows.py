@@ -112,7 +112,7 @@ def main():
         log(f"  Window size: {window_size}", log_fh)
         log(f"  Step size: {step_size}", log_fh)
 
-        manifest = pd.read_csv(args.input, sep="\t")
+        manifest = pd.read_csv(args.input, sep="\t", keep_default_na=False)
         log(f"Found {len(manifest)} validated samples", log_fh)
 
         all_chrom_sizes = {}

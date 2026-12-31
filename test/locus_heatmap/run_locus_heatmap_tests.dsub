@@ -1,0 +1,30 @@
+#!/bin/bash
+#DSUB -n locus_heatmap_tests
+#DSUB -q arm
+#DSUB -aa
+#DSUB -R 'cpu=2'
+#DSUB -o logs/cluster/locus_heatmap_tests_%J.out
+#DSUB -e logs/cluster/locus_heatmap_tests_%J.err
+
+# Run the locus-heatmap suite on a compute node, per the repository rule that
+# tests are submitted rather than run on the login node.
+
+set -euo pipefail
+export PATH=/share/home/xhhuang24/biosoft/miniconda3/bin:$PATH
+
+WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${WORKDIR}"
+
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1
+
+mkdir -p logs/cluster
+
+snakemake --version
+read -r -a PYTEST_ARGS <<< "${PYTEST_TARGETS:-test/locus_heatmap test/is_boundary/test_point_state.py}"
+mkdir -p tmp/task1
+TEST_RUN_DIR="$(mktemp -d tmp/task1/run.XXXXXX)"
+printf 'Test evidence directory: %s/%s\n' "$WORKDIR" "$TEST_RUN_DIR"
+/usr/bin/time -v python -m pytest -q -p no:cacheprovider --basetemp="$TEST_RUN_DIR/pytest" "${PYTEST_ARGS[@]}"
