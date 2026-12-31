@@ -1,0 +1,45 @@
+#!/bin/bash
+# Replicate identity QC: unit tests, controls, then the 36 accessions, in one job.
+#   bash scripts/cluster/replicate_identity_qc.dsub --prepare   login node: snapshot of the commit, provenance; prints the
+#                                                               dsub command and submits nothing
+#   OUTDIR=... RESUME=... may be set for --prepare, to retry after a timeout with the finished replicates
+# 6 cores (30 GB) x 3000 s = 5 core-hours at most.
+# Memory needs no mem= term: job 43876048 asked for cpu=5 only, and djob -l shows limitMem 25600, i.e. 5 GB per core (reqMem 128 is no limit).
+set -euo pipefail
+CPUS=6
+LIMIT=3000
+PYTHON=/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python
+OUTDIR="${OUTDIR:-/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/replicate_identity_qc_v1}"
+RESUME="${RESUME:-}"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+
+if [[ "${1:-}" == --prepare ]]; then
+    [[ -z "$(git -C "$ROOT" status --porcelain)" ]] || { echo "[ERROR] commit every change first" >&2; exit 1; }
+    commit="$(git -C "$ROOT" rev-parse HEAD)"
+    if [[ -d "$OUTDIR" && -n "$(ls -A "$OUTDIR")" ]]; then echo "[ERROR] $OUTDIR is not empty" >&2; exit 1; fi
+    submission="$OUTDIR.submission_${commit:0:7}"
+    mkdir "$submission" "$submission/code"          # fails if this commit was prepared before
+    git -C "$ROOT" archive "$commit" scripts/replicate_identity_qc.py scripts/code_provenance.py \
+        scripts/cluster/replicate_identity_qc.dsub test/replicate_identity | tar -x -C "$submission/code"
+    printf '{"commit": "%s", "uncommitted_changes": false}\n' "$commit" > "$submission/code_provenance.json"
+    printf '[INFO] nothing was submitted. Submit with:\n' >&2
+    printf "dsub -n replicate_identity_qc -q arm -aa -R 'cpu=%s' -T %s -o %s/job_%%J.log 'env OUTDIR=%s RESUME=%s SNAP_CODE_PROVENANCE=%s bash %s'\n" \
+        "$CPUS" "$LIMIT" "$submission" "$OUTDIR" "$RESUME" "$submission/code_provenance.json" \
+        "$submission/code/scripts/cluster/replicate_identity_qc.dsub"
+    exit
+fi
+[[ $# -eq 0 ]] || { echo "Usage: $0 [--prepare]" >&2; exit 2; }
+: "${SNAP_CODE_PROVENANCE:?run --prepare on the login node and submit the command it prints}"
+
+# dsub -aa passes the submitter's environment on, and its temporary directory may not exist on this node.
+unset TMPDIR TMP TEMP PYTHONPATH PYTHONHOME
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_MAX_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HDF5_USE_FILE_LOCKING=FALSE
+MPLCONFIGDIR="$(mktemp -d)"         # separate from export, which would hide a failure from set -e
+export MPLCONFIGDIR
+trap 'rm -rf -- "$MPLCONFIGDIR"' EXIT
+cd "$ROOT"
+echo "[INFO] $(date '+%F %T') on $(hostname)"
+"$PYTHON" -m pytest -q -p no:cacheprovider test/replicate_identity
+"$PYTHON" scripts/replicate_identity_qc.py --outdir "$OUTDIR" --processes "$CPUS" ${RESUME:+--resume "$RESUME"}
+echo "[INFO] $(date '+%F %T') done"

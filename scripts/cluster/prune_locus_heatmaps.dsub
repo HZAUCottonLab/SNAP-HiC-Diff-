@@ -1,0 +1,42 @@
+#!/bin/bash
+#DSUB -n SNAPHiCDiff_prune_locus_heatmaps
+#DSUB -R 'cpu=2'
+#DSUB -q arm
+#DSUB -aa
+#DSUB -o logs/cluster/prune_locus_heatmaps_driver_%J.out
+#DSUB -e logs/cluster/prune_locus_heatmaps_driver_%J.err
+
+# Compatibility entry; execution is isolated by Snakefile.locus_heatmap.
+# dsub -q arm -aa -R 'cpu=2' bash scripts/cluster/prune_locus_heatmaps.dsub comparison outdir
+# Existing --env 'PRUNE_ARGS=comparison outdir', CONFIG and PAIRS_FILE remain supported.
+set -euo pipefail
+export PATH=/share/home/xhhuang24/biosoft/miniconda3/bin:$PATH
+WORKDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+case "${DRY_RUN:-0}" in
+    0|"") MODE=prune ;;
+    1) MODE=preview ;;
+    *) echo 'ERROR: DRY_RUN must be 0 or 1' >&2; exit 2 ;;
+esac
+cd "$WORKDIR"
+if [[ -n "${PRUNE_ARGS:-}" ]]; then
+    read -r _arg_comparison _arg_outdir <<< "$PRUNE_ARGS"
+fi
+COMPARISON="${1:-${COMPARISON:-${_arg_comparison:-}}}"
+OUTDIR_ARG="${2:-${_arg_outdir:-${OUTDIR:-results}}}"
+CONFIG="${CONFIG:-config/config.yaml}"
+if [[ -z "$COMPARISON" ]]; then
+    COMPARISON="$(python3 - "${PAIRS_FILE:-data/window_compare_pairs.yaml}" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as handle:
+    pairs = (yaml.safe_load(handle) or {}).get("comparisons") or []
+if not pairs:
+    raise SystemExit("no comparisons declared in the pairs file")
+print(pairs[0]["name"])
+PY
+)"
+fi
+# Keep an explicitly selected pairs file in the merged workflow configuration,
+# so comparison discovery and the downstream sample mapping use one source.
+export PAIRS_FILE="${PAIRS_FILE:-}"
+exec bash "$WORKDIR/scripts/cluster/run_locus_heatmaps.dsub" \
+    "$COMPARISON" "${SOURCE_OUTDIR:-$OUTDIR_ARG}" "$OUTDIR_ARG" "$CONFIG" "$MODE"

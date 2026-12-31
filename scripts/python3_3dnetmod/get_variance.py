@@ -1,11 +1,3 @@
-# 项目脚本说明
-# 项目作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 计算分区边界与中心位置的空间方差。
-# 项目维护者: xianhuihuang
-# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
-
 import numpy as np
 from math import fsum
 from scipy.stats import mode
@@ -126,22 +118,6 @@ def get_variance(Ci, bin_size):
         return (list(boundary_means), list(boundary_vars))
 
 
-def _nearest_boundary(current_boundaries, marker, community_left, community_right):
-        position = current_boundaries.searchsorted(marker)
-        eligible = []
-        for index in (position - 1, position):
-                if 0 <= index < len(current_boundaries):
-                        boundary = current_boundaries[index]
-                        offset = boundary - marker
-                        if ((offset < 0 and abs(offset) < 0.5 * community_left)
-                                or (offset > 0 and abs(offset) < 0.5 * community_right)
-                                or offset == 0):
-                                eligible.append(boundary)
-        if eligible:
-                return eligible[abs(eligible - marker).argmin()]
-        return None
-
-
 def get_variance_about_boundaries_size_thresholded(Ci, markers, size_threshold, return_edges=True, type='regular'):
         """ Determines the variance within a partition block about input marker boundaries
 
@@ -176,15 +152,6 @@ def get_variance_about_boundaries_size_thresholded(Ci, markers, size_threshold, 
 
         # number of nodes
         node_length = np.size(Ci, 1)
-        fast_markers = (
-                isinstance(markers, np.ndarray)
-                and markers.ndim == 1
-                and markers.dtype == np.dtype(np.intp)
-                and node_length <= np.iinfo(np.intp).max // 2
-                and np.all(markers > 0)
-                and np.all(markers < node_length)
-                and np.all(markers[1:] > markers[:-1])
-        )
 
         # key = marker, value = list of boundaries found around marker
         boundary_dict = {}
@@ -217,6 +184,12 @@ def get_variance_about_boundaries_size_thresholded(Ci, markers, size_threshold, 
                 # Iterate over each marker boundary
                 for j in range(len(markers)):
 
+                        # displacement of each partition boundary to the marker
+                        offsets = current_boundaries - markers[j]
+
+                        # Temporary list that contains all the boundaries within 50% community size to the current marker
+                        within_50 = []
+
                         # size of community to left of marker
                         if j == 0:
                                 community_left = markers[j] - 0
@@ -228,20 +201,6 @@ def get_variance_about_boundaries_size_thresholded(Ci, markers, size_threshold, 
                                 community_right = node_length - markers[j]
                         else:
                                 community_right = markers[j+1] - markers[j]
-
-                        if fast_markers:
-                                closest = _nearest_boundary(current_boundaries, markers[j], community_left, community_right)
-                                if closest is None:
-                                        failedcount += 1
-                                else:
-                                        boundary_dict[markers[j]].append(closest)
-                                continue
-
-                        # displacement of each partition boundary to the marker
-                        offsets = current_boundaries - markers[j]
-
-                        # Temporary list that contains all the boundaries within 50% community size to the current marker
-                        within_50 = []
 
                         # Add boundaries that are within 50% of community size to the current marker
                         for key, offset in enumerate(offsets):
@@ -316,15 +275,6 @@ def get_variance_about_boundaries(Ci, markers, return_edges=True, type='regular'
 
         # number of nodes
         node_length = np.size(Ci, 1)
-        fast_markers = (
-                isinstance(markers, np.ndarray)
-                and markers.ndim == 1
-                and markers.dtype == np.dtype(np.intp)
-                and node_length <= np.iinfo(np.intp).max // 2
-                and np.all(markers > 0)
-                and np.all(markers < node_length)
-                and np.all(markers[1:] > markers[:-1])
-        )
 
         # key = marker, value = list of boundaries found around marker
         boundary_dict = {}
@@ -341,6 +291,12 @@ def get_variance_about_boundaries(Ci, markers, return_edges=True, type='regular'
                 # Iterate over each marker boundary
                 for j in range(len(markers)):
 
+                        # displacement of each partition boundary to the marker
+                        offsets = current_boundaries - markers[j]
+
+                        # Temporary list that contains all the boundaries within 50% community size to the current marker
+                        within_50 = []
+
                         # size of community to left of marker
                         if j == 0:
                                 community_left = markers[j] - 0
@@ -352,20 +308,6 @@ def get_variance_about_boundaries(Ci, markers, return_edges=True, type='regular'
                                 community_right = node_length - markers[j]
                         else:
                                 community_right = markers[j+1] - markers[j]
-
-                        if fast_markers:
-                                closest = _nearest_boundary(current_boundaries, markers[j], community_left, community_right)
-                                if closest is None:
-                                        failedcount += 1
-                                else:
-                                        boundary_dict[markers[j]].append(closest)
-                                continue
-
-                        # displacement of each partition boundary to the marker
-                        offsets = current_boundaries - markers[j]
-
-                        # Temporary list that contains all the boundaries within 50% community size to the current marker
-                        within_50 = []
 
                         # Add boundaries that are within 50% of community size to the current marker
                         for key, offset in enumerate(offsets):

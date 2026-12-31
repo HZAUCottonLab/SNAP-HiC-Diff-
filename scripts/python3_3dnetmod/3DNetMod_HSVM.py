@@ -1,11 +1,3 @@
-# 项目脚本说明
-# 项目作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 组织层次空间方差最小化和结构域整理阶段。
-# 项目维护者: xianhuihuang
-# 来源说明: 3DNetMod引入及适配模块；原作者署名和原有说明保留。
-
 from read_settings import read_settings
 from outdir_helper import OUTDIR
 from load_community_dict import load_community_dict
@@ -22,28 +14,6 @@ import numpy as np
 ## script
 script_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(script_dir)
-
-def ordered_community_files(files, length_reader=None):
-     """Preserve the original global sort and unconditional first rotation.
-
-     The original loop rotates once even when the initial last file is nonempty.
-     Keep that behavior before splitting the global list by chromosome.
-     """
-     existence = sorted(files)
-     if not existence:
-          return existence
-     if length_reader is None:
-          length_reader = lambda path: len(np.genfromtxt(path))
-     last_length = 0
-     prevent_inf_loop = 0
-     while last_length < 3:
-          last_length = length_reader(existence[-1])
-          backend = existence.pop()
-          existence.insert(0, backend)
-          if prevent_inf_loop > len(existence):
-               break
-          prevent_inf_loop += 1
-     return existence
 
 def main():
 
@@ -86,7 +56,17 @@ def main():
                  return 0
 
          master_community_dict = {}
-         existence = ordered_community_files(existence)
+         existence.sort() #sort subchrom regions
+
+         last_length = 0
+         prevent_inf_loop = 0
+         while last_length < 3:  #ensure last community list is not empty
+             last_length = len(np.genfromtxt(existence[-1]))
+             backend = existence.pop()
+             existence.insert(0,backend)
+             if prevent_inf_loop > len(existence):
+                 break
+             prevent_inf_loop = prevent_inf_loop + 1
 
          print("length of existence = ", len(existence))
 

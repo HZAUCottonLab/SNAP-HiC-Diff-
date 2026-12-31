@@ -9,6 +9,8 @@
 
 import pandas as pd
 
+from knn_screen import screen_mask
+
 
 SCALE_COLUMNS = [
     "resolution_bp", "window_bins", "window_size_bp", "step_bins", "step_size_bp",
@@ -32,8 +34,11 @@ def _require_unique_identity(frame, label):
         raise ValueError(f"{label} has duplicate full source identity keys")
 
 
-def select_final_windows(knn, meltron, settings, return_audit=False):
-    """Return threshold-passing windows, optionally with matching audit data."""
+def select_final_windows(knn, meltron, settings, screen, return_audit=False):
+    """Return threshold-passing windows, optionally with matching audit data.
+
+    The Meltron table must hold exactly the windows that pass the KNN screen.
+    """
     _require_columns(
         knn,
         [*SCALE_COLUMNS, "chrom", "window_id", "window_start", "window_end"],
@@ -57,25 +62,22 @@ def select_final_windows(knn, meltron, settings, return_audit=False):
     _require_unique_identity(knn, "KNN")
     _require_unique_identity(meltron, "Meltron")
 
-    p_columns = sorted(c for c in knn.columns if c.endswith("_empirical_pvalue"))
-    if len(p_columns) != 5:
-        raise ValueError("KNN input must contain exactly five empirical P-value columns")
-    knn = knn.copy()
-    knn["knn_any_raw_pvalue_pass"] = (
-        knn[p_columns] < settings.raw_knn_pvalue_threshold
-    ).any(axis=1)
-
-    missing_keys = meltron[IDENTITY_KEYS].merge(
-        knn[IDENTITY_KEYS],
-        on=IDENTITY_KEYS,
-        how="left",
-        indicator=True,
-        validate="one_to_one",
-    )
-    if missing_keys["_merge"].eq("left_only").any():
+    screened = knn[screen_mask(knn, screen.pvalue_threshold, screen.min_metrics)]
+    scored_keys = set(meltron[IDENTITY_KEYS].itertuples(index=False, name=None))
+    if scored_keys - set(knn[IDENTITY_KEYS].itertuples(index=False, name=None)):
         raise ValueError("Meltron windows missing KNN full source identity keys")
+    screened_keys = set(screened[IDENTITY_KEYS].itertuples(index=False, name=None))
+    if screened_keys != scored_keys:
+        raise ValueError(
+            "screened KNN windows and Meltron windows differ: "
+            f"{len(screened_keys - scored_keys)} screened windows have no Meltron row, "
+            f"{len(scored_keys - screened_keys)} Meltron windows do not pass the screen"
+        )
+    if meltron.empty:
+        # A header-only table has object columns, which cannot be merged with integers.
+        meltron = meltron.astype({key: knn[key].dtype for key in IDENTITY_KEYS})
 
-    merged = knn.merge(
+    merged = screened.merge(
         meltron,
         on=IDENTITY_KEYS,
         how="inner",
@@ -84,13 +86,23 @@ def select_final_windows(knn, meltron, settings, return_audit=False):
     )
     if not merged["window_start"].eq(merged["start"]).all():
         raise ValueError("KNN and Meltron start coordinates disagree for matched windows")
+    # Meltron rounds an end up to a full bin, which only the last window of a
+    # chromosome may need.
+    end_delta = merged["end"] - merged["window_end"]
+    chromosome_end = merged["chrom"].map(knn.groupby("chrom")["window_end"].max())
+    partial_last_bin = (
+        end_delta.between(0, merged["resolution_bp"], inclusive="neither")
+        & merged["window_end"].eq(chromosome_end)
+    )
+    if not (end_delta.eq(0) | partial_last_bin).all():
+        raise ValueError("KNN and Meltron end coordinates disagree for matched windows")
 
     audit = {
         "matched_windows": len(merged),
         "meltron_end_delta_bp": {
             int(delta): int(count)
             for delta, count in (
-                merged["end"].sub(merged["window_end"])
+                end_delta
                 .value_counts()
                 .sort_index()
                 .items()
@@ -98,8 +110,7 @@ def select_final_windows(knn, meltron, settings, return_audit=False):
         },
     }
     selected = merged.loc[
-        merged["knn_any_raw_pvalue_pass"]
-        & (merged["meltron_best_score"] >= settings.meltron_score_threshold)
+        merged["meltron_best_score"] >= settings.meltron_score_threshold
     ].sort_values(KNN_COORDS, kind="stable").reset_index(drop=True)
     audit["selected_windows"] = len(selected)
     if return_audit:

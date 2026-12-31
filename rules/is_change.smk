@@ -6,8 +6,12 @@
 
 # Aggregate all scale evidence once before calling and plotting IS-change loci.
 
+from is_change_config import diagnostic_plot_limit
+
+
 rule build_is_change_candidates:
     input:
+        screen=SCRIPT_DIR + "/scripts/knn_screen.py",
         knn_enriched=lambda w: expand(
             SCALE_ROOT + "/{scale}/knn_empirical_pvalue/{comparison}/{comparison}_knn_enriched.tsv",
             scale=SCALE_LABELS,
@@ -26,6 +30,8 @@ rule build_is_change_candidates:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/candidates.log",
     params:
         script=SCRIPT_DIR + "/scripts/build_is_change_candidates.py",
+        pvalue_threshold=CANDIDATE_SCREEN.pvalue_threshold,
+        min_metrics=CANDIDATE_SCREEN.min_metrics,
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -36,6 +42,8 @@ rule build_is_change_candidates:
             --knn-enriched {input.knn_enriched} \
             --meltron-merged {input.meltron_merged} \
             --config config/config.yaml \
+            --pvalue-threshold {params.pvalue_threshold} \
+            --min-metrics {params.min_metrics} \
             --out-candidates "{output.candidates}" \
             --out-union-tsv "{output.union_tsv}" \
             --out-union-bed "{output.union_bed}" \
@@ -46,6 +54,7 @@ rule build_is_change_candidates:
 
 rule call_is_change_loci:
     input:
+        classifier=SCRIPT_DIR + "/scripts/boundary_strength_state.py",
         regions=MULTISCALE_ROOT + "/{comparison}/candidate_union.tsv",
         is_a=lambda w: get_comparison_is_file(w.comparison, 0),
         is_b=lambda w: get_comparison_is_file(w.comparison, 1),
@@ -90,8 +99,19 @@ rule call_is_change_loci:
 
 rule plot_is_change_loci:
     input:
-        primary=MULTISCALE_ROOT + "/{comparison}/is_change/{comparison}_is_change_loci.tsv",
+        primary=lambda w: (
+            MULTISCALE_ROOT + "/{}/is_change/{}_is_change_loci.boundary_annotated.tsv".format(
+                w.comparison, w.comparison
+            )
+            if IS_BOUNDARY.enabled
+            else MULTISCALE_ROOT + "/{}/is_change/{}_is_change_loci.tsv".format(
+                w.comparison, w.comparison
+            )
+        ),
         regions=MULTISCALE_ROOT + "/{comparison}/candidate_union.tsv",
+        boundary_events=lambda w: (
+            boundary_event_path(w.comparison) if IS_BOUNDARY.enabled else []
+        ),
         is_a=lambda w: get_comparison_is_file(w.comparison, 0),
         is_b=lambda w: get_comparison_is_file(w.comparison, 1),
         cool_a=lambda w: expand(
@@ -110,6 +130,14 @@ rule plot_is_change_loci:
         MULTISCALE_ROOT + "/{comparison}/logs/is_change/plot.log",
     params:
         script=SCRIPT_DIR + "/scripts/plot_is_change_loci.py",
+        diagnostic_plot_top_n=diagnostic_plot_limit(config["is_change"]),
+        sample_a=lambda w: get_pair_samples(w.comparison)[0],
+        sample_b=lambda w: get_pair_samples(w.comparison)[1],
+        boundary_events=lambda w: (
+            "--boundary-events \"{}\"".format(boundary_event_path(w.comparison))
+            if IS_BOUNDARY.enabled
+            else ""
+        ),
     conda:
         "../env/SNAP-HiC-Diff.yaml"
     shell:
@@ -118,13 +146,17 @@ rule plot_is_change_loci:
         mkdir -p "$(dirname "{output.manifest}")" "$(dirname "{log}")"
         python "{params.script}" \
             --primary "{input.primary}" \
+            --sample-a {params.sample_a:q} \
+            --sample-b {params.sample_b:q} \
             --candidate-regions "{input.regions}" \
             --is-a "{input.is_a}" \
             --is-b "{input.is_b}" \
             --config config/config.yaml \
+            --diagnostic-plot-top-n {params.diagnostic_plot_top_n} \
             --outdir "$(dirname "{output.manifest}")" \
             --cool-a {input.cool_a} \
             --cool-b {input.cool_b} \
             --manifest "{output.manifest}" \
+            {params.boundary_events} \
             >> "{log}" 2>&1
         """

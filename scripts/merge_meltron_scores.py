@@ -11,7 +11,7 @@ Merge Meltron decondensation and condensation results into one TSV.
 Outputs:
     - meltron_merged.tsv: chrom, start, end, ID, meltron_melting_score,
       meltron_compaction_score, meltron_best_score, meltron_best_direction,
-      meltron_is_significant, window_id, n_significant_metrics
+      meltron_passes_filter, window_id, n_significant_metrics
 
 Usage:
     python scripts/merge_meltron_scores.py \
@@ -95,7 +95,7 @@ def run():
     )
     parser.add_argument(
         "--score-threshold", type=float, default=5.0,
-        help="Advisory threshold for meltron_is_significant flag (default: 5.0)"
+        help="Score threshold of the descriptive meltron_passes_filter flag (default: 5.0)"
     )
     parser.add_argument(
         "--log-file",
@@ -138,7 +138,7 @@ def run():
             "chrom", "start", "end", "ID",
             *SOURCE_COLUMNS,
             "meltron_melting_score", "meltron_compaction_score",
-            "meltron_best_score", "meltron_best_direction", "meltron_is_significant",
+            "meltron_best_score", "meltron_best_direction", "meltron_passes_filter",
             "n_significant_metrics"
         ]).to_csv(args.out, sep="\t", index=False)
         sys.exit(0)
@@ -184,8 +184,9 @@ def run():
         best_direction.loc[has_scores & (melting_score < compaction_score)] = "condensation"
         merged["meltron_best_direction"] = best_direction
 
-    # Advisory significance flag
-    merged["meltron_is_significant"] = (merged["meltron_best_score"] >= args.score_threshold).astype(int)
+    # Descriptive filter. The score is not a valid p-value: the KS test treats
+    # nested scales and overlapping bins as independent values.
+    merged["meltron_passes_filter"] = (merged["meltron_best_score"] >= args.score_threshold).astype(int)
 
     merged = merged.merge(
         interval_map, on="ID", how="left", validate="one_to_one"
@@ -211,7 +212,7 @@ def run():
         "chrom", "start", "end", "ID",
         *SOURCE_COLUMNS,
         "meltron_melting_score", "meltron_compaction_score",
-        "meltron_best_score", "meltron_best_direction", "meltron_is_significant",
+        "meltron_best_score", "meltron_best_direction", "meltron_passes_filter",
         "perc_na_or_missing_ref_decondensation", "perc_na_or_missing_inp_decondensation",
         "perc_na_or_missing_ref_condensation", "perc_na_or_missing_inp_condensation",
         "n_significant_metrics"

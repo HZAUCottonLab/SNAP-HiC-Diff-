@@ -15,7 +15,7 @@ tmpdir: "tmp"
 # Convert .cool to .mcool (hictk zoomify)
 # ============================================================================
 convert:
-  resolutions: [4000, 8000, 10000, 20000, 100000]
+  resolutions: [4000, 10000, 20000, 100000]
   threads: 20
 
 # ============================================================================
@@ -37,6 +37,10 @@ hictk:
   balance:
     ignore_diags: 2        # Ignore first 2 diagonals during balance
   threads: 10              # Threads per hictk job
+
+# Thin every sample to one genome-wide cis depth before balancing. The target is species
+# specific and has no default. Use a new outdir: outputs keep the same names.
+depth_matching: {enabled: false, target_cis_contacts: null, seed: 20261228}
 
 # ============================================================================
 # QC Thresholds (Custom Set)
@@ -85,7 +89,15 @@ knn_empirical_pvalue:
     - {resolution_bp: 4000, window_bins: 75, step_bins: 15, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/300kb/window_compare/HiC_window_background.tsv"}
     - {resolution_bp: 4000, window_bins: 100, step_bins: 20, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/400kb/window_compare/HiC_window_background.tsv"}
     - {resolution_bp: 4000, window_bins: 125, step_bins: 25, file: "/share/home/xhhuang24/project/PanTE/background_pool/results/multiscale_4k/window_scales/500kb/window_compare/HiC_window_background.tsv"}
-  knn_k: 10000
+  knn_k: 10000                      # upper limit; k = min(knn_k, max(1000, 2% of the background windows))
+  background_mode: "knn"            # global_null compares with every background window (exploratory)
+  sample_units: "config/benchmark_sample_units.tsv"   # sample_id -> exclusion_unit, looked up exactly
+  # With depth_matching enabled, null builds outdir/depth_table.tsv from all samples.
+  # Supply a complete table explicitly for backgrounds outside this manifest.
+  depth_table: null
+  analysis_role: exploratory       # confirmatory requires unpooled, matched whole-genome records
+  target_cis: null                 # inherits depth_matching.target_cis_contacts
+  calibration_diagnostics: false   # true scores an unsupported background and records tier FAIL (exploratory)
   knn_metric: "euclidean"
   scaler: "robust"
   score_columns:
@@ -97,7 +109,7 @@ knn_empirical_pvalue:
   derive_scores:
     d_SSIM: "1 - SSIM"
     d_Spearman: "1 - Spearman"
-    tw_score: "-log10(max(tw_pvalue, 1e-30))"
+    tw_score: "tw_statistic"
     d_NCC: "1 - NCC"
   pvalue_direction:
     MSE: "greater"
@@ -109,10 +121,22 @@ knn_empirical_pvalue:
   n_jobs: 80                        # joblib parallel threads for per-window p-value computation
 
 # ============================================================================
+# Candidate Screen Parameters
+# ============================================================================
+# The only place that decides which windows go on to Meltron and IS-change calling.
+# A window passes when at least min_metrics of its five raw KNN p-values are
+# strictly below pvalue_threshold. Missing p-values never count. This narrows the
+# search and is not a significance test.
+candidate_screen:
+  pvalue_threshold: 0.05
+  min_metrics: 1
+
+# ============================================================================
 # KNN Significant Heatmap Parameters
 # ============================================================================
 knn_significant_heatmap:
-  pvalue_threshold: 0.05          # raw empirical p-value threshold for significance
+  enabled: false               # legacy per-chromosome plots; final locus heatmaps are separate
+  pvalue_threshold: 0.05          # plotting only; candidate_screen selects the windows for Meltron
   pass_mode: "all"                # all | any | subset
   metrics:
     - MSE
@@ -143,7 +167,7 @@ window_compare:
 # Meltron Parameters
 # ============================================================================
 meltron:
-  cores: 20
+  cores: 4                 # data.table threads; the KS loop itself is single-threaded
   cworld_is:
     source_resolution_bp: 4000  # integer >= 1000; must match the balanced .cool bin size
     is_distances_bp: [32000, 60000, 92000, 120000, 152000,
@@ -155,16 +179,13 @@ meltron:
   comparison_directions: [decondensation, condensation]  # run both per comparison
   cutoff_na: 0.5          # acceptable fraction of missing IS values per interval
   # Scoring
-  score_threshold: 5.0    # advisory threshold for melting_score (-log10(Bonferroni pval))
-                          # NOTE: not genome-wide significance; calibrate empirically with null windows
-  # Candidate selection (per Phase 03 FDR output)
-  min_significant: 1      # min metrics with FDR < 0.05 to enter Meltron (1 = any strong signal)
+  score_threshold: 5.0    # descriptive filter on the Meltron score, not a significance level:
+                          # the KS test treats nested scales and overlapping bins as independent
 
 # ============================================================================
 # IS-change Parameters
 # ============================================================================
 is_change:
-  raw_knn_pvalue_threshold: 0.05
   meltron_score_threshold: 5.0
   merge_gap_bp: 0
   context_bp: 300000
@@ -178,17 +199,52 @@ is_change:
   broad_percentile: 0.90
   spatial_cluster_tolerance_bp: 12000
   min_primary_scale_bands: 2
+  boundary_strength:                # boundary state from the change in boundary strength (IS units)
+    tau: 0.1                        # locked: depth from which a locus counts as a boundary
+    delta_threshold: 0.05           # smallest |delta_bs| with a direction; provisional until Gate 2
   scale_bands:
     small: [32000, 60000, 92000]
     medium: [120000, 152000, 180000]
     large: [212000, 240000, 272000, 300000]
-  diagnostic_plot_top_n: 0  # 0 means generate figures for all primary IS-change regions
+  diagnostic_plot_top_n: 50
+
+# ============================================================================
+# IS boundary annotation Parameters
+# ============================================================================
+is_boundary_annotation:
+  enabled: true
+  association_padding_bp: 0
+  raw_balanced_overlap_only: true
+  base_bin_bp: 4000
+  jitter_quantile: 0.95
+  jitter_min_pairs: 100
+  jitter_fallback_bp: 20000
+  max_shift_bp: 100000
+  shift_sensitivity_bp: [60000, 80000, 100000]
+  match_tie_tolerance_bp: 4000
+  point:
+    # Maximum distance between a lost and a gained locus for the pair to be
+    # reported as one boundary that moved. Overridden by the empirical jitter
+    # threshold from matching_qc when that file is supplied.
+    shift_tolerance_bp: 12000
+  strength:
+    local_radius_scale_factor: 1.0
+    min_reference_boundaries: 50
+    min_valid_scales_per_band: 2
+    robust_z_threshold: 2.0
+    stable_abs_z_threshold: 1.0
+    sensitivity_thresholds: [1.5, 2.0, 2.5]
+  permutation:
+    enabled: false
+    n_permutations: 10000
+    seed: 20260903
 
 # ============================================================================
 # TAD Parameters
 # ============================================================================
 tad:
-  resolutions: [4000, 8000, 20000]
+  enabled: true               # false skips 3DNetMod; is_boundary_annotation must then be off too
+  resolutions: [4000, 20000]
   signals: [raw, balanced]
   threads: 20
   parameter_set: D
@@ -219,6 +275,38 @@ tad:
       4000:
         size_threshold_bins: 10
         variance_thresholds: [20, 20, 30, 20, 20]
+
+# ============================================================================
+# Locus Heatmap Parameters
+# ============================================================================
+locus_heatmap:
+  enabled: true               # include in rule all; set false to skip
+  loci_per_batch: 50          # one compute-node job per batch
+  context_bp: 300000          # each side of the event
+  resolution: 4000            # must equal the pipeline resolution
+  panels: [raw, iced, ln_oe, gap_filled, zscore, gaussian, delta]
+  colour_percentiles: [2, 98]
+  delta_percentiles: [1, 99]
+  dpi: 300
+  formats: [pdf]
+  # Each side: pair short_name_a/b > labels below > manifest short_name/name > sample ID.
+  # Values below follow [sample_a, sample_b]. Original IDs and B minus A stay unchanged.
+  labels:
+    Human_HCT116_RAD21_UT_vs_IAA: [UT, IAA]
+    Human_H1hESC_vs_HFFc6_MicroC: [H1hESC, HFFc6]
+    Human_H1hESC_vs_HFFc6_HiC: [H1hESC, HFFc6]
+    Mouse_mESC_CTCF_UT_vs_AID_MicroC: [UT, AID]
+    Mouse_mESC_CTCF_UT_vs_IAA_HiC: [UT, IAA]
+    Drosophila_WT1_vs_SF1del1_MicroC: [WT1, SF1del1]
+    Zebrafish_4hpf_vs_24hpf_HiC: [4 hpf, 24 hpf]
+    Zebrafish_sperm_vs_24hpf_HiC: [Sperm, 24 hpf]
+  gap_scale: w100             # window scale supplying the gap mask
+  max_bins: 2000              # refuse absurdly wide windows
+  max_fill_gap_bins: 2
+  is_window_bp: 32000
+  aggregate_half_width_bp: 200000  # half-span on each side of point_bp, in complete bins
+  drop_lowest_delta_is_percent: 20.0  # rank |IS_B-IS_A|; drop weakest 20% of boundary loci
+  layout_version: tracks_v2
 
 # ============================================================================
 # Dsub Parameters

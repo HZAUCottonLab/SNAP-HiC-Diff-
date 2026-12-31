@@ -13,6 +13,7 @@ def test_direct_mamba_prefix_matches_snakemake_environment_address(tmp_path: Pat
 
     workflow = SimpleNamespace(
         deployment_settings=SimpleNamespace(apptainer_args=None),
+        runtime_paths=[],  # read by Env.__init__ in Snakemake 9.22; not part of the hash
     )
     environment = Env(
         workflow,

@@ -1,0 +1,130 @@
+"""The sample table and the contract describe the same external samples."""
+import csv
+from collections import Counter
+from itertools import combinations
+from pathlib import Path
+import re
+import sys
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "scripts"))
+import knn_background as kb
+
+TABLE = REPO / "config" / "benchmark_sample_units.tsv"
+# The unified pipeline ships only the registry fields of the benchmark contract.
+CONTRACT = yaml.safe_load((Path(__file__).parent / "fixtures/registry_1.1.1.yaml").read_text())
+EXTERNAL = CONTRACT["samples"]["external_inputs"]
+HUMAN = CONTRACT["background"]["pools"]["human_hic"]
+FLY = CONTRACT["background"]["pools"]["drosophila_microc"]
+
+
+@pytest.fixture(scope="module")
+def rows():
+    with TABLE.open() as handle:
+        return {row["sample_id"]: row for row in csv.DictReader(handle, delimiter="\t")}
+
+
+def libraries(row):
+    return row["library_ids"].split(";")
+
+
+def test_external_samples_are_registered(rows):
+    counts = Counter(row["species"] for row in rows.values())
+    assert counts == {"cotton": 373, "human": 18, "mouse": 4, "drosophila": 16}
+    units = {species: {row["exclusion_unit"] for row in rows.values() if row["species"] == species}
+             for species in counts}
+    assert units["human"] == {"GM12878", "IMR90", "K562", "HFFc6", "HAP1", "HCT116"}
+    assert units["mouse"] == {"dCTCF", "dRAD21"}
+    assert units["drosophila"] == {"WT", "SF1_del", *FLY["null_genotypes_for_wt_vs_sf1"]}
+    for one, other in combinations(units, 2):
+        assert not units[one] & units[other]
+
+
+def test_all_libraries_of_a_cell_line_share_one_unit():
+    units = kb.read_sample_units(TABLE)
+    assert kb.units_for(units, [f"GM12878_bio{n}" for n in (3, 5, 6, 7)]) == ["GM12878"]
+    assert kb.units_for(units, [s for s in units if s.startswith("HCT116")]) == ["HCT116"]
+    assert kb.units_for(units, ["WT1", "WT2", "SF1_del1", "SF1_del2"]) == ["SF1_del", "WT"]
+
+
+def test_no_library_is_registered_twice(rows):
+    external = [row for row in rows.values() if row["species"] != "cotton"]
+    seen = Counter(library for row in external for library in libraries(row))
+    assert "NA" not in seen and max(seen.values()) == 1
+
+
+def test_human_pairs_match_the_table(rows):
+    pairs = HUMAN["registered_pairs"]
+    assert len(pairs) == HUMAN["pairs_without_hct116"] == 6
+    assert not any("HCT116" in pair["exclusion_unit"] for pair in pairs)
+    for pair in [*pairs, HUMAN["hct116_null_pair"]]:
+        cell, first, second = re.fullmatch(r"(.+)_(bio\d)_(bio\d)", pair["id"]).groups()
+        for side, replicate in (("a", first), ("b", second)):
+            row = rows[f"{cell}_{replicate}"]
+            assert row["exclusion_unit"] == pair["exclusion_unit"]
+            assert row["protocol"] == "in situ Hi-C" and row["species"] == "human"
+            if side in pair:
+                assert libraries(row) == pair[side]
+
+
+def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
+    pairs = FLY["registered_pairs"]
+    assert len(pairs) == 6
+    assert [pair["exclusion_unit"] for pair in pairs] == FLY["null_genotypes_for_wt_vs_sf1"]
+    tested = {rows[s]["exclusion_unit"] for s in ("WT1", "WT2", "SF1_del1", "SF1_del2")}
+    for pair in pairs:
+        assert {rows[s]["exclusion_unit"] for s in pair["samples"]} == {pair["exclusion_unit"]}
+        assert pair["exclusion_unit"] not in tested
+
+
+def test_the_contract_and_the_specification_are_both_v1_1_1():
+    text = CONTRACT["specification"]
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == "1.1.1"
+    assert "- 版本：1.1.1" in text
+    assert EXTERNAL["manifest_sha256"] in text
+    assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
+
+
+def test_the_contract_screen_matches_the_configuration():
+    config = yaml.safe_load((REPO / "config/config.yaml").read_text())
+    gate = CONTRACT["candidate_gate"]
+    assert gate["knn_screen"]["values"] == config["candidate_screen"]
+    assert gate["meltron"]["score_threshold"] == config["meltron"]["score_threshold"]
+    assert gate["meltron"]["score_threshold"] == config["is_change"]["meltron_score_threshold"]
+
+
+def test_every_external_matrix_is_registered_once(rows):
+    """Compare with the manifest itself where the pinned version is available."""
+    manifest = Path(EXTERNAL["manifest"])
+    if not manifest.is_file() or kb.sha256(manifest) != EXTERNAL["manifest_sha256"]:
+        pytest.skip("the pinned external manifest is not available here")
+    with manifest.open() as handle:
+        matrices = [r for r in csv.DictReader(handle, delimiter="\t") if r["file_path"].endswith(".mcool")]
+    assert len(matrices) == EXTERNAL["mcool_files"] == 36
+
+    registered = {row["library_ids"]: name for name, row in rows.items() if row["species"] != "cotton"}
+    pools = {"mESC_RAD21_UT_pool": "mESC_RAD21_UT_pool", "mESC_RAD21_AID_pool": "mESC_RAD21_AID_pool"}
+    matched, cis = set(), {}
+    for record in matrices:
+        stem = Path(record["file_path"]).name.split(".")[0]
+        libraries_key = record["accession"].split("/")[-1].replace("+", ";")
+        name = pools.get(stem) or registered[libraries_key]
+        matched.add(name)
+        depth = re.search(r"cis-only contacts (\d+), cis\+trans (\d+)", record["notes"])
+        cis[name] = int(depth[1])
+        assert cis[name] < int(depth[2])
+    assert len(matched) == 36
+    assert set(registered.values()) - matched == {"WT1", "SF1_del1"}  # downloaded before this manifest
+
+    for pair in HUMAN["registered_pairs"]:
+        cell, first, second = pair["id"].rsplit("_", 2)
+        a, b = cis[f"{cell}_{first}"], cis[f"{cell}_{second}"]
+        assert pair["cis_contacts_m"] == [round(a / 1e6, 1), round(b / 1e6, 1)]
+        assert pair["cis_ratio"] == round(max(a, b) / min(a, b), 2)
+    for pair in FLY["registered_pairs"]:
+        a, b = (cis[sample] for sample in pair["samples"])
+        assert pair["cis_contacts_m"] == [round(a / 1e6, 1), round(b / 1e6, 1)]
+        assert pair["cis_ratio"] == round(max(a, b) / min(a, b), 2)

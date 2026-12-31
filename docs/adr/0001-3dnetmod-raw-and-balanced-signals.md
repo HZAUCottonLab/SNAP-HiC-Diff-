@@ -4,6 +4,9 @@
 
 Accepted 2026-08-21.
 
+Amended 2026-12-28: the 8 kb calls are dropped; 3DNetMod runs at 4 kb and 20 kb.
+The cotton 12D mcools have no 8 kb layer.
+
 ## Decision
 
 Run 3DNetMod at 4 kb, 8 kb, and 20 kb twice per sample with identical D

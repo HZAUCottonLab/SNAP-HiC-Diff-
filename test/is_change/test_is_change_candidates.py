@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 
 from is_change_candidates import merge_candidate_windows, select_final_windows
+from knn_screen import CandidateScreen
 
 
 SCRIPT = REPO / "scripts" / "build_is_change_candidates.py"
@@ -21,6 +22,8 @@ P_COLUMNS = [
     "tw_score_empirical_pvalue",
     "d_NCC_empirical_pvalue",
 ]
+SCREEN = CandidateScreen(pvalue_threshold=0.05, min_metrics=1)
+SCREEN_ARGUMENTS = ["--pvalue-threshold", "0.05", "--min-metrics", "1"]
 SCALE_COLUMNS = [
     "resolution_bp", "window_bins", "window_size_bp", "step_bins", "step_size_bp",
 ]
@@ -29,7 +32,6 @@ SCALE_COLUMNS = [
 @pytest.fixture
 def settings():
     return SimpleNamespace(
-        raw_knn_pvalue_threshold=0.05,
         meltron_score_threshold=5.0,
         merge_gap_bp=0,
     )
@@ -80,32 +82,32 @@ def meltron_row(
     }
 
 
-def test_selects_window_identity_despite_meltron_endpoint_offset(settings):
+def test_selects_windows_by_identity_and_audits_equal_ends(settings):
     knn = pd.DataFrame(
         [
             knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01),
             knn_row(2, 300000, 600000),
             knn_row(3, 600000, 900000, MSE_empirical_pvalue=0.05),
+            knn_row(4, 900000, 1200000, MSE_empirical_pvalue=0.049),
         ]
     )
-    knn["MSE_empirical_FDR"] = 1.0
+    knn["MSE_window_BH_descriptive"] = 1.0
     meltron = pd.DataFrame(
         [
-            meltron_row(1, 0, 304000, 5.0, source_end=300000),
-            meltron_row(2, 300000, 604000, 6.0, source_end=600000),
-            meltron_row(3, 600000, 904000, 6.0, source_end=900000),
+            meltron_row(1, 0, 300000, 5.0),
+            meltron_row(4, 900000, 1200000, 4.9),
         ]
     )
 
-    selected, audit = select_final_windows(knn, meltron, settings, return_audit=True)
+    selected, audit = select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
     assert selected[["window_id", "window_start", "window_end"]].to_dict("records") == [
         {"window_id": 1, "window_start": 0, "window_end": 300000}
     ]
     assert audit == {
-        "matched_windows": 3,
+        "matched_windows": 2,
         "selected_windows": 1,
-        "meltron_end_delta_bp": {4000: 3},
+        "meltron_end_delta_bp": {0: 2},
     }
 
 
@@ -129,14 +131,14 @@ def test_rejects_non_five_empirical_pvalue_schema(settings, n_pvalues):
     meltron = pd.DataFrame([meltron_row(1, 0, 300000, 6.0)])
 
     with pytest.raises(ValueError, match="exactly five empirical P-value columns"):
-        select_final_windows(knn, meltron, settings)
+        select_final_windows(knn, meltron, settings, SCREEN)
 
 
 def test_selects_exact_coordinate_identity_match(settings):
     knn = pd.DataFrame([knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01)])
     meltron = pd.DataFrame([meltron_row(1, 0, 300000, 6.0)])
 
-    selected, audit = select_final_windows(knn, meltron, settings, return_audit=True)
+    selected, audit = select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
     assert selected["window_id"].tolist() == [1]
     assert audit["meltron_end_delta_bp"] == {0: 1}
@@ -146,23 +148,23 @@ def test_rejects_duplicate_knn_identity(settings):
     knn = pd.DataFrame(
         [knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01)] * 2
     )
-    meltron = pd.DataFrame([meltron_row(1, 0, 304000, 6.0, source_end=300000)])
+    meltron = pd.DataFrame([meltron_row(1, 0, 300000, 6.0)])
 
     with pytest.raises(ValueError, match="KNN has duplicate full source identity keys"):
-        select_final_windows(knn, meltron, settings, return_audit=True)
+        select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
 
 def test_rejects_duplicate_meltron_identity(settings):
     knn = pd.DataFrame([knn_row(1, 0, 300000)])
     meltron = pd.DataFrame(
         [
-            meltron_row(1, 0, 304000, 6.0, source_end=300000),
-            meltron_row(1, 0, 304000, 6.0, source_end=300000),
+            meltron_row(1, 0, 300000, 6.0),
+            meltron_row(1, 0, 300000, 6.0),
         ]
     )
 
     with pytest.raises(ValueError, match="Meltron has duplicate full source identity keys"):
-        select_final_windows(knn, meltron, settings, return_audit=True)
+        select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
 
 @pytest.mark.parametrize(
@@ -182,31 +184,76 @@ def test_rejects_duplicate_meltron_identity(settings):
 )
 def test_rejects_missing_identity_values(settings, source, column, label):
     knn = pd.DataFrame([knn_row(1, 0, 300000)])
-    meltron = pd.DataFrame([meltron_row(1, 0, 304000, 6.0, source_end=300000)])
+    meltron = pd.DataFrame([meltron_row(1, 0, 300000, 6.0)])
     (knn if source == "knn" else meltron).loc[0, column] = None
 
     with pytest.raises(ValueError, match=f"{label} has missing full source identity keys"):
-        select_final_windows(knn, meltron, settings, return_audit=True)
+        select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
 
 def test_rejects_meltron_identity_absent_from_knn(settings):
     knn = pd.DataFrame([knn_row(1, 0, 300000)])
-    meltron = pd.DataFrame([meltron_row(2, 0, 304000, 6.0)])
+    meltron = pd.DataFrame([meltron_row(2, 300000, 600000, 6.0)])
 
     with pytest.raises(ValueError, match="Meltron windows missing KNN"):
-        select_final_windows(knn, meltron, settings, return_audit=True)
+        select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
 
 
 def test_rejects_shifted_meltron_start(settings):
-    knn = pd.DataFrame([knn_row(1, 0, 300000)])
+    knn = pd.DataFrame([knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01)])
     meltron = pd.DataFrame([
         meltron_row(
-            1, 4000, 304000, 6.0, source_start=0, source_end=300000
+            1, 4000, 300000, 6.0, source_start=0
         )
     ])
 
     with pytest.raises(ValueError, match="start coordinates disagree"):
-        select_final_windows(knn, meltron, settings, return_audit=True)
+        select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
+
+
+@pytest.mark.parametrize("end", [604000, 596000])
+def test_rejects_meltron_end_that_differs_from_the_window(settings, end):
+    knn = pd.DataFrame([
+        knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01),
+        knn_row(2, 300000, 600000, MSE_empirical_pvalue=0.01),
+    ])
+    meltron = pd.DataFrame([
+        meltron_row(1, 0, 300000, 6.0),
+        meltron_row(2, 300000, end, 6.0, source_end=600000),
+    ])
+
+    with pytest.raises(ValueError, match="end coordinates disagree"):
+        select_final_windows(knn, meltron, settings, SCREEN)
+
+
+def test_last_window_of_a_chromosome_may_end_inside_its_last_bin(settings):
+    knn = pd.DataFrame([
+        knn_row(1, 0, 300000, MSE_empirical_pvalue=0.01),
+        knn_row(2, 300000, 598500, MSE_empirical_pvalue=0.01),
+    ])
+    meltron = pd.DataFrame([
+        meltron_row(1, 0, 300000, 6.0),
+        meltron_row(2, 300000, 600000, 6.0, source_end=598500),
+    ])
+
+    selected, audit = select_final_windows(knn, meltron, settings, SCREEN, return_audit=True)
+
+    assert selected["window_id"].tolist() == [1, 2]
+    assert audit["meltron_end_delta_bp"] == {0: 1, 1500: 1}
+
+
+def test_partial_bin_end_is_rejected_away_from_the_chromosome_end(settings):
+    knn = pd.DataFrame([
+        knn_row(1, 0, 298500, MSE_empirical_pvalue=0.01),
+        knn_row(2, 300000, 600000, MSE_empirical_pvalue=0.01),
+    ])
+    meltron = pd.DataFrame([
+        meltron_row(1, 0, 300000, 6.0, source_end=298500),
+        meltron_row(2, 300000, 600000, 6.0),
+    ])
+
+    with pytest.raises(ValueError, match="end coordinates disagree"):
+        select_final_windows(knn, meltron, settings, SCREEN)
 
 
 def test_same_window_id_at_two_scales_is_not_a_collision(settings):
@@ -215,11 +262,11 @@ def test_same_window_id_at_two_scales_is_not_a_collision(settings):
         knn_row(1, 0, 200000, window_bins=50, MSE_empirical_pvalue=0.02),
     ])
     meltron = pd.DataFrame([
-        meltron_row(1, 0, 104000, 6.0, window_bins=25, source_end=100000),
-        meltron_row(1, 0, 204000, 7.0, window_bins=50, source_end=200000),
+        meltron_row(1, 0, 100000, 6.0, window_bins=25),
+        meltron_row(1, 0, 200000, 7.0, window_bins=50),
     ])
 
-    selected = select_final_windows(knn, meltron, settings)
+    selected = select_final_windows(knn, meltron, settings, SCREEN)
 
     assert selected["window_bins"].tolist() == [25, 50]
 
@@ -227,13 +274,13 @@ def test_same_window_id_at_two_scales_is_not_a_collision(settings):
 def test_cross_scale_union_records_support_and_keeps_single_scale_regions(settings):
     selected = pd.DataFrame([
         {**knn_row(1, 0, 100000, window_bins=25), **meltron_row(
-            1, 0, 104000, 6.0, window_bins=25, source_end=100000
+            1, 0, 100000, 6.0, window_bins=25
         )},
         {**knn_row(1, 0, 200000, window_bins=50), **meltron_row(
-            1, 0, 204000, 8.0, window_bins=50, source_end=200000
+            1, 0, 200000, 8.0, window_bins=50
         )},
         {**knn_row(2, 400000, 500000, window_bins=25), **meltron_row(
-            2, 400000, 504000, 5.0, window_bins=25, source_end=500000
+            2, 400000, 500000, 5.0, window_bins=25
         )},
     ])
 
@@ -288,7 +335,7 @@ def test_merges_overlaps_without_crossing_chromosome_boundaries(settings):
     selected = pd.DataFrame(
         [
             {**knn_row(1, 0, 400000), **meltron_row(1, 0, 400000, 6.0)},
-            {**knn_row(2, 300000, 600000), **meltron_row(2, 300000, 604000, 6.0, source_end=600000)},
+            {**knn_row(2, 300000, 600000), **meltron_row(2, 300000, 600000, 6.0)},
             {**knn_row(1, 0, 300000, chrom="chr2"), **meltron_row(1, 0, 300000, 6.0, chrom="chr2")},
             {**knn_row(2, 300000, 600000, chrom="chr2"), **meltron_row(2, 300000, 600000, 6.0, chrom="chr2")},
         ]
@@ -332,9 +379,9 @@ def test_cli_writes_sorted_evidence_and_union_outputs(tmp_path):
     )
     meltron = pd.DataFrame(
         [
-            meltron_row(2, 300000, 604000, 6.0, chrom="chr1", source_end=600000),
-            meltron_row(1, 0, 304000, 6.0, chrom="chr1", source_end=300000),
-            meltron_row(1, 0, 304000, 6.0, chrom="chr2", source_end=300000),
+            meltron_row(2, 300000, 600000, 6.0, chrom="chr1"),
+            meltron_row(1, 0, 300000, 6.0, chrom="chr1"),
+            meltron_row(1, 0, 300000, 6.0, chrom="chr2"),
         ]
     )
     knn_path = tmp_path / "knn.tsv"
@@ -353,6 +400,7 @@ def test_cli_writes_sorted_evidence_and_union_outputs(tmp_path):
             "--knn-enriched", str(knn_path),
             "--meltron-merged", str(meltron_path),
             "--config", str(REPO / "config" / "config.yaml"),
+            *SCREEN_ARGUMENTS,
             "--out-candidates", str(candidates_output),
             "--out-union-tsv", str(union_output),
             "--out-union-bed", str(bed_output),
@@ -414,6 +462,7 @@ def test_cli_does_not_replace_previous_outputs_after_invalid_input(tmp_path):
             "--knn-enriched", str(knn_path),
             "--meltron-merged", str(meltron_path),
             "--config", str(REPO / "config" / "config.yaml"),
+            *SCREEN_ARGUMENTS,
             "--out-candidates", str(candidates_output),
             "--out-union-tsv", str(union_output),
             "--out-union-bed", str(bed_output),
@@ -432,7 +481,7 @@ def test_cli_does_not_replace_previous_outputs_after_invalid_input(tmp_path):
 
 def test_cli_writes_header_only_outputs_when_no_windows_are_selected(tmp_path):
     knn = pd.DataFrame(columns=knn_row(1, 0, 300000).keys())
-    meltron = pd.DataFrame(columns=meltron_row(1, 0, 304000, 6.0).keys())
+    meltron = pd.DataFrame(columns=meltron_row(1, 0, 300000, 6.0).keys())
     knn_path = tmp_path / "knn.tsv"
     meltron_path = tmp_path / "meltron.tsv"
     candidates_output = tmp_path / "candidates.tsv"
@@ -448,6 +497,7 @@ def test_cli_writes_header_only_outputs_when_no_windows_are_selected(tmp_path):
             "--knn-enriched", str(knn_path),
             "--meltron-merged", str(meltron_path),
             "--config", str(REPO / "config" / "config.yaml"),
+            *SCREEN_ARGUMENTS,
             "--out-candidates", str(candidates_output),
             "--out-union-tsv", str(union_output),
             "--out-union-bed", str(bed_output),

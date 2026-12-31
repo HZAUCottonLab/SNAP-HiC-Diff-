@@ -1,10 +1,3 @@
-# 项目脚本说明
-# 作者: xianhuihuang
-# 创建时间: 2026-08-21（本仓库最早Git记录，非原始创建日期证明）
-# 修改时间: 2026-10-06（本次补充文件头注释）
-# 脚本目的: 将TAD端点扩展为边界区间，按样本和信号合并真正重叠的多分辨率边界。
-# 使用说明: 仅实际重叠的边界参与传递合并，端点相接不合并；raw和balanced分别输出。
-
 from argparse import ArgumentParser
 from dataclasses import dataclass
 from pathlib import Path
