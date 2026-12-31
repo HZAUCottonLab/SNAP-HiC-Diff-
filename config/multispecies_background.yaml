@@ -13,6 +13,18 @@ sample_seconds: {cool: 1200, mcool: 1200, hic: 2700, text_per_gb: 240, text_leas
 backend: fast                      # new replicates; one CWorld job of the reference backend takes 19 hours
 # final: 16 Snakemake slots on 8 allocated cores, as in the clean-pool runs
 cpu: {thin: 4, audit: 1, pair: 4, is: 2, final: 16, report: 8}
+# Which pairs of other species may join the cotton pool; scripts/multispecies_admission.py. Fixed on 2026-12-31, before any
+# result of second_scope. Not to be changed after a result was seen.
+admission:
+  scales: [w25, w50]
+  cotton_pairs: 21                 # the yardstick: every cotton pair is tested like a foreign one
+  pass_rank: 19                    # S and the change of the p <= 0.05 share must not exceed the 19th smallest cotton value
+  min_use: 0.30                    # share among the neighbours over share of the pool; below it: not_used
+  # Expected independent windows of the pair among the most extreme 5%; below it: not_estimable. With n of them the
+  # standard error of log2 E5 is about 1.44 / sqrt(n), so from 9 on E5 = 2 lies two standard errors from E5 = 1.
+  min_expected_extreme: 9
+  query_step: {w25: 2, w50: 1}     # every second w25 window; they still overlap by 60%
+  cores: 8
 runs:
   first_scope:                     # HC04_A01 of 21 cotton pairs, chr12 of two human pairs
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_first_scope
@@ -22,7 +34,7 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_6
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_7
     manifest: config/multispecies_pairs.tsv
   second_scope:                    # the first scope and more species
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_second_scope

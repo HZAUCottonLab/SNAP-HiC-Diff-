@@ -9,6 +9,9 @@
 #                   "test: true" in the plan, and only once per replicate
 #   --md5 RUN       one job that compares the MD5 of all pairs files of the run with the download manifests, in a new
 #                   folder of its own, OUT_md5; result in md5.tsv there
+#   --admit RUN [--dry-run]  one job that tests which pairs of other species may join the cotton background
+#                   (scripts/multispecies_admission.py), in a new folder of its own, OUT_admission. It needs the window
+#                   tables of the run. With --dry-run it prints the command and what is still missing
 #   --submit RUN    after the review: create the output folder and submit one job per replicate, one per pair,
 #                   and the jobs final and report
 #   --resubmit RUN SECONDS JOB...  after a failure: submit these jobs again with this time limit, and with their usual
@@ -21,7 +24,8 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python="$(awk '$1 == "snaphic:" {print $2}' "$root/config/hc04_a01_d300m.yaml")/bin/python"
 mode="${1:-}" run="${2:-}"
 case "$mode $#" in
-    "--dry-run 2" | "--submit 2" | "--md5 2") ;;
+    "--dry-run 2" | "--submit 2" | "--md5 2" | "--admit 2") ;;
+    "--admit 3") [[ "$3" == --dry-run ]] || { echo "unknown option: $3" >&2; exit 2; } ;;
     "--sample 3") ;;
     "--test "*) run=sample_test parts=" ${*:2} " ;;
     "--resubmit "[4-9] | "--resubmit "[1-9][0-9]*)
@@ -34,16 +38,16 @@ case "$mode $#" in
             MULTISPECIES_SLOW=1 "$python" -B -m pytest -q -p no:cacheprovider --basetemp "$TMPDIR/pytest_$1" \
                 --durations 8 -k "$2" "${@:3}"
         }
-        new=test/benchmark_p0/test_multispecies_background.py
-        [[ "$2" == unit ]] || { pytest "$2" "$2" "$new"; exit; }
+        new="test/benchmark_p0/test_multispecies_background.py test/benchmark_p0/test_multispecies_admission.py"
+        [[ "$2" == unit ]] || { pytest "$2" "$2" $new; exit; }
         other=0
         pytest existing "not test_submission_chains_the_stages and not test_submitted_probe_command_runs_here and not live_git" \
             test/benchmark_p0/test_{hc04_a01,hc04_a01_rerun,depth_support}.py > "$root/../logs/existing_tests.log" 2>&1 &
-        pytest unit "not cotton_only and not backends and not synthetic" "$new" || other=$?
+        pytest unit "not cotton_only and not backends and not synthetic" $new || other=$?
         wait $! || other=$?
         tail -n 25 "$root/../logs/existing_tests.log"
         exit "$other" ;;
-    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --md5 RUN | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
+    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --md5 RUN | --admit RUN [--dry-run] | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
 esac
 
 # From here on this is a login node, which is no place for thread pools. The jobs start from env -i and never see these.
@@ -51,7 +55,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_TH
 
 # CPU and time limit of each kind of job; see docs/multispecies_background.md. The limit of a sample depends on its input
 # (sample_seconds in the plan) and comes with the list of jobs. The others hold for up to 150 Mb per pair.
-declare -A cpu=([sample]=2 [pair]=4 [final]=8 [report]=8 [md5]=8) limit=([pair]=900 [final]=3600 [report]=1800 [md5]=3600)
+declare -A cpu=([sample]=2 [pair]=4 [final]=8 [report]=8 [md5]=8 [admit]=8) limit=([pair]=900 [final]=3600 [report]=1800 [md5]=3600 [admit]=900)
 
 setting() {     # KEY  of this run in the plan
     awk -v run="  $run:" -v key="$1:" '/^  [^ ]/ {found = index($0, run) == 1} found && $1 == key {print $2; exit}' \
@@ -103,6 +107,24 @@ if [[ "$mode" == --md5 ]]; then
     "$python" -B "$root/scripts/multispecies_background.py" prepare_md5 "$run"
     out+=_md5
     submit md5 "${cpu[md5]}" "${limit[md5]}" "" "$(stage md5)"
+    exit
+fi
+if [[ "$mode" == --admit ]]; then
+    command=prepare
+    if [[ "${3:-}" == --dry-run ]]; then
+        mode=--dry-run command=check
+    else
+        command -v dsub > /dev/null || { echo "dsub is not on PATH" >&2; exit 1; }
+    fi
+    if ! message="$("$python" -B "$root/scripts/multispecies_admission.py" "$command" "$run" 2>&1)"; then
+        [[ "$mode" == --dry-run ]] || { echo "${message##*$'\n'}" >&2; exit 1; }
+        echo "# would be refused now: ${message##*$'\n'}"
+    elif [[ -n "$message" ]]; then
+        echo "$message"
+    fi
+    out+=_admission
+    submit admission "${cpu[admit]}" "${limit[admit]}" "" "$python -B $out/code/scripts/multispecies_admission.py run $run"
+    [[ "$mode" != --dry-run ]] || awk -v s="$core_seconds" 'BEGIN {printf "# at most %.2f core-hours\n", s / 3600}'
     exit
 fi
 jobs=""
