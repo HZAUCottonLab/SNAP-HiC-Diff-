@@ -14,7 +14,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
 # A frozen copy finds ROOT from its own place, because a job need not inherit the environment.
 if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.." && pwd); fi
-ROOT=${ROOT:-$PROJECT/outputs/v3_1_human}
+ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_1}      # outputs/v3_1_human holds the stopped v1.2.0 run
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
 EXTERNAL=$(dirname "$(dirname "$ARCHIVE")")/data/benchmark_external/hg38      # as in v31_human.py
 SAMPLES="GM12878_bio3 GM12878_bio5 IMR90_bio1 IMR90_bio2 HFFc6_bio1 HFFc6_bio2 K562_bio1 K562_bio2 HAP1_bio2 HAP1_bio3"

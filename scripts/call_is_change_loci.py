@@ -564,6 +564,7 @@ def apply_v31(args, primary, preliminary, report, chroms, params, null_record):
         caller_version=v31.CALLER_VERSION, location_source=null_record["match"]["location_source"],
         guard={"core_radius_bins": v31.CORE_RADIUS, "near_width_bins": v31.NEAR_WIDTH, "min_near_valid": v31.MIN_NEAR_VALID},
         alpha=default["alpha"], call_threshold=default["call_threshold"], match=null_record["match"],
+        **{name: null_record.get(name) for name in ("cross_protocol_waiver", "tuning_protocols", "target_protocol")},
         units=v31.unit_counts(guards), excluded_peaks=excluded["exclusion_reason"].value_counts().to_dict(),
         default_calls=int(primary["called_default"].sum()), **{"lambda": v31.noise_scale(chroms, params, guards)})
     return primary, preliminary, extras

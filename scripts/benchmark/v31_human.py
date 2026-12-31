@@ -24,6 +24,9 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 REPO = Path(__file__).resolve().parents[2]
+OUTPUTS = Path("/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs")
+DEFAULT_ROOT = OUTPUTS / "v3_1_human_v1_2_1"
+STOPPED_ROOT = OUTPUTS / "v3_1_human"       # job 43881009 under contract v1.2.0; kept as it is
 CHROMS = [f"chr{n}" for n in range(1, 23) if n != 19]          # contract v3_confirmation.gate_B
 SCALES, TOOL_SEED, TOOL_CPUS = (25, 50, 75, 100, 125), 11, 16
 FILES = {"GM12878": "GM12878.4DNES3JX38V5", "IMR90": "IMR90.4DNES1ZEJNRU", "HFFc6": "HFFc6.4DNES2R6PUEK",
@@ -48,6 +51,8 @@ class Gate:
         self.name, self.root, self.archive = name, Path(root).resolve(), Path(archive).resolve()
         if self.root == self.archive or self.archive in self.root.parents:
             raise ValueError("the output folder lies inside the archive")
+        if self.root == STOPPED_ROOT or STOPPED_ROOT in self.root.parents:
+            raise ValueError(f"{STOPPED_ROOT} is the record of the stopped v1.2.0 run; use another output folder")
         # The archive is outputs/<name> of the project; the new root may lie anywhere.
         self.external = Path(external or self.archive.parents[1] / "data/benchmark_external/hg38").resolve()
         self.out = self.root / f"gate_{name}"
@@ -145,8 +150,8 @@ def cell_command(gate, split, commit):
     return command
 
 
-def run_all(commands, folder):
-    """Run named commands side by side; the first failure is reported after all have ended."""
+def run_all(commands, folder, tolerate=False):
+    """Run named commands side by side; a failure is reported after all have ended. Returns the names that failed."""
     folder.mkdir(parents=True, exist_ok=True)
 
     def one(item):
@@ -159,9 +164,10 @@ def run_all(commands, folder):
     with ThreadPoolExecutor(len(commands)) as pool:
         codes = dict(pool.map(one, commands.items()))
     print(codes, flush=True)
-    failed = [f"{folder / name}.log" for name, code in codes.items() if code]
-    if failed:
-        raise SystemExit(f"failed, see {' '.join(failed)}")
+    failed = [name for name, code in codes.items() if code]
+    if failed and not tolerate:
+        raise SystemExit(f"failed, see {' '.join(f'{folder / name}.log' for name in failed)}")
+    return failed
 
 
 # ── steps ────────────────────────────────────────────────────────────────────
@@ -188,9 +194,25 @@ def prepare(gate):
     (gate.out / "chrom.sizes").write_text("".join(f"{c}\t{n}\n" for c, n in sizes.items()))
 
 
+def check_pair_qc(folder, which):
+    """Stop unless every pair of one report passed under the limits of the contract, on the matrices of its manifest."""
+    from benchmark.contract import load_contract
+    from ebmg_v31_caller import admit
+    from knn_background import sha256
+    record = json.loads((folder / f"pair_qc.{which}.json").read_text())
+    limits = load_contract()["v3_1_validation"]["pair_qc"]["limits"]
+    if record.get("limits") != limits:
+        raise ValueError(f"ERROR[PAIR_QC] pair_qc.{which}.json was judged by other limits than the contract")
+    manifest = pd.read_csv(folder / f"{which}.manifest.tsv", sep="\t", dtype=str)
+    admit(record, {row.pair_id: {side: [sha256(path) for path in getattr(row, f"cool_{side}").split(",")] for side in "ab"}
+                   for row in manifest.itertuples()})
+
+
 def caller(gate):
     logs = gate.out / "logs"
     run_all({f"qc_{which}": qc_command(gate, which) for which in ("tuning", "null")}, logs)
+    for which in ("tuning", "null"):       # one rule for both: no threshold and no call before every pair passed
+        check_pair_qc(gate.out, which)
     run_all({"fit_null": fit_command(gate)}, logs)
     arms = (V31, V3) if gate.name == "R" else (V31,)
     for split in gate.queries:
@@ -431,7 +453,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=["prepare", "caller", "cells", "evaluate"])
     parser.add_argument("gate", choices=list(QUERIES))
-    parser.add_argument("--root", required=True, help="output folder")
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
     parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
     parser.add_argument("--external", help="hg38 matrices and annotation; default: data/benchmark_external/hg38 of the archive's project")
     parser.add_argument("--workers", type=int, default=16)

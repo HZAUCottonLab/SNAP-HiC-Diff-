@@ -191,13 +191,17 @@ def test_a_threshold_is_never_borrowed(name, value):
 
 
 def test_only_pairs_that_passed_on_the_same_matrices_are_admitted():
-    good = {"schema": pair_qc.SCHEMA, "pairs": {"P": {"status": "pass", "reasons": [], "matrices": {"a": ["1", "2"], "b": ["3"]}}}}
+    good = {"schema": pair_qc.SCHEMA, "contact_metric": pair_qc.CONTACT_METRIC, "pairs": {"P": {"status": "pass", "reasons": [], "matrices": {"a": ["1", "2"], "b": ["3"]}}}}
     matrices = {"P": {"a": ["2", "1"], "b": ["3"]}}
     v31.admit(good, matrices)
     bad = lambda **changes: {**good, "pairs": {"P": {**good["pairs"]["P"], **changes}}}
     for record, message in ((bad(status="fail"), "fail"), (bad(status="excluded"), "excluded"), ({**good, "pairs": {}}, "no QC record"),
                             (bad(matrices={"a": ["1", "9"], "b": ["3"]}), "other matrices")):
         with pytest.raises(ValueError, match=f"PAIR_QC.*{message}"):
+            v31.admit(record, matrices)
+    old = {name: value for name, value in good.items() if name != "contact_metric"}       # written under contract v1.2.0
+    for record in (old, {**good, "contact_metric": "raw_count"}):
+        with pytest.raises(ValueError, match="PAIR_QC.*contact_metric"):
             v31.admit(record, matrices)
 
 
@@ -225,7 +229,7 @@ def project(tuning, tmp_path_factory):
     pd.DataFrame([(f"T{k}", f"T{k}_rep1", f"T{k}_rep2", "tuning") for k in range(3)],
                  columns=["pair_id", "sample_a", "sample_b", "role"]).to_csv(root / "pairs.tsv", sep="\t", index=False)
     (root / "sizes").write_text(f"chr1\t{M * RES}\n")
-    (root / "qc.json").write_text(json.dumps({"schema": pair_qc.SCHEMA, "pairs": {
+    (root / "qc.json").write_text(json.dumps({"schema": pair_qc.SCHEMA, "contact_metric": pair_qc.CONTACT_METRIC, "pairs": {
         name: {"status": "pass", "reasons": [], "matrices": {side: [kb.sha256(root / f"{name}_{side}.cool")] for side in "ab"}}
         for name in tuning}}))
     pd.DataFrame([(1, "chr1", 480 * RES, 520 * RES)], columns=["region_id", "chrom", "region_start", "region_end"]
@@ -238,10 +242,10 @@ def project(tuning, tmp_path_factory):
     return root
 
 
-def fit_null(root, out, qc="qc.json"):
+def fit_null(root, out, qc="qc.json", *extra):
     v31.main(["fit-null", *map(str, ("--manifest", root / "manifest.tsv", "--null-pairs", root / "pairs.tsv",
               "--sample-units", root / "units.tsv", "--chrom-sizes", root / "sizes", "--pair-qc", root / qc,
-              "--target-cis", 300, "--out", root / out))])
+              "--target-cis", 300, "--out", root / out, *extra))])
 
 
 @pytest.mark.parametrize("side, value", [("is_a", ""), ("is_b", "NA")])
@@ -335,6 +339,40 @@ def test_an_outlier_or_unchecked_pair_leaves_no_parameter_file(project, monkeypa
     with pytest.raises(ValueError, match="TUNING_OUTLIER"):
         fit_null(project, "never.json")
     assert not (project / "never.json").exists()
+
+
+WAIVER = "TEST_HIC_TO_DILUTION"
+
+
+def test_another_protocol_needs_a_registered_waiver(project):
+    for extra, message in ((("--target-protocol", "Dilution Hi-C"), r"NULL_MISMATCH.*protocol.*Hi-C.*Dilution Hi-C"),
+                           (("--target-protocol", "Dilution Hi-C", "--cross-protocol-waiver", " "), "id of a registered waiver"),
+                           (("--cross-protocol-waiver", WAIVER), "nothing to waive")):
+        with pytest.raises(ValueError, match=message):
+            fit_null(project, "never.json", "qc.json", *extra)
+    assert not (project / "never.json").exists()
+    plain = json.loads((project / "null.json").read_text())
+    assert plain["cross_protocol_waiver"] is None and plain["tuning_protocols"] == ["Hi-C"] and plain["target_protocol"] == "Hi-C"
+
+
+def test_a_waiver_admits_exactly_the_named_protocol_and_is_recorded(project, tmp_path, monkeypatch):
+    units = pd.read_csv(project / "units.tsv", sep="\t", dtype=str, keep_default_na=False)
+    units.loc[units["exclusion_unit"].eq("Q"), "protocol"] = "Dilution Hi-C"
+    units.to_csv(tmp_path / "dilution.tsv", sep="\t", index=False)
+    query = {"sample-units": tmp_path / "dilution.tsv"}
+    with pytest.raises(ValueError, match="NULL_MISMATCH.*protocol"):         # strict without a waiver
+        call(monkeypatch, project, tmp_path / "strict", **query)
+    fit_null(project, "waived.json", "qc.json", "--target-protocol", "Dilution Hi-C", "--cross-protocol-waiver", WAIVER)
+    null, plain = (json.loads((project / name).read_text()) for name in ("waived.json", "null.json"))
+    expected = {"cross_protocol_waiver": WAIVER, "tuning_protocols": ["Hi-C"], "target_protocol": "Dilution Hi-C"}
+    assert {name: null[name] for name in expected} == expected
+    for name in ("default_call", "params"):                                  # only the scope changes
+        assert json.dumps(null[name]) == json.dumps(plain[name])
+    out = call(monkeypatch, project, tmp_path / "waived", **query, **{"null-params-json": project / "waived.json"})
+    report = json.loads((out / "x_is_change_loci.ebmg.json").read_text())
+    assert {name: report[name] for name in expected} == expected
+    with pytest.raises(ValueError, match="NULL_MISMATCH.*protocol"):         # the waiver does not admit a third protocol
+        call(monkeypatch, project, tmp_path / "other", **{"null-params-json": project / "waived.json"})
 
 
 def test_an_edited_threshold_is_refused(project, tmp_path):

@@ -1,4 +1,5 @@
 """Checks of the human gate driver of caller v3.1 on tiny tables; no cooler, and a fake dsub."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -184,6 +185,68 @@ def test_two_fold_difference_of_equal_and_shifted_arms():
     assert same["value"] == same["ci_low"] == same["ci_high"] == 0
     shifted = v31.two_fold([[(chrom, position, value + .3), fold], [fold, fold]], SIZES)
     assert np.isclose(shifted["value"], .15) and np.isclose(shifted["ci_low"], .15)
+
+
+def test_the_default_output_is_new_and_the_stopped_run_is_refused(tmp_path):
+    assert v31.DEFAULT_ROOT == v31.OUTPUTS / "v3_1_human_v1_2_1" != v31.STOPPED_ROOT == v31.OUTPUTS / "v3_1_human"
+    shell = (REPO / "scripts/benchmark/v31_human.sh").read_text()
+    assert "ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_1}" in shell
+    for root in (v31.STOPPED_ROOT, v31.STOPPED_ROOT / "again"):
+        with pytest.raises(ValueError, match="stopped v1.2.0 run"):
+            v31.Gate("R", root, tmp_path / "archive")
+
+
+def qc_report(folder, which, status="pass", decay=0.1, **changes):
+    """A QC report of one pair and its manifest, on real files."""
+    import pair_qc
+    from benchmark.contract import load_contract
+    from knn_background import sha256
+    folder.mkdir(parents=True, exist_ok=True)
+    for side in "ab":
+        (folder / f"{which}_{side}.cool").write_text(f"{which}{side}")
+    pd.DataFrame([{"pair_id": "P", **{f"cool_{side}": folder / f"{which}_{side}.cool" for side in "ab"}}]
+                 ).to_csv(folder / f"{which}.manifest.tsv", sep="\t", index=False)
+    record = {"schema": pair_qc.SCHEMA, "contact_metric": pair_qc.CONTACT_METRIC,
+              "limits": load_contract()["v3_1_validation"]["pair_qc"]["limits"],
+              "pairs": {"P": {"status": status, "reasons": [] if status == "pass" else [f"decay_log2 = {decay} exceeds 0.65"],
+                              "metrics": {"decay_log2": decay},
+                              "matrices": {side: [sha256(folder / f"{which}_{side}.cool")] for side in "ab"}}}, **changes}
+    (folder / f"pair_qc.{which}.json").write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("name", ["R", "U1"])
+@pytest.mark.parametrize("which", ["tuning", "null"])
+def test_a_tuning_or_null_pair_that_fails_stops_before_fit_and_calls(name, which, tmp_path, monkeypatch):
+    gate, ran = v31.Gate(name, tmp_path / "p/outputs/new", tmp_path / "p/outputs/archive"), []
+
+    def fake(commands, folder, tolerate=False):
+        ran.extend(commands)
+        if "qc_null" in commands:
+            for own in ("tuning", "null"):
+                qc_report(gate.out, own, *(("fail", 0.7) if own == which else ()))
+        return []
+    monkeypatch.setattr(v31, "run_all", fake)
+    with pytest.raises(ValueError, match=r"ERROR\[PAIR_QC\] P: fail"):
+        v31.caller(gate)
+    assert sorted(ran) == ["qc_null", "qc_tuning"]
+
+
+def test_a_null_report_with_other_limits_or_raw_counts_is_refused(tmp_path):
+    qc_report(tmp_path, "null")
+    v31.check_pair_qc(tmp_path, "null")
+    qc_report(tmp_path, "null", limits={"max_decay_log2": 0.5})
+    with pytest.raises(ValueError, match="other limits"):
+        v31.check_pair_qc(tmp_path, "null")
+    qc_report(tmp_path, "null", contact_metric=None)
+    with pytest.raises(ValueError, match="contact_metric"):
+        v31.check_pair_qc(tmp_path, "null")
+
+
+def test_run_all_names_the_logs_of_failed_commands(tmp_path):
+    commands = {"good": ["true"], "bad": ["false"]}
+    assert v31.run_all(commands, tmp_path, tolerate=True) == ["bad"]
+    with pytest.raises(SystemExit, match="failed, see .*bad.log"):
+        v31.run_all(commands, tmp_path)
 
 
 def test_output_may_not_lie_in_the_archive(tmp_path):

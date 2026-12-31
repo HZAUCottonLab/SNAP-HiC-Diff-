@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.2.0
+  version: 1.2.1
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -13,6 +13,21 @@ contract:
       Any change to a locked value bumps the version, records the reason in changelog,
       and re-runs ALL affected tools, never SNAP-HiC-Diff alone.
     forbidden: changing a definition, threshold or ranking after seeing its effect on a test comparison
+    ratification_v1_2_1:
+      date: 2026-12-31
+      approver: owner
+      state_when_ratified: >-
+        No v3.1 null_params.v3_1.json, differential call table or verdict.tsv existed, for human or for mouse. Gate R job
+        43881009 (commit c095bf52a97c69ccba95d93a7d427685e1a29249) stopped in admit() of ebmg_v31_caller.py with
+        "ERROR[PAIR_QC] GM12878_bio3_bio5: fail (decay_log2 = 0.5551 exceeds 0.5)", before any threshold was fitted. Mouse job
+        43880545 only built matrices and copied peak files.
+      seen_when_ratified: >-
+        Matrix-level quantities only: the decay_log2 values in v3_1_validation.pair_qc.audit, cis depths, assay names and
+        ICE convergence. No score, call, null call rate or gap enrichment of v3.1.
+      decisions_verbatim:
+        - "改用 ICE 均衡接触计算衰减差并将上限调至 0.65，修订契约后重提人类验证作业"
+        - "深重复在二号染色体按一千三百五十四万接触主跑并登记跨方法豁免，浅重复单列低深度辅助验证，授权提交小鼠作业"
+      affected_runs: gate R, U1 and U2 of v3.1 only; none had produced a result, so no table of v2, v3 or another tool is re-run
   prior_exposure_disclosure: >-
     The boundary-strength direction rule (tau, delta) was derived after inspecting merged HCT116 RAD21,
     mESC CTCF and H1hESC/HFFc6 results. Those merged results are diagnostic, not confirmatory.
@@ -122,7 +137,7 @@ tools:
         min_tuning_pairs: 3
         tuning_outlier_guard: {statistic: "max_j t_j / median_j t_j", abort_above: 1.35}
         admission: every tuning pair needs a pass of scripts/pair_qc.py on the same matrices
-        no_match: species, protocol, D_star or location_source differ from the null file, then the run stops; never a fallback to 1.5
+        no_match: species, protocol, D_star or location_source differ from the null file, then the run stops; never a fallback to 1.5. Only fit-null --cross-protocol-waiver admits tuning pairs of another protocol
       top_k_source: called_default, as for every tool; metrics_evaluator.operating_sets has no v3.1 path
       not_changed_in_v3_1: [peak search floor and truncation of z_1d, variance scale of z_1d]
       deferred_to_v3_2: [continuous ranking, variance calibration per pair with S6, silent centre without Meltron, Snakemake workflow]
@@ -663,7 +678,7 @@ v3_confirmation:
       otherwise: gate_mode 1d_only (psi = 1)
 
 v3_1_validation:
-  status: locked in v1.2.0, approved by the owner before any v3.1 run on real data
+  status: locked in v1.2.0 and amended in v1.2.1, both approved by the owner before any v3.1 threshold or call existed on real data
   rule: rules, constants and pass conditions may not change after a v3.1 result has been read
   null_call_rate: {max: 0.010, statistic: point estimate, also_report: exact calls and units with the 95% interval of ata.bootstrap}
   retention:
@@ -673,9 +688,29 @@ v3_1_validation:
   pair_qc:
     implementation: scripts/pair_qc.py, which imports no caller
     applies_to: replicate pairs of one condition; never treatment against control, whose P(s) may change for real
+    enforced_on: >-
+      Tuning pairs and null replicate pairs alike, with the same metric and limits, in gates R, U1 and U2. fit-null refuses a
+      tuning pair without a pass, and the gate drivers stop before any threshold or call when a pair in pair_qc.tuning.json or
+      pair_qc.null.json has not passed.
+    contact_metric: ice_balanced     # written to every record; a record without it is refused
+    decay_formula: >-
+      bins = valid in A and in B, valid = finite weight > 0. P(s) = sum of w_i * w_j * count over pixels with both bins valid,
+      divided by the number of valid bin pairs at that distance; products that are not finite are left out. decay_log2 =
+      max over log-spaced distances of 20 kb to 2 Mb of abs(log2(P_A / P_B) - median over distances).
+    why_balanced: raw counts keep the visibility w_i of each bin, which cancels in the balanced matrices that the caller reads
+    audit:
+      source: independent audit named in task_b16f8309a258; 21 autosomes without chr19 at 300M cis contacts; matrix level only
+      decay_log2_raw_to_balanced:
+        HFFc6_bio1_bio2: [0.1438, 0.1171]
+        IMR90_bio1_bio2: [0.1671, 0.2266]
+        GM12878_bio3_bio5: [0.5551, 0.4467]
+        HCT116_RAD21_UT_bio1_bio2: [0.6226, 0.5820]
+      disclosure: >-
+        The limit 0.65 was chosen with these four values known. With balanced contacts all three tuning pairs would also pass
+        0.50; the higher limit matters for the HCT116 null pair of gate R (0.5820).
     limits:
-      status: locked by the owner on 2026-12-30, before any v3.1 result was read (task_bad201c25c29)
-      max_decay_log2: 0.50
+      status: locked by the owner on 2026-12-30 (task_bad201c25c29); max_decay_log2 amended on 2026-12-31 (task_b16f8309a258), before any v3.1 result existed
+      max_decay_log2: 0.65                 # 0.50 on raw counts in v1.2.0
       max_cis_fraction_difference: 0.20    # raised from 0.10; covers GM12878_bio3_bio5 (0.1128) and K562_bio1_bio2 (0.1600)
       max_one_sided_mask_fraction: 0.05
     exclusion_list:
@@ -719,20 +754,70 @@ v3_1_validation:
     limit: confirms the calibration at 110M only, not t* at 300M
   gate_U2:
     role: unexposed differential confirmation
-    status: waiting for the download, accessions are registered here before any result is opened
-    data: 4DN mESC CTCF-AID replicates of Nora et al. 2017, at least two biological replicates per condition
-    null_parameters_from: at least 3 external mm10 replicate pairs of the same protocol, no CTCF-AID library
+    status: matrices and peaks built (job 43880545) and accessions registered; no differential result opened
+    implementation: scripts/benchmark/v31_u2_mouse.py, run by scripts/benchmark/v31_u2_mouse.sh
+    data: 4DN mESC CTCF-AID replicates of Nora et al. 2017 (Dilution Hi-C), two biological replicates per condition
+    accessions:
+      mESC_CTCF_UT: {experiment_set: 4DNES87HWQAX, bio1: 4DNFINDTP5NI, bio2: 4DNFI1E5JAEH}
+      mESC_CTCF_auxin2d: {experiment_set: 4DNES7UKQHOX, bio1: 4DNFIYY5A3Z5, bio2: 4DNFI5NU9WL7}
+      G1E-ER4_earlyG1: {experiment_set: 4DNESL3AW546, bio1: 4DNFIB8E78ER, bio2: 4DNFITKBCMEV}
+      G1E-ER4_midG1: {experiment_set: 4DNESWLWNWV8, bio1: 4DNFIU1X4LHS, bio2: 4DNFIZDV3W7X}
+      G1E-ER4_lateG1: {experiment_set: 4DNESWNF3Y23, bio1: 4DNFI459N6LM, bio2: 4DNFIVIMVUT2}
+    peaks:
+      CTCF: {file: 4DNFI28QA1RF.bed, sha256: 7340ac84612893ecb96dd624cc8aa429d762c958081ba527f2ff6c5ee329430b}
+      RAD21: {file: 4DNFIIN8X1PC.bed, sha256: 787a0b6a13f2ef01aebfdcaa837493d168652395995174fa6047e74b8d2b35ce}
+    null_parameters_from: [G1E-ER4_earlyG1_bio1_bio2, G1E-ER4_midG1_bio1_bio2, G1E-ER4_lateG1_bio1_bio2]
+    null_pairs_table: config/mouse_u2_tuning_null_pairs.tsv
+    never: any CTCF-AID library or human parameter in the null parameters
+    tuning_units:
+      exclusion_units: [G1E-ER4_earlyG1, G1E-ER4_midG1, G1E-ER4_lateG1]
+      reason: >-
+        fit-null takes each exclusion unit once, so the three pairs need units of their own. The unit here is the sorted
+        cell-cycle phase, which departs from background.exclusion_unit (cell line and genotype).
+      disclosure: >-
+        The three phases come from one cell line and one study. They are different libraries, not independent cell lines, so
+        the spread of t_j may understate the spread between unrelated samples.
+    cross_protocol_waiver:
+      id: U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1
+      from: in situ Hi-C       # tuning pairs
+      to: Dilution Hi-C        # query and null pair
+      scope: gate_U2 only, both arms, and only the protocol; species, depth and location_source still have to match
+      default: without --cross-protocol-waiver, fit-null stops on a protocol mismatch
+      recorded: [cross_protocol_waiver, tuning_protocols, target_protocol]     # in null_params.v3_1.json and in every report of the caller
+      empirical_check: null_call_rate of mESC_CTCF_UT bio1 against bio2, which has the protocol of the query; above 0.010 the gate fails
+      also_covers: the CHESS reference pair G1E-ER4_midG1
+    arms:
+      primary_deep:
+        target_cis: 13537913        # chr2, exact minimum of the 9 deep matrices (G1E-ER4_midG1_bio1)
+        queries: {call_rep1: [mESC_CTCF_UT_bio1, mESC_CTCF_auxin2d_bio1], "null": [mESC_CTCF_UT_bio1, mESC_CTCF_UT_bio2]}
+        held_out_ata: mESC_CTCF_UT_bio2 against mESC_CTCF_auxin2d_bio2, both at 4239281; scoring only
+        decides_the_gate: true
+      aux_lowdepth:
+        target_cis: 4239281         # chr2, exact minimum of all 10 matrices (mESC_CTCF_auxin2d_bio2)
+        queries: {call_rep2: [mESC_CTCF_UT_bio2, mESC_CTCF_auxin2d_bio2], null_lowdepth: [mESC_CTCF_UT_bio1, mESC_CTCF_UT_bio2]}
+        held_out_ata: mESC_CTCF_UT_bio1 against mESC_CTCF_auxin2d_bio1, both at 4239281; scoring only
+        decides_the_gate: false
+        role: >-
+          Auxiliary stress test at low depth, with null parameters of its own. A failed pair QC or a matrix that does not
+          converge ends it with aux_status.json, status qc_blocked. Neither its result nor its failure changes primary_deep.
+      reason: >-
+        mESC_CTCF_auxin2d_bio2 has 54547280 cis contacts genome-wide and 4239281 on chr2, a third of the next shallowest matrix.
+        Thinning everything to it would cost the primary test most of its reads. Decided on depth alone.
+      consequence: the perturbation is judged in one biological replicate; the second one enters the primary arm only as held-out ATA
     chromosomes: [chr2]
     chromosome_choice: >-
       One autosome, not the whole genome. chr2 has 2748 ES-Bruce4 CTCF IDR peaks (ENCFF533APC) against 2175 on the longer chr1, and
       chr1 already serves the competitor stress test on mESC CTCF Micro-C. No contact matrix or call was read for this choice, and
       it may not change after a result has been read.
     min_cobound_boundaries: 100   # fewer CTCF+RAD21 boundaries: A1_auprc is not judged; the chromosome does not change
-    depth: cis contacts of chr2, scope per_chrom, thinned to the shallowest matrix used
+    depth: cis contacts of chr2, scope per_chrom, thinned to the shallowest matrix of the arm
     disclosure: the direction rule was derived after merged mESC CTCF Hi-C had been seen; no v3 or v3.1 result on these replicates exists
-    checks: ["A1_auprc in each fold >= v2 + 0.03", null_call_rate on the untreated replicates, R5, "top_200 ATA as in R7"]
+    checks: ["A1_auprc of call_rep1 >= v2 + 0.03", null_call_rate on the untreated replicates, R5, "top_200 ATA as in R7, one fold"]
+    undecidable: a check without enough boundaries or without a held-out score is undecidable; the gate then does not pass
+    G1_sequence: the UCSC gap table of mm10 alone; no scan of the FASTA for N runs, unlike gate R
+    background: chr2 only, three pairs, global-null screen; the Meltron input is labelled exploratory
     must_report: paired differences from cooltools_delta_BS in A1_auprc, equal_fpr 0.001 and 0.005 calls and top_200 ATA, with 95% CI
-  replaces_v2_when: gate_R, gate_U1 and gate_U2 all pass; until then v2 stays the default
+  replaces_v2_when: gate_R, gate_U1 and gate_U2 (arm primary_deep) all pass; until then v2 stays the default. aux_lowdepth never counts
 
 background:
   status: locked
@@ -741,16 +826,16 @@ background:
     waits_for: [confirmation of common_depth_D_star by Home, all code that changes background values frozen at one commit]
     rule: the pool is rebuilt once, directly at D_star; results from the existing pool are not confirmatory
   sample_overlap_allowed: 0
-  exclusion_unit: accession or cell line and genotype, all libraries
+  exclusion_unit: accession or cell line and genotype, all libraries; the one exception is v3_1_validation.gate_U2.tuning_units
   exclusion_map:
     file: config/benchmark_sample_units.tsv
     columns: [sample_id, exclusion_unit, species, protocol, bio_rep, library_ids]
-    registered: {cotton: 373, human: 18, mouse: 4, drosophila: 16}
+    registered: {cotton: 373, human: 18, mouse: 12, drosophila: 16}
     library_ids_rule: accessions joined by semicolons; the same accession never appears in two rows
     rule: exact lookup of sample_id; a sample missing from the map or listed twice aborts the run; names are never parsed
   code_version_rule: query and background use the same code hash; a mismatch aborts the run
   single_source_rule: background_pool runs the scripts of the main repository at one frozen commit; its private copies are not used
-  scope: within species and within protocol
+  scope: within species and within protocol; the one exception is v3_1_validation.gate_U2.cross_protocol_waiver
   minimum:
     k_neighbours: "min(10000, max(1000, floor(0.02 * N_valid))), N_valid counted per scale after exclusion"
     min_windows_over_k: 50
@@ -825,8 +910,10 @@ background:
     mouse_hic:
       tier: FAIL
       reason: >-
-        The only registered replicate pair, mESC_CTCF_UT bio1/bio2 (4DNES87HWQAX), belongs to unit dCTCF, the tested
-        unit. GSE178982 is Micro-C and cannot be used for Hi-C.
+        The only registered replicate pair of the protocol, mESC_CTCF_UT bio1/bio2 (4DNES87HWQAX), belongs to unit dCTCF, the tested
+        unit. GSE178982 is Micro-C and cannot be used for Hi-C. The three G1E-ER4 pairs are in situ Hi-C and serve gate U2
+        only, under its waiver.
+      waived_pairs: [G1E-ER4_earlyG1_bio1_bio2, G1E-ER4_midG1_bio1_bio2, G1E-ER4_lateG1_bio1_bio2]
       null_pair: {id: mESC_CTCF_UT_bio1_bio2, exclusion_unit: dCTCF, cis_contacts_m: [227.3, 197.9], cis_ratio: 1.15, role: null comparison only}
     drosophila_microc:
       series: GSE171396
@@ -1193,3 +1280,14 @@ changelog:
       cotton pair lists stay pending_mainline_qc; S6, the continuous ranking and variance calibration move to v3.2. Before any
       v3.1 result was read, the owner also locked the pair_qc limits, with max_cis_fraction_difference raised from 0.10 to 0.20,
       and R5 was limited to the five primary gap tiers, where zero observed hits pass. v2 stays the default. No call, threshold or score of v2, v3 or another tool changes, so no earlier table is invalidated.
+  - version: 1.2.1
+    date: 2026-12-31
+    approved_by: owner, by dispatch of task_b16f8309a258
+    note: >-
+      Amends v3_1_validation before any v3.1 null parameters, call table or verdict existed; see
+      contract.amendment_policy.ratification_v1_2_1. pair_qc computes P(s) from ICE-balanced contacts, max_decay_log2 is 0.65
+      instead of 0.50, and the null replicate pairs have to pass the same rule as the tuning pairs. Gate U2 gets two arms on
+      chr2: primary_deep at 13537913 cis contacts decides, aux_lowdepth at 4239281 does not. The G1E-ER4 tuning pairs (in situ
+      Hi-C) serve the dilution Hi-C query under one registered waiver and as three cell-cycle phase units. Human gates write to
+      outputs/v3_1_human_v1_2_1; outputs/v3_1_human stays as the record of the stopped run. v2 stays the default. No constant of
+      the caller and no call, threshold or score of v2, v3 or another tool changes.

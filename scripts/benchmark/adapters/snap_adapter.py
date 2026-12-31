@@ -202,7 +202,8 @@ def run(context, tool=TOOL):
     if domains:
         parameters["v3_1_1d"] = {
             **{name: record.get(name) for name in ("caller_version", "null_params_sha256", "null_exclusion_units", "null_warnings",
-                                                   "tuning_check", "guard", "alpha", "call_threshold", "location_source", "match")},
+                                                   "tuning_check", "guard", "alpha", "call_threshold", "location_source", "match",
+                                                   "cross_protocol_waiver", "tuning_protocols", "target_protocol")},
             "units": domains, "candidates": len(calls), "default_calls": int(calls["called_default"].sum())}
     elif record:
         psi = calls["psi_m"].astype(float)

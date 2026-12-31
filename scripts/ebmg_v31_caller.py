@@ -9,7 +9,7 @@ v3.1 only removes peaks of v3: a kept one has the same position, direction and z
 blanked before the smoothing, because that moves the artificial edge instead of removing it. The mask
 reads the weights and insulation of the query alone, never a blacklist or any other evaluation track.
 
-Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.0.
+Rules and constants: docs/benchmark/v3_1_1d_spec.md, contract v1.2.1.
 """
 import argparse
 from dataclasses import asdict, dataclass, replace
@@ -303,11 +303,31 @@ def refuse_mismatch(record, query):
         raise ValueError(f"ERROR[NULL_MISMATCH] the default threshold does not apply to this query; {'; '.join(wrong)}")
 
 
+def target_kind(tuning, target_protocol=None, waiver=None):
+    """The kind of query that the fitted threshold may serve: that of the tuning pairs, unless a waiver says otherwise.
+
+    A waiver names one other protocol of the same species. The query is still held to exactly that protocol
+    by refuse_mismatch, so nothing else becomes admissible.
+    """
+    if waiver is not None and not waiver.strip():
+        raise ValueError("--cross-protocol-waiver needs the id of a registered waiver")
+    target = target_protocol or tuning["protocol"]
+    if target != tuning["protocol"] and waiver is None:
+        raise ValueError(f"ERROR[NULL_MISMATCH] protocol: tuning pairs {tuning['protocol']}, target {target}; "
+                         "only a pre-registered --cross-protocol-waiver admits this")
+    if target == tuning["protocol"] and waiver is not None:
+        raise ValueError(f"--cross-protocol-waiver {waiver} has nothing to waive: tuning pairs and target are both "
+                         f"{target}; name the protocol of the query with --target-protocol")
+    return {**tuning, "protocol": target}
+
+
 def admit(qc, matrices):
-    """Every tuning pair needs a pass of pair_qc.py on exactly the matrices that are fitted."""
-    from pair_qc import SCHEMA as QC_SCHEMA
+    """Every pair needs a pass of pair_qc.py, by its present metric, on exactly the matrices that are used."""
+    from pair_qc import CONTACT_METRIC, SCHEMA as QC_SCHEMA
     if qc.get("schema") != QC_SCHEMA:
         raise ValueError(f"the pair QC file is not a {QC_SCHEMA} record")
+    if qc.get("contact_metric") != CONTACT_METRIC:
+        raise ValueError(f"ERROR[PAIR_QC] contact_metric is {qc.get('contact_metric')}, not {CONTACT_METRIC}; run pair_qc.py again")
     for name, sides in matrices.items():
         own = qc["pairs"].get(name)
         if own is None:
@@ -342,7 +362,8 @@ def run_fit_null(args):
     if len(manifest) < MIN_TUNING_PAIRS:
         raise ValueError(f"ERROR[TUNING_PAIRS] {len(manifest)} tuning pairs, at least {MIN_TUNING_PAIRS} are needed")
     samples = sorted([*chosen["sample_a"], *chosen["sample_b"]])
-    kind = sample_kind(args.sample_units, samples)
+    tuning = sample_kind(args.sample_units, samples)
+    kind = target_kind(tuning, args.target_protocol, args.cross_protocol_waiver)
     folder, inputs, files = Path(args.manifest).resolve().parent, {}, []
     for row in manifest.itertuples(index=False):
         inputs[row.pair_id] = {name: [str(folder / part) for part in getattr(row, name).split(",") if part and part != "NA"]
@@ -368,11 +389,14 @@ def run_fit_null(args):
         "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "caller_mode": CALLER_V31, "pool_role": "tuning",
         "code_sha256": code_sha256(), **git_state(), "constants": locked_constants(), "params": asdict(params),
         "match": match_key(kind["species"], kind["protocol"], args.target_cis, location_source(params), boundary),
-        "default_call": default, "diagnostics": diagnostics, "warnings": warnings, "chrom_sizes": sizes,
+        "cross_protocol_waiver": args.cross_protocol_waiver, "tuning_protocols": [tuning["protocol"]],
+        "target_protocol": kind["protocol"], "default_call": default, "diagnostics": diagnostics, "warnings": warnings, "chrom_sizes": sizes,
         "pair_ids": list(inputs), "exclusion_units": sorted(chosen["unit"]), "sample_ids": samples, "files": files,
         "pair_qc_sha256": sha256(args.pair_qc), "null_pairs_sha256": sha256(args.null_pairs),
         "sample_units_sha256": sha256(args.sample_units)}, args.out)
     print(f"t* = {default['call_threshold']:.4f}, max/median {default['max_over_median']:.3f}")
+    if args.cross_protocol_waiver:
+        print(f"[WARN] waiver {args.cross_protocol_waiver}: fitted on {tuning['protocol']}, for {kind['protocol']}")
     for warning in warnings:
         print(f"[WARN] {warning}")
 
@@ -386,6 +410,9 @@ def main(argv=None):
         command.add_argument(option, required=True)
     command.add_argument("--pair-qc", required=True, help="output of pair_qc.py for these pairs and matrices")
     command.add_argument("--target-cis", required=True, type=int, help="D*, the cis contacts every sample was thinned to")
+    command.add_argument("--target-protocol", help="protocol of the query; default: that of the tuning pairs")
+    command.add_argument("--cross-protocol-waiver", metavar="ID", help="registered waiver that admits tuning pairs of another "
+                         "protocol than --target-protocol; without it a mismatch is an error")
     command.set_defaults(run=run_fit_null)
     args = parser.parse_args(argv)
     args.run(args)

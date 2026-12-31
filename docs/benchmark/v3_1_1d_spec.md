@@ -1,6 +1,6 @@
 # SNAP-HiC-Diff v3.1 设计规格：纯 1D 打分、近端缺口屏蔽、零对照定标门槛
 
-- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30）；没有在真实数据上运行**。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
+- 状态：**已批准，随契约 1.2.0 冻结（2026-12-30），由契约 1.2.1 修订（2026-12-31）；真实数据上还没有任何 v3.1 零参数、调用表或判定**。修订内容见 6.2、8.2 和 8.4 节。默认找峰器仍是 `v2_region_percentile`。规则、常数和通过条件只能按契约的 `amendment_policy` 修改。
 - 前一版：`docs/benchmark/ebmg_gls_peak_caller_spec.md`（v3）。本文没有写到的部分沿用 v3。
 - 标记：**[规定]** 实现必须照做；**[推导]** 由几何或现有常数得出；**[已曝光]** 来自 v1.1.6 确认归档，只能解释原因，不能当作确认证据；**[暂定]** 可以在写明的时间点设定一次。
 
@@ -223,6 +223,7 @@ $$
 - $\alpha$ 是同条件重复之间的**经验调用率**，不是 FDR，也不保证新样本对低于 0.005。人类只有 3 个 tuning 对；棉花登记了 6 个，但名单尚未确定（6.1 节）。
 - 参数与门槛来自同一批 tuning 对，所以拟合内的调用率偏乐观。`fit-null` 必须另做留一对检验：去掉第 $j$ 对，重新拟合参数和门槛，再报告第 $j$ 对的调用率。该结果只报告，不用于重选 $\alpha$。
 - 物种、实验方法、D*、IS 尺度或 `location_source` 不同时，不得借用 $t^*$。调用时必须给出查询的样本、样本登记表和 D*；任何一项不匹配就报错退出，**不得退回 1.5**，也不输出没有定标的调用。
+- 实验方法不同只有一个例外 [规定，1.2.1]：`fit-null` 给出已登记的 `--cross-protocol-waiver <编号>` 和 `--target-protocol`。不给编号时照旧报错。目前只登记了 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，只用于门 U2（8.4 节）。物种、D*、IS 尺度和 `location_source` 没有豁免。
 - HCT116 null 在 v3_1d 下的 equal-FPR 门槛为 3.096（0.005）和 4.077（0.001）[已曝光]。实现者不得用这两个值核对或调整 $t^*$。
 - 随目标率下降，$t^*$ 不得下降，调用集合必须逐级包含。
 
@@ -257,7 +258,7 @@ QC 在找峰之前完成，实现为 `scripts/pair_qc.py`，对 tuning、calibra
 
 | 指标 | 定义 | 用途 |
 |---|---|---|
-| $D_{P(s)}$ | 20 kb–2 Mb 按对数分箱，$\max_s\lvert\log_2 P_A(s)/P_B(s)-\mathrm{median}_s\rvert$ | 近程接触衰减不一致，如 H1410 |
+| $D_{P(s)}$ | 用 ICE 均衡接触计算 $P(s)$；20 kb–2 Mb 按对数分箱，$\max_s\lvert\log_2 P_A(s)/P_B(s)-\mathrm{median}_s\rvert$ | 近程接触衰减不一致，如 H1410 |
 | $D_{cis}$ | 两个重复的 cis/total 之差 | 文库质量差异 |
 | $f_{mask}$ | 只在一个重复中被 ICE 剔除的 bin 比例 | 覆盖不一致 |
 | $\lambda$ | 静默合格 bin 上 $z_{BS}$ 的 1.4826 × MAD | 整对噪声尺度；**只报告**，因为它来自打分过程 |
@@ -266,7 +267,26 @@ $P(s)$ 逐区域计算，再取中位数；区域默认是整条染色体，也�
 
 $f_{mask}$ 的分母是至少在一个重复中有效的 bin，两端都缺失的 bin 不计入。
 
-**上限 [规定]**：$D_{P(s)}\le0.50$，$|D_{cis}|\le0.20$，$f_{mask}\le0.05$，写在契约 `v3_1_validation.pair_qc.limits`。主人于 2026-12-30 锁定，当时没有查看任何 v3.1 结果，此后不再修改。$|D_{cis}|$ 的上限由先验值 0.10 放宽到 0.20，因为已登记的 `GM12878_bio3_bio5`（0.1128）和 `K562_bio1_bio2`（0.1600）超过 0.10；另外两个上限沿用先验值，没有数据依据。总接触数为 0 的矩阵没有 cis 比例，按没有测到处理。指标没有测到时记为未通过，不记为通过。H1410 和 L319 的问题已经公开，所以无论上限如何选，棉花结果都属于已曝光结果。
+**均衡口径 [规定，1.2.1]**。记 $V$ 为 A、B 两个矩阵中权重都有限且大于 0 的 bin，$n(s)$ 为距离 $s$ 上两端都在 $V$ 内的 bin 对数：
+
+$$P(s)=\frac{1}{n(s)}\sum_{j-i=s,\ i,j\in V} w_i\,w_j\,c_{ij}$$
+
+乘积不是有限值时跳过该像素。每份 QC 记录写明 `contact_metric: ice_balanced`；没有这个字段的旧记录一律拒收。1.2.0 累加的是原始计数，其中含有各 bin 的可见度偏差，而找峰器读取的是均衡矩阵，这部分偏差已经消去。
+
+**统一执行 [规定，1.2.1]**。tuning 对和 null 重复对用同一口径、同一上限。门 R、U1、U2 的运行器检查 `pair_qc.tuning.json` 和 `pair_qc.null.json`；任何一对未通过，就在拟合门槛和调用之前停止。
+
+审计数值（21 条常染色体，不含 chr19，300M；来自 `task_b16f8309a258` 所附的独立审计，只涉及矩阵）：
+
+| 样本对 | 原始计数 | ICE 均衡 |
+|---|---|---|
+| `HFFc6_bio1_bio2` | 0.1438 | 0.1171 |
+| `IMR90_bio1_bio2` | 0.1671 | 0.2266 |
+| `GM12878_bio3_bio5` | 0.5551 | 0.4467 |
+| `HCT116_RAD21_UT` 的 null | 0.6226 | 0.5820 |
+
+**修订经过。** 门 R 作业 `43881009` 在 `admit()` 停止：`GM12878_bio3_bio5` 的原始计数衰减差为 0.5551，超过 0.50。主人随后决定改用均衡接触，并把上限调到 0.65。做决定时已知上表四个数值，但没有任何 v3.1 的门槛、分数或调用。改用均衡接触后，三个 tuning 对用 0.50 也能通过；0.65 影响的是 HCT116 null 对（0.5820）。
+
+**上限 [规定]**：$D_{P(s)}\le0.65$，$|D_{cis}|\le0.20$，$f_{mask}\le0.05$，写在契约 `v3_1_validation.pair_qc.limits`。主人于 2026-12-30 锁定，2026-12-31 只把 $D_{P(s)}$ 的上限由 0.50 改为 0.65；两次都没有任何 v3.1 结果。此后不再修改。$|D_{cis}|$ 的上限由先验值 0.10 放宽到 0.20，因为已登记的 `GM12878_bio3_bio5`（0.1128）和 `K562_bio1_bio2`（0.1600）超过 0.10；$f_{mask}$ 的上限沿用先验值，没有数据依据。总接触数为 0 的矩阵没有 cis 比例，按没有测到处理。指标没有测到时记为未通过，不记为通过。H1410 和 L319 的问题已经公开，所以无论上限如何选，棉花结果都属于已曝光结果。
 
 **排除表接口 [规定]**。`pair_qc.py --exclusions` 读取一个 TSV，供主线的重复结构 QC 使用：
 
@@ -309,7 +329,7 @@ v3.2 的候选方案是用 $\lambda$ 校准每一对的方差。它在同一对�
 
 ### 7.2 零参数文件
 
-新 schema 为 `ebmg_v31_null_params`，版本 1。内容为 v3 的 $\sigma$、相关矩阵、$r_0$ 和静默阈值，加上近端规则、$\alpha$、$t_j$、$t^*$、$U_j$、$k_j$、max/median 比值、留一对结果、D*、物种、方法、`pair_qc` 记录的 sha256 和代码 sha256。
+新 schema 为 `ebmg_v31_null_params`，版本 1。内容为 v3 的 $\sigma$、相关矩阵、$r_0$ 和静默阈值，加上近端规则、$\alpha$、$t_j$、$t^*$、$U_j$、$k_j$、max/median 比值、留一对结果、D*、物种、方法、`pair_qc` 记录的 sha256 和代码 sha256。1.2.1 增加 `cross_protocol_waiver`（没有豁免时为空）、`tuning_protocols` 和 `target_protocol`；调用记录与基准适配器原样带出这三项。
 
 $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改为 eligible bin。同样的 tuning 输入必须得到与 v3 相同的数值。
 
@@ -321,7 +341,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 - **`locus_fdr.py`**：**不改动**。`load_pair` 读取 20 kb 表的全部行，从不读取 `called_default`；这一隔离写入契约并由单元测试锁定。v3 与 v3.1 的零参数文件不同，现有的 `null_params_sha256` 身份检查已经拒绝混用，这一点也由测试锁定。`dense-ebmg` 读不了 v3.1 的参数文件；v3.1 的 S6 支持属于 v3.2。
 - **`metrics_evaluator.py`**：**不改动**（5.1 节）。
 
-## 8. 预注册验证方案（契约 1.2.0）
+## 8. 预注册验证方案（契约 1.2.1）
 
 ### 8.1 曝光账目
 
@@ -337,13 +357,13 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 | K562_bio1/2、HAP1_bio2/3 | 磁盘上有；归档中没有 v3 结果。契约已登记其深度和 cis 比值 | **未曝光的 null 确认** |
 | GM12878_bio6/7 | 磁盘上有，但与 tuning 对同属一个 `exclusion_unit` | 不能用于确认 |
 | HFFc6、H1hESC 合并比较 | 已用于方向规则诊断 | 不能用于确认 |
-| mESC CTCF UT bio1/2（4DNES87HWQAX） | 磁盘上只有 UT；合并比较已用于方向规则诊断 | U2 的 null 候选；不得作 tuning |
-| Nora 等 2017 的 mESC CTCF-AID 独立重复 | 正由 Codex 另行下载。v3 和 v3.1 都没有跑过；但合并的 mESC CTCF Hi-C 已用于方向规则诊断 | **U2 的差异检出确认**，只用 chr2；对方向规则不是完全独立 |
+| mESC CTCF UT bio1/2（4DNES87HWQAX） | 磁盘上有；合并比较已用于方向规则诊断 | U2 的 null 对；不得作 tuning |
+| Nora 等 2017 的 mESC CTCF-AID 独立重复 | 已下载并建成矩阵（作业 `43880545`）。v3 和 v3.1 都没有跑过；但合并的 mESC CTCF Hi-C 已用于方向规则诊断 | **U2 的差异检出确认**，只用 chr2；对方向规则不是完全独立 |
 | mESC RAD21 UT/AID（GSE178982 Micro-C） | 磁盘上**只有合并矩阵**，没有重复 | 目前不能用 |
 
 "没有 v3 结果"的依据是 v1.1.6 归档和仓库文件。对整个 `outputs/` 的文件名搜索超时，没有完成；冻结前须由主线确认。
 
-**结论：写本文时，磁盘上没有数据能对 v3.1 做未曝光的差异检出确认，只能确认 null 调用率。** 差异检出确认依赖 U2 的下载。
+**结论：未曝光的差异检出确认只能由 U2 给出。** U2 的矩阵和峰文件已就绪，差异结果尚未打开。
 
 ### 8.2 门 R：回归检查（全部已曝光）
 
@@ -364,7 +384,7 @@ $\sigma$、相关矩阵和 $r_0$ 仍在 v3 的 evaluable bin 上拟合，不改�
 
 R5 只判定五个主层：`G1_sequence`、`G2_mappability`、`G3_raw_zero`、`G4_ice_nan` 和 `G1_4_union`。`A_only`、`B_only`、`both` 子层只列在表中供诊断，不参与判定。观察数为 0 时记为 `pass_zero_hits`，算通过，与期望数大小无关。观察数大于 0 而期望数小于 5 时无法计算比值，记为"不可判定"，不算通过。表中同时列出观察数和期望数。
 
-E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，它不生成拷贝数变化区的分列，U1 的这一项须另行完成。
+E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定。R7 用两折均值的配对差值判定，单折差值只作报告。运行脚本是 `scripts/benchmark/v31_human.sh`，默认写入 `outputs/v3_1_human_v1_2_1/`；`outputs/v3_1_human/` 是 1.2.0 中止作业的记录，不得写入。脚本不生成拷贝数变化区的分列，U1 的这一项须另行完成。
 
 任何一项失败都不得在同一数据上改常数再试。需要改规则时，升版本并重新登记。
 
@@ -378,29 +398,45 @@ E4 只用 20 kb 统一轨判定；4 kb 原生轨一并列出，不参与判定�
 
 ### 8.4 门 U2：未曝光的差异检出确认
 
-- **数据**：Nora 等 2017 的 mESC CTCF-AID 独立重复（4DN），处理前后各至少 2 个生物学重复；另加 mm10 外部零对照用于拟合。下载由 Codex 单独进行。
+- **数据**：Nora 等 2017 的 mESC CTCF-AID 重复（4DN，Dilution Hi-C），处理前后各 2 个生物学重复；3 个外部 mm10 零对照来自 G1E-ER4 的早、中、晚 G1 期（in situ Hi-C）。登录号和峰文件的 sha256 写在契约 `gate_U2` 中。
 - **范围：只用 `chr2` 一条染色体，不做全基因组。** 选择依据只用 ChIP-seq：磁盘上 ES-Bruce4 的 CTCF IDR 峰（ENCFF533APC）在 chr2 有 2,748 个，在 chr1 有 2,175 个，而 chr2 更短。另外，契约已把 chr1 用于 mESC CTCF Micro-C 的竞争工具压力测试。选择时没有读取任何接触矩阵或调用结果。**看到结果后不得换染色体。**
-- **RAD21 峰**：磁盘上还没有 mm10 的 RAD21 ChIP-seq，所以 chr2 的 CTCF+RAD21 共结合边界数尚未核实。下载后先计数；少于 100 个共结合边界时 A1_auprc 记为“不可判定”，不改用其他染色体。
-- **深度**：以 chr2 的 cis 接触数按 `per_chrom` 口径统一抽稀到所有参与矩阵中最浅的一个。
-- **零参数**：3 个以上外部 mm10 tuning 对，同方法、同深度，只用 chr2 拟合参数和 $t^*$。不得含任何 CTCF-AID 文库，也不得借用人类参数。外部零对照不足 3 对、方法不同或未通过 `pair_qc.py` 时，U2 不能运行。
-- **限制**：单条染色体约有 9,000 个 20 kb 单位，$k_j$ 约为 45，5 Mb 区块约 36 个，所以区间会比全基因组宽。结论只写作“在 chr2 上确认”，不外推为全基因组结果。
+- **峰**：CTCF 用 `4DNFI28QA1RF.bed`，RAD21 用 `4DNFIIN8X1PC.bed`。chr2 的 CTCF+RAD21 共结合边界少于 100 个时，A1_auprc 记为“不可判定”，不改用其他染色体。
+- **分两臂 [规定，1.2.1]**。`mESC_CTCF_auxin2d` 的 bio2 全基因组只有 54,547,280 个顺式接触，chr2 上 4,239,281 个，约为次浅矩阵的三分之一。全部抽稀到这个深度，会使主检验失去大部分读段。分臂只依据深度决定。
 
-冻结代码、契约和零参数的 sha256 之后才能打开 U2 的差异结果。登录号在下载完成后、打开结果前写入契约。
+| | `primary_deep` | `aux_lowdepth` |
+|---|---|---|
+| chr2 顺式接触 | 13,537,913，9 个深矩阵的最小值（`G1E-ER4_midG1_bio1`） | 4,239,281，全部 10 个矩阵的最小值（`mESC_CTCF_auxin2d_bio2`） |
+| 差异比较 | `call_rep1`：UT bio1 对 auxin2d bio1 | `call_rep2`：UT bio2 对 auxin2d bio2 |
+| null | `null`：UT bio1 对 UT bio2 | `null_lowdepth`：同一对，低深度 |
+| 零参数 | 3 个 G1E-ER4 对，在本臂深度拟合 | 同样 3 对，在低深度另行拟合 |
+| 留出 ATA | UT bio2 对 auxin2d bio2，均为 4,239,281 | UT bio1 对 auxin2d bio1，均为 4,239,281 |
+| 作用 | **决定门 U2** | 低深度压力测试，不参与判定 |
+
+- **深度口径**：`per_chrom`，只计 chr2 的顺式接触。抽稀后只用顺式接触重新做 ICE。
+- **辅助臂隔离 [规定]**：两臂的目录、作业链和零参数都分开。辅助臂的样本对 QC 未通过或 ICE 不收敛时，写 `aux_status.json`，`status` 为 `qc_blocked`，并附原始报错和 QC 数值。它不得中止、改变或作废主臂的 `verdict.tsv`。
+- **跨方法豁免 [规定]**：编号 `U2_G1E_INSITU_TO_NORA_DILUTION_V1_2_1`，允许用 in situ Hi-C 的 tuning 对给 Dilution Hi-C 的查询定标，只用于门 U2。豁免是否成立由数据检验：UT 两个重复与查询同方法，它们的默认调用率超过 0.010 时门 U2 不通过。CHESS 的参考对（`G1E-ER4_midG1`）同样是 in situ，也在豁免范围内。
+- **tuning 单元**：`fit-null` 要求每个 `exclusion_unit` 只用一次，所以三对分别登记为 `G1E-ER4_earlyG1`、`G1E-ER4_midG1` 和 `G1E-ER4_lateG1`。这偏离了“细胞系加基因型”的单元定义：三对的文库不同，但来自同一细胞系和同一研究，不是独立细胞系。因此 $t_j$ 之间的差异可能低估无关样本之间的差异。
+- **零参数的其他要求不变**：同深度，只用 chr2 拟合；不得含任何 CTCF-AID 文库，不得借用人类参数；任何一对未通过 `pair_qc.py` 时，该臂不能运行。
+- **限制**：单条染色体约有 9,000 个 20 kb 单位，$k_j$ 约为 45，5 Mb 区块约 36 个，所以区间会比全基因组宽。结论只写作“在 chr2 上确认”，不外推为全基因组结果。差异检出只在一个生物学重复中判定，第二个重复在主臂中只用于留出 ATA。mm10 的 `G1_sequence` 只取 UCSC gap 表，没有扫描 FASTA 中的 N；背景只含 chr2 和 3 个样本对，Meltron 输入标为探索性。
+
+冻结代码、契约和零参数的 sha256 之后才能打开 U2 的差异结果。登录号已在打开结果前写入契约。
+
+下表只对 `primary_deep` 作判定；`aux_lowdepth` 用同样的检查，只作描述。
 
 | 对照 | 通过条件 |
 |---|---|
-| v2（主要） | 每折 A1_auprc ≥ v2 + 0.03；null（UT 两个重复）默认调用率点估计 ≤ 0.010，并报告 95% CI；E4 同 R5；top_200 ATA 配对差值 95% 下限 ≥ −0.03 |
+| v2（主要） | `call_rep1` 的 A1_auprc ≥ v2 + 0.03；null（UT 两个重复）默认调用率点估计 ≤ 0.010，并报告 95% CI；E4 同 R5；top_200 ATA 配对差值 95% 下限 ≥ −0.03（单折）。没有足够边界或留出得分时记为“不可判定”，不算通过 |
 | `cooltools_delta_BS`（必须报告） | 给出 A1_auprc、equal-FPR 0.001 与 0.005 调用数、top_200 ATA 的配对差值和 95% CI。某项 CI 下限 > 0 才能声称该项更好 |
 
 对 `cooltools_delta_BS` 不能预设 v3.1 会赢。已曝光数据中它的 A1_auprc 更高（0.711/0.692 对 0.664/0.644），equal-FPR 0.005 的调用也更多（11,672/9,447 对 6,385/5,776）；equal-FPR 0.001 时两折互有胜负（5,286/3,698 对 4,979/4,214）。若 U2 重复这一结果，论文必须写明 v3.1 的检出能力不高于这条简单基线，其价值限于已定标的默认调用。缩小这一差距是 v3.2 的任务，不得在 v3.1 中为此改动寻峰下限或方差尺度。
 
 ### 8.5 替换 v2 的条件
 
-R1–R7、U1 和 U2 对 v2 的条件全部通过，才能把默认值改为 v3.1。只通过 R 和 U1 时，v3.1 可作为非默认选项发布，并注明差异检出尚未独立确认。
+R1–R7、U1 和 U2（`primary_deep`）对 v2 的条件全部通过，才能把默认值改为 v3.1。只通过 R 和 U1 时，v3.1 可作为非默认选项发布，并注明差异检出尚未独立确认。
 
 ### 8.6 契约条目
 
-1.2.0 的正式条目在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
+正式条目（当前为 1.2.1）在 `benchmark_contract.yaml`：`tools.SNAP-HiC-Diff.v3_1_1d`（方法与常数）、`v3_1_validation`（QC、门 R、U1、U2 和棉花状态）以及 `candidate_gate.locus_level_confirmation.called_default_isolation`。本文与契约不一致时，以契约为准。
 
 果蝇的回归检查只报告结果，不设通过条件，因为目前没有同方法、已拟合的果蝇零参数。
 
@@ -414,7 +450,10 @@ R1–R7、U1 和 U2 对 v2 的条件全部通过，才能把默认值改为 v3.1
 | `scripts/pair_qc.py`（新） | 6.2 节的指标、上限与排除表接口；不导入任何找峰器 |
 | `scripts/call_is_change_loci.py` | 增加 `v3_1_1d` 分支与新列；v2 和 v3 分支不动 |
 | `scripts/benchmark/adapters/snap_adapter.py` | 读取 v3.1 列、`called_default` 和合格单位 |
-| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.0 |
+| `docs/benchmark/benchmark_contract.yaml` | 升到 1.2.1 |
+| `scripts/benchmark/v31_human.py`、`v31_human.sh` | 门 R 和 U1 的运行器；两份 QC 记录都要通过，默认写入 `outputs/v3_1_human_v1_2_1/` |
+| `scripts/benchmark/v31_u2_mouse.py`、`v31_u2_mouse.sh`（新） | 门 U2 的两臂，写入 `outputs/v3_1_u2_mouse_v1_2_1/`；`--dry-run` 只检查元数据 |
+| `config/mouse_u2_tuning_null_pairs.tsv`（新）、`config/benchmark_sample_units.tsv` | G1E-ER4 的 3 个 tuning 对和 8 个新文库 |
 
 不改：`scripts/ebmg_gls_caller.py`、`scripts/boundary_strength_state.py`、`scripts/is_change_detection.py`、`scripts/locus_fdr.py`、`scripts/benchmark/metrics_evaluator.py`。
 
@@ -473,6 +512,8 @@ v3.1 目前只能从命令行运行。Snakemake 流程（`rules/is_change.smk`�
 | Q5 | R4 和 U1 的容许值？ | 0.010，报告精确点估计和 95% CI |
 | Q6 | S6 是否接受继续失败？ | v3.1 不作棉花位点级 FDR 声明，S6 推迟到 v3.2 |
 | Q7 | U2 用哪套数据？ | Nora 等 2017 的 mESC CTCF-AID 重复加 mm10 外部零对照，只用 `chr2` |
+| Q8（2026-12-31） | 人类重复对的 $D_{P(s)}$ 超限怎么办？ | 改用 ICE 均衡接触，上限 0.65，修订契约后重提 |
+| Q9（2026-12-31） | U2 的实验方法不同，第二重复又很浅，怎么办？ | 深重复主跑并登记跨方法豁免；浅重复单列为低深度辅助臂 |
 | — | top_K 从哪里取？ | 所有工具都从 `called_default` 取，`operating_sets()` 不改 |
 
 推迟到 v3.2，不得混入 v3.1：

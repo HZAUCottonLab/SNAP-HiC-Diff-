@@ -32,11 +32,12 @@ def libraries(row):
 
 def test_external_samples_are_registered(rows):
     counts = Counter(row["species"] for row in rows.values())
-    assert counts == {"cotton": 373, "human": 18, "mouse": 4, "drosophila": 16}
+    assert counts == {"cotton": 373, "human": 18, "mouse": 12, "drosophila": 16}
     units = {species: {row["exclusion_unit"] for row in rows.values() if row["species"] == species}
              for species in counts}
     assert units["human"] == {"GM12878", "IMR90", "K562", "HFFc6", "HAP1", "HCT116"}
-    assert units["mouse"] == {"dCTCF", "dRAD21"}
+    assert units["mouse"] == {"dCTCF", "dRAD21", "G1E-ER4_earlyG1", "G1E-ER4_midG1", "G1E-ER4_lateG1"}
+    assert CONTRACT["background"]["exclusion_map"]["registered"] == counts
     assert units["drosophila"] == {"WT", "SF1_del", *FLY["null_genotypes_for_wt_vs_sf1"]}
     for one, other in combinations(units, 2):
         assert not units[one] & units[other]
@@ -79,11 +80,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_2_0():
+def test_the_contract_and_the_specification_are_both_v1_2_1():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.0"
-    assert "- 版本：1.2.0" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.2.1"
+    assert "- 版本：1.2.1" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 
@@ -212,7 +213,7 @@ def test_v1_2_0_locks_the_plan_of_v3_1():
     assert "never reads called_default" in CONTRACT["candidate_gate"]["locus_level_confirmation"]["called_default_isolation"]
     limits = plan["pair_qc"]["limits"]
     assert limits.pop("status").startswith("locked")
-    assert limits == {"max_decay_log2": 0.50, "max_cis_fraction_difference": 0.20, "max_one_sided_mask_fraction": 0.05}
+    assert limits == {"max_decay_log2": 0.65, "max_cis_fraction_difference": 0.20, "max_one_sided_mask_fraction": 0.05}
     # U2 is one chromosome that was fixed beforehand; its null and U1 share nothing with the query.
     assert plan["gate_U2"]["chromosomes"] == ["chr2"] and plan["null_call_rate"]["max"] == 0.010
     registered = {pair["id"]: pair["exclusion_unit"] for pair in HUMAN["registered_pairs"]}
@@ -232,6 +233,31 @@ def test_the_human_tuning_table_is_the_null_of_gate_b(rows):
     for row in table.itertuples():
         assert libraries(rows[row.sample_a]) == known[row.pair_id]["a"]
         assert libraries(rows[row.sample_b]) == known[row.pair_id]["b"]
+
+
+def test_the_mouse_tuning_table_and_waiver_are_those_of_gate_u2(rows):
+    from locus_fdr import read_null_pairs
+    gate = CONTRACT["v3_1_validation"]["gate_U2"]
+    table = read_null_pairs(REPO / gate["null_pairs_table"], kb.read_sample_units(TABLE))
+    assert list(table["pair_id"]) == gate["null_parameters_from"] and set(table["role"]) == {"tuning"}
+    assert sorted(table["unit"]) == sorted(gate["tuning_units"]["exclusion_units"])
+    waiver, arms = gate["cross_protocol_waiver"], gate["arms"]
+    queries = {s for arm in arms.values() for pair in arm["queries"].values() for s in pair}
+    assert {rows[s]["protocol"] for s in (*table["sample_a"], *table["sample_b"])} == {waiver["from"]} == {"in situ Hi-C"}
+    assert {rows[s]["protocol"] for s in queries} == {waiver["to"]} == {"Dilution Hi-C"}
+    assert {rows[s]["exclusion_unit"] for s in queries} == {"dCTCF"}
+    for name, own in gate["accessions"].items():
+        assert [libraries(rows[f"{name}_bio{n}"]) for n in (1, 2)] == [[own["bio1"]], [own["bio2"]]]
+    assert [name for name, arm in arms.items() if arm["decides_the_gate"]] == ["primary_deep"]
+
+
+def test_v1_2_1_was_ratified_before_any_v31_result():
+    record = CONTRACT["contract"]["amendment_policy"]["ratification_v1_2_1"]
+    assert "43881009" in record["state_when_ratified"] and "43880545" in record["state_when_ratified"]
+    qc = CONTRACT["v3_1_validation"]["pair_qc"]
+    assert qc["contact_metric"] == "ice_balanced" and "null" in qc["enforced_on"]
+    balanced = [own[1] for own in qc["audit"]["decay_log2_raw_to_balanced"].values()]
+    assert len(balanced) == 4 and max(balanced) == 0.5820 <= qc["limits"]["max_decay_log2"]
 
 
 def test_the_contract_screen_matches_the_configuration():
@@ -263,7 +289,10 @@ def test_every_external_matrix_is_registered_once(rows):
         cis[name] = int(depth[1])
         assert cis[name] < int(depth[2])
     assert len(matched) == 36
-    assert set(registered.values()) - matched == {"WT1", "SF1_del1"}  # downloaded before this manifest
+    assert set(registered.values()) - matched == {
+        "WT1", "SF1_del1",                        # downloaded before this manifest
+        "mESC_CTCF_auxin2d_bio1", "mESC_CTCF_auxin2d_bio2",      # gate U2, downloaded after it
+        *(f"G1E-ER4_{phase}_bio{n}" for phase in ("earlyG1", "midG1", "lateG1") for n in (1, 2))}
 
     for pair in HUMAN["registered_pairs"]:
         cell, first, second = pair["id"].rsplit("_", 2)

@@ -4,7 +4,8 @@
 For replicate pairs of ONE condition only. Never use it on treatment against control: a degradation
 changes P(s) for real, and the check would discard biology.
 
-    decay_log2               max over 20 kb-2 Mb of |log2(P_A(s) / P_B(s)) - its median|
+    decay_log2               max over 20 kb-2 Mb of |log2(P_A(s) / P_B(s)) - its median|, where P(s) sums the
+                             ICE-balanced contacts weight_i * weight_j * count over the bins valid in both
     cis_fraction_difference  difference in cis / total
     one_sided_mask_fraction  bins that ICE rejected in one replicate only / bins valid in at least one
 
@@ -21,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 SCHEMA = "snap_pair_qc_v1"
+CONTACT_METRIC = "ice_balanced"        # contract v1.2.1; v1.2.0 summed raw counts
 EVIDENCE = ("structure_qc", "contact_qc", "metadata")
 EXCLUSION_COLUMNS = ["pair_id", "evidence", "reason", "source", "decided_on"]
 LIMITS = {"decay_log2": "max_decay_log2", "cis_fraction_difference": "max_cis_fraction_difference",
@@ -56,7 +58,7 @@ def distance_edges(resolution):
 
 
 def decay_difference(counts_a, counts_b):
-    """Largest deviation from the median log2 ratio; arrays are (regions, distance classes) of contacts.
+    """Largest deviation from the median log2 ratio; arrays are (regions, distance classes) of balanced contacts.
 
     Both arrays count the same bin pairs, so the number of possible pairs cancels. None without data.
     """
@@ -109,12 +111,17 @@ def read_valid(paths):
 
 
 def distance_counts(paths, regions, common, resolution):
-    """Contacts per (region, distance class) between bins that are valid in both replicates."""
+    """ICE-balanced contacts per (region, distance class) between bins that are valid in both replicates.
+
+    A raw count also carries the visibility of its two bins, so replicates with another bin bias would
+    differ in raw P(s) without differing in decay. A product that is not finite is skipped.
+    """
     import cooler
     edges = distance_edges(resolution)
     total = np.zeros((len(regions), len(edges) - 1))
     for path in paths:
         matrix = cooler.Cooler(str(path))
+        weight = matrix.bins()["weight"][:].to_numpy(dtype=float)
         label = np.full(matrix.info["nbins"], -1)
         for number, region in enumerate(regions):
             if region["chrom"] not in matrix.chromnames:
@@ -129,8 +136,11 @@ def distance_counts(paths, regions, common, resolution):
                 part = slice(first, first + CHUNK)
                 one, two = pixels["bin1_id"][part], pixels["bin2_id"][part]
                 own = (label[one] >= 0) & (label[one] == label[two]) & (two - one >= edges[0]) & (two - one < edges[-1])
-                place = label[one[own]] * total.shape[1] + np.searchsorted(edges, (two - one)[own], side="right") - 1
-                total += np.bincount(place, weights=pixels["count"][part][own], minlength=total.size).reshape(total.shape)
+                one, two = one[own], two[own]
+                value = weight[one] * weight[two] * pixels["count"][part][own]
+                known = np.isfinite(value)
+                place = label[one] * total.shape[1] + np.searchsorted(edges, two - one, side="right") - 1
+                total += np.bincount(place[known], weights=value[known], minlength=total.size).reshape(total.shape)
     return total
 
 
@@ -227,7 +237,7 @@ def main(argv=None):
         pairs[name] = {"status": status, "reasons": reasons, "metrics": metrics, "totals": uris,
                        "matrices": {side: [sha256(path) for path in paths] for side, paths in zip("ab", cools)}}
         print(f"{name}\t{status}\t{'; '.join(reasons)}")
-    atomic_json({"schema": SCHEMA, "limits": limits, "code_sha256": sha256(__file__),
+    atomic_json({"schema": SCHEMA, "contact_metric": CONTACT_METRIC, "limits": limits, "code_sha256": sha256(__file__),
                  "exclusions": sorted(exclusions.values(), key=lambda own: own["pair_id"]),
                  "exclusions_sha256": sha256(args.exclusions) if args.exclusions else None,
                  "regions_sha256": sha256(args.regions) if args.regions else None, "pairs": pairs}, args.out)

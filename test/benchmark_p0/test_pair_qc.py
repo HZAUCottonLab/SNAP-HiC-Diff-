@@ -51,6 +51,44 @@ def test_the_metrics_read_the_matrices(tmp_path):
     assert set(qc.measure([a], [a], regions)["decay_log2_by_group"]) == {"A", "D"}
 
 
+def biased_cool(path, bias, damaged=(), n=600):
+    """The same balanced matrix for every ``bias``: count = 1e6 * b_i * b_j / (s + 1), with weight 1 / b."""
+    one, two = np.triu_indices(n)
+    use = two - one <= 520
+    one, two = one[use], two[use]
+    count = np.rint(1e6 * bias[one] * bias[two] / (two - one + 1)).astype(np.int64)
+    bins = pd.DataFrame({"chrom": "chr1", "start": np.arange(n) * 4000, "end": np.arange(1, n + 1) * 4000, "weight": 1 / bias})
+    for index, value in damaged:
+        bins.loc[index, "weight"] = value
+    cooler.create_cooler(str(path), bins, pd.DataFrame({"bin1_id": one, "bin2_id": two, "count": count}), dtypes={"count": np.int64})
+    return str(path)
+
+
+def raw_decay(paths):
+    """decay_log2 as contract v1.2.0 computed it, from raw counts."""
+    edges, counts = qc.distance_edges(4000), []
+    for path in paths:
+        pixels = cooler.Cooler(path).pixels()[:]
+        counts.append(np.histogram(pixels["bin2_id"] - pixels["bin1_id"], bins=edges, weights=pixels["count"])[0][None, :])
+    return qc.decay_difference(*counts)
+
+
+def test_balanced_contacts_cancel_the_bias_of_single_bins(tmp_path):
+    # Every eighth bin is far more visible in A, so raw contacts rise at each distance that joins two such bins.
+    bias = np.where(np.arange(600) % 8 == 0, 40.0, 1.0)
+    paths = [biased_cool(tmp_path / "a.cool", bias), biased_cool(tmp_path / "b.cool", np.ones(600))]
+    assert raw_decay(paths) > LIMITS["max_decay_log2"] == 0.65
+    found = qc.measure(paths[:1], paths[1:])
+    assert found["decay_log2"] == pytest.approx(0, abs=1e-3)
+
+
+def test_a_balanced_product_that_is_not_finite_is_left_out(tmp_path):
+    huge = [biased_cool(tmp_path / f"{side}.cool", np.ones(600), damaged=[(10, 1e200), (20, 1e200), (12, np.inf), (13, 0.0)])
+            for side in "ab"]
+    found = qc.measure(huge[:1], huge[1:])
+    assert np.isfinite(found["decay_log2"]) and found["decay_log2"] == 0
+
+
 def test_a_matrix_without_contacts_fails_closed(tmp_path):
     bins = pd.DataFrame({"chrom": ["chr1", "chr2"], "start": [0, 0], "end": [10, 10]})
     empty = pd.DataFrame({"bin1_id": [], "bin2_id": [], "count": []}, dtype=int)
@@ -72,7 +110,9 @@ def test_depth_alone_does_not_fail_a_pair():
     ({}, None, "pass", None),
     ({"cis_fraction_difference": 0.1128}, None, "pass", None),      # GM12878_bio3_bio5
     ({"cis_fraction_difference": -0.1600}, None, "pass", None),     # K562_bio1_bio2
-    ({"decay_log2": 0.51}, None, "fail", "decay_log2"),
+    ({"decay_log2": 0.5820}, None, "pass", None),                   # HCT116_RAD21_UT_bio1_bio2, ICE-balanced
+    ({"decay_log2": 0.65}, None, "pass", None),
+    ({"decay_log2": 0.651}, None, "fail", "decay_log2"),
     ({"cis_fraction_difference": -0.201}, None, "fail", "cis_fraction_difference"),
     ({"one_sided_mask_fraction": 0.051}, None, "fail", "one_sided"),
     ({"cis_fraction_difference": None}, None, "fail", "not measured"),
@@ -112,6 +152,7 @@ def test_command_line_and_isolation(tmp_path):
                         "--out", tmp_path / "qc.json"))])
     record = json.loads((tmp_path / "qc.json").read_text())
     assert {name: own["status"] for name, own in record["pairs"].items()} == {"P1": "excluded", "P2": "pass", "P3": "fail"}
+    assert record["contact_metric"] == "ice_balanced" and record["limits"]["max_decay_log2"] == 0.65
     assert record["schema"] == qc.SCHEMA and record["limits"] == LIMITS and len(record["pairs"]["P2"]["matrices"]["a"]) == 1
     imported = {name.name for node in ast.walk(ast.parse(Path(qc.__file__).read_text())) if isinstance(node, ast.Import)
                 for name in node.names} | {node.module for node in ast.walk(ast.parse(Path(qc.__file__).read_text()))
