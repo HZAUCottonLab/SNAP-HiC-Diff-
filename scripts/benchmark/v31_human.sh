@@ -7,20 +7,25 @@
 #   preflight-submit  login node: submit the ICE preflight of U1, 16 cores
 #   preflight   one compute job: writes u1_preflight.json, which sets the chromosomes of U1 (submitted by preflight-submit)
 #   u1-chain    login node, after the preflight: submit the upstream jobs of U1 (110M thinning, insulation, windows, Meltron) and gate U1 behind them
-#   U1          one compute job: the whole of gate U1 (submitted by u1-chain or u1-resume-submit)
+#   U1          one compute job: the whole of gate U1 (submitted by u1-chain)
 #
 # Contract v1.2.4: finish U1 in a new folder from the 25 upstream jobs of v1.2.3; see v31_resume.py.
 #   u1-resume-freeze  login node: freeze, compare both upstream copies of the code with their commit, link the finished files
 #   u1-resume-submit  login node: submit U1_meltron and U1_gate; with --dry-run it only prints the two commands
 #   u1-resume-job     one compute job: hash the reused files, check the plan, then KNN p-values, Meltron and candidates
+#   u1-resume-gate    one compute job: gate U1, after every reused file has been hashed again and compared with that table
 #
 # ROOT is a new folder outputs/<name>; ARCHIVE is the v1.1.6 confirmation, which is only read.
 # After freeze, always call the copy in $ROOT/code.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
-# A frozen copy finds ROOT from its own place, because a job need not inherit the environment.
-if [ -e "$HERE/../../../code_provenance.json" ]; then ROOT=$(cd "$HERE/../../.." && pwd); fi
+# A frozen copy finds ROOT from its own place, because a job need not inherit the environment. A ROOT that is given always
+# wins, and a freeze makes a new folder, so it never takes the one around it. An export for the tests is not a frozen copy.
+OWN=${HERE%/code/scripts/benchmark}
+case "${1:-}" in freeze|u1-resume-freeze) ;; *)
+  if [ -z "${ROOT:-}" ] && [ "$OWN" != "$HERE" ] && [ -f "$OWN/code_provenance.json" ] && [ -f "$OWN/driver/env.sh" ]; then ROOT=$OWN; fi ;;
+esac
 ROOT=${ROOT:-$PROJECT/outputs/v3_1_human_v1_2_4}
 ARCHIVE=${ARCHIVE:-$PROJECT/outputs/confirm_v1_1_6}
 UPSTREAM=${UPSTREAM:-$PROJECT/outputs/v3_1_human_v1_2_3}               # both are only read
@@ -34,7 +39,8 @@ SAMPLES="GM12878_bio3 GM12878_bio5 IMR90_bio1 IMR90_bio2 HFFc6_bio1 HFFc6_bio2 K
 freeze() {
   local repo; repo=$(cd "$HERE/../.." && pwd)
   [ ! -e "$ROOT" ] || { echo "$ROOT exists already" >&2; exit 2; }
-  [ -z "$(git -C "$repo" status --porcelain)" ] || { echo "uncommitted changes" >&2; exit 2; }
+  local changes; changes=$(git -C "$repo" status --porcelain)        # on its own, so that a missing git stops here
+  [ -z "$changes" ] || { echo "uncommitted changes" >&2; exit 2; }
   mkdir -p "$ROOT"/{code,driver,logs,gate_b_human/logs}
   git -C "$repo" archive HEAD | tar -x -C "$ROOT/code"
   printf '{"commit": "%s", "uncommitted_changes": false}\n' "$(git -C "$repo" rev-parse HEAD)" > "$ROOT/code_provenance.json"
@@ -98,14 +104,15 @@ preflight() {
 
 compute_only() { case "$(hostname)" in cli-*) echo "compute nodes only; use r-submit, preflight-submit or u1-chain" >&2; exit 2 ;; esac; }
 
-gate() {      # the four steps; each stops the job when it fails
+gate() {      # gate NAME [resumed]: the four steps; each stops the job when it fails
   compute_only
   source "$ROOT/driver/env.sh"
   local step=$ROOT/code/scripts/benchmark/v31_human.py
   local common=("$1" --root "$ROOT" --archive "$ARCHIVE")
   echo "node $(hostname) start $(date)"
-  if [ "$1" = U1 ] && [ -e "$ROOT/CODE_PROVENANCE.json" ]; then        # the reused files are still those of U1_meltron
-    PATH=$SNAPENV/bin:$PATH python "$step" u1-resume-seal "${common[@]}" --workers 16; fi
+  # The reused files are still those of U1_meltron. One of the two files is enough to know a resumed folder; the check needs both.
+  if [ "${2:-}" = resumed ] || { [ "$1" = U1 ] && { [ -e "$ROOT/CODE_PROVENANCE.json" ] || [ -e "$ROOT/UPSTREAM_REUSE_SHA256.tsv" ]; }; }; then
+    PATH=$SNAPENV/bin:$PATH python "$step" u1-resume-verify "${common[@]}" --workers 16; fi
   PATH=$SNAPENV/bin:$PATH python "$step" prepare "${common[@]}"
   PATH=$SNAPENV/bin:$PATH python "$step" caller "${common[@]}"
   PATH=$BENCH:$PATH python "$step" cells "${common[@]}"
@@ -177,7 +184,7 @@ u1_resume_submit() {
     echo "the two jobs are not submitted twice" >&2; exit 2; }
   u1_chromosomes
   local windows; windows=$(submit U1_meltron 8 "" "$HERE/v31_human.sh" u1-resume-job)
-  submit U1_gate $GATE_CPUS "$(ok "$windows")" "$HERE/v31_human.sh" U1 > /dev/null
+  submit U1_gate $GATE_CPUS "$(ok "$windows")" "$HERE/v31_human.sh" u1-resume-gate > /dev/null
 }
 
 u1_resume_job() {
@@ -197,6 +204,7 @@ case "${1:-}" in
   u1-resume-freeze) u1_resume_freeze ;;
   u1-resume-submit) u1_resume_submit "${@:2}" ;;
   u1-resume-job) u1_resume_job ;;
+  u1-resume-gate) gate U1 resumed ;;
   freeze) freeze ;;
   R|U1) gate "$1" ;;
   r-submit) r_submit ;;
@@ -204,5 +212,5 @@ case "${1:-}" in
   preflight) preflight ;;
   u1-chain) u1_chain ;;
   u1-manifest) export MAXJOBS=2 GATE=gate_b_human; exec bash "$ROOT/driver/snap.sh" main t_manifest.txt ;;
-  *) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

@@ -170,12 +170,14 @@ def frozen(tmp_path):
     for folder in (root / "code/scripts/benchmark", root / "driver", root / "logs", tools):
         folder.mkdir(parents=True)
     (root / "code_provenance.json").write_text("{}")
+    (root / "driver/env.sh").touch()
     script = shutil.copy(REPO / "scripts/benchmark/v31_human.sh", root / "code/scripts/benchmark")
     for name, text in (("dsub", f'printf "%s\\n" "$@" > {tmp_path}/dsub.args; echo "Submit job <4242> successfully."'),
                        ("hostname", "echo cli-test")):
         (tools / name).write_text(f"#!/bin/bash\n{text}\n")
         (tools / name).chmod(0o755)
     env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
+    env.pop("ROOT", None)
     return root, lambda step: subprocess.run(["bash", str(script), step], env=env, capture_output=True, text=True)
 
 
@@ -303,6 +305,13 @@ def test_commands_match_the_command_lines_they_call(name, lost, chroms, tmp_path
         assert args.target_depth == v31.TARGETS[name] and args.chrom == chroms and args.balance_max_iters == (5000 if name == "U1" else None) and args.tools == ["SNAP-HiC-Diff"]
     outputs = [str(part) for split in gate.queries for part in v31.call_command(gate, split) if "is_change_loci.tsv" in str(part)]
     assert outputs and all(path.startswith(str(gate.out)) for path in outputs)
+
+
+def test_the_log_of_an_evaluation_shows_no_result(tmp_path, capsys):
+    v31.write_verdict([{"check": "R3", "split": "null", "verdict": "SECRET", "n": 987654}], tmp_path / "verdict.tsv")
+    shown = capsys.readouterr().out
+    assert "SECRET" in (tmp_path / "verdict.tsv").read_text()
+    assert shown == f"evaluation finished: 1 rows in {tmp_path / 'verdict.tsv'}\n"
 
 
 @pytest.mark.parametrize("name", ["R", "U1"])

@@ -32,7 +32,9 @@
 - 新目录为 `outputs/v3_1_human_v1_2_4/`。`outputs/v3_1_human_v1_2_3/` 和 `outputs/v3_1_u2_mouse_v1_2_3/` 只读。
 - 沿用三部分结果：前者的 `gate_R`、后者的 `primary_deep`，以及前者 `gate_b_human` 中 25 个成功作业的结果。中止的 `run/tune` 目录整体不用，其中的部分 KNN 和 Meltron 表也不用；`tune` 从 `run/main` 重新建立。
 - 只提交两个作业：`U1_meltron`，以及成功后才启动的 `U1_gate`。
-- `UPSTREAM_REUSE_SHA256.tsv` 记录每个沿用文件的 SHA-256。哈希只读原始字节，不解析、不显示任何数值。`U1_meltron` 在计算之前写出该表，`U1_gate` 在计算之前重新核对。
+- `UPSTREAM_REUSE_SHA256.tsv` 记录每个沿用文件的 SHA-256。哈希只读原始字节，不解析、不显示任何数值。`U1_meltron` 在计算之前写出该表，该表只写一次，已存在时中止。`U1_gate` 经 `u1-resume-gate` 启动，在计算之前重算全部哈希并与该表逐字节比较；这一步只读，该表或 `CODE_PROVENANCE.json` 缺少任何一个都会中止。
+- 上游作业的数目写死为门 U1 25 个、门 R 1 个、门 U2 25 个，作业号不得重复，每个作业都要有成功记录。
+- 评估步骤的日志只写结果表的路径和行数，不写任何判定或数值。
 - `CODE_PROVENANCE.json` 记录新旧两个提交、两个上游目录和全部改动过的代码文件。允许改动的文件写死在 `scripts/benchmark/v31_resume.py` 的 `MAY_DIFFER` 中，其他代码有任何改动都会中止。
 - Snakemake 的计划必须恰好是 57 个任务：`validate_knn_background` 5 个，`knn_empirical_pvalue` 25 个，`meltron_per_comparison` 25 个，`build_is_change_candidates` 2 个。多出或缺少任何任务都会中止。
 

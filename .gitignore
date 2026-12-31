@@ -28,3 +28,18 @@ tmp/testlogs/
 # without --conda-prefix creates these here instead of .snakemake/conda/)
 /[0-9a-f]*_/
 /[0-9a-f]*_.yaml
+
+# Sequencing data, matrices and outputs never go to GitHub
+outputs/
+rawdata/
+*.hic
+*.cool
+*.mcool
+*.bam
+*.bw
+*.fastq*
+*.fq*
+*.gz
+*.rds
+*.h5
+*.npz

@@ -3,13 +3,15 @@
 Steps of v31_human.py, run by v31_human.sh u1-resume-*:
 
   u1-resume-tail   login node: check both upstream folders and the frozen code, link the finished files, write CODE_PROVENANCE.json
-  u1-resume-seal   compute node: hash every reused file into UPSTREAM_REUSE_SHA256.tsv, or check it against that table
+  u1-resume-seal   U1_meltron, compute node: hash every reused file into UPSTREAM_REUSE_SHA256.tsv, which must not exist yet
+  u1-resume-verify U1_gate, compute node: hash them again and compare with that table; writes nothing
   u1-resume-plan   compute node: the Snakemake dry run has to list exactly the jobs of PLAN
 
 The upstream folders are only read. Results of gates R and U2 are hashed as bytes; nothing here parses or prints them.
 """
 from concurrent.futures import ThreadPoolExecutor
 import csv
+import hashlib
 import io
 import json
 import os
@@ -22,9 +24,10 @@ COMMIT = "902690c2f1497e3e949ad3d5e40e49d95ee1f850"          # contract v1.2.3; 
 RECORD, TABLE = "CODE_PROVENANCE.json", "UPSTREAM_REUSE_SHA256.tsv"
 SCHEMA = "v31-u1-resume/1"
 # The only code that may differ from the upstream copy. None of it is an input of an upstream rule.
-MAY_DIFFER = ("rules/knn_empirical_pvalue.smk", "scripts/benchmark/contract.py", "scripts/benchmark/v31_human.py",
+MAY_DIFFER = (".gitignore", "rules/knn_empirical_pvalue.smk", "scripts/benchmark/contract.py", "scripts/benchmark/v31_human.py",
               "scripts/benchmark/v31_human.sh", "scripts/benchmark/v31_resume.py", "docs/", "test/")
 PLAN = {"validate_knn_background": 5, "knn_empirical_pvalue": 25, "meltron_per_comparison": 25, "build_is_change_candidates": 2}
+JOBS = {"U1": 25, "R": 1, "U2": 25}                          # finished upstream jobs of each gate
 LINKED = ("gate_b_human/run/main/data", "gate_b_human/run/main/results", "gate_b_human/background")
 SUCCESS = b"Job execution succeeded"                          # written by Donau into the logs of a job
 COLUMNS = ("role", "path", "bytes", "mtime_ns", "sha256")
@@ -67,17 +70,21 @@ def check_provenance(folder):
         stop(f"{folder} was not frozen from the clean commit {COMMIT}")
 
 
-def check_jobs(folder, table, unfinished=()):
-    """Every job of a chain succeeded, except the last ones named in ``unfinished``. The logs are searched, never shown."""
+def check_jobs(folder, table, count, unfinished=()):
+    """The ids of the ``count`` finished jobs of a chain, which ends with the ``unfinished`` ones. The logs are searched, never shown."""
     jobs = [line.split("\t") for line in (folder / table).read_text().splitlines()]
     done = jobs[:len(jobs) - len(unfinished)]
     if not done or [name for name, _ in jobs[len(done):]] != list(unfinished):
         stop(f"{folder / table} is not the expected chain")
+    if len(done) != count:
+        stop(f"{folder / table} has {len(done)} finished jobs instead of {count}")
+    if any(len(set(column)) != len(jobs) for column in zip(*jobs)):
+        stop(f"{folder / table} names a job or an id twice")
     for name, number in done:
         logs = [folder / "logs" / f"{name}_{number}.{end}" for end in ("out", "err")]
         if not any(SUCCESS in path.read_bytes() for path in logs if path.is_file()):
             stop(f"job {name} {number} of {folder} has no record of success")
-    return len(done)
+    return [number for _, number in done]
 
 
 def check_drivers(root, upstream):
@@ -118,8 +125,10 @@ def tail(gate, upstream, u2, dry_run=False):
         stop("the running code is not the frozen copy of this folder")
     for folder in (upstream, u2, u2 / "primary_deep"):
         check_provenance(folder)
-    done = {"U1": check_jobs(upstream, "chain.tsv", ("U1_meltron", "U1_gate")), "R": check_jobs(upstream, "gate_R.job.tsv"),
-            "U2": check_jobs(u2, "chain.tsv")}
+    ids = {"U1": check_jobs(upstream, "chain.tsv", JOBS["U1"], ("U1_meltron", "U1_gate")),
+           "R": check_jobs(upstream, "gate_R.job.tsv", JOBS["R"]), "U2": check_jobs(u2, "chain.tsv", JOBS["U2"])}
+    if len(set().union(*ids.values())) != sum(JOBS.values()):
+        stop("two gates name the same job id")
     for path in (upstream / "gate_R/evaluation/verdict.tsv", u2 / "primary_deep/gate_U2/verdict.tsv"):
         if not path.is_file():
             stop(f"{path} is missing, so its gate is not finished")
@@ -141,7 +150,7 @@ def tail(gate, upstream, u2, dry_run=False):
     if taken:
         stop(f"{root} already has {', '.join(taken)}")
     size = sum(state.st_size for _, _, state in rows)
-    print(f"upstream jobs with success: {done}; reused files: {len(rows)}, {size} bytes, {len(linked)} of them linked\n"
+    print(f"upstream jobs with success: {JOBS}; reused files: {len(rows)}, {size} bytes, {len(linked)} of them linked\n"
           f"changed code: {', '.join(changed)}", flush=True)
     if dry_run:
         print("dry run: nothing was written")
@@ -167,7 +176,7 @@ def tail(gate, upstream, u2, dry_run=False):
     from knn_background import sha256
     v31.write_json(root / RECORD, {
         "schema": SCHEMA, "commit": commit, "uncommitted_changes": False, "upstream_commit": COMMIT, "upstream_root": str(upstream),
-        "u2_upstream_root": str(u2), "changed_code": changed, "jobs_with_success": done, "files": len(rows), "bytes": size,
+        "u2_upstream_root": str(u2), "changed_code": changed, "jobs_with_success": JOBS, "files": len(rows), "bytes": size,
         "preflight_sha256": sha256(root / v31.U1_PREFLIGHT), "hashes": TABLE})
     print(f"gate U1 takes {len(gate.chroms)} chromosomes; {root / RECORD}")
 
@@ -187,8 +196,8 @@ def read_record(root):
     return record
 
 
-def seal(gate, workers):
-    """Hash all reused files. The first call writes the table; every later call has to reproduce it."""
+def manifest(gate, workers):
+    """The hash table of all reused files as they are now. Writes nothing."""
     from knn_background import sha256
     root, record = gate.root, read_record(gate.root)
     if record is None:
@@ -214,15 +223,32 @@ def seal(gate, workers):
     writer = csv.writer(text, delimiter="\t", lineterminator="\n")
     writer.writerow(COLUMNS)
     writer.writerows((role, path, state.st_size, state.st_mtime_ns, digest) for (role, path), state, digest in zip(found, states, digests))
-    table = root / TABLE
-    if table.exists():
-        if table.read_text() != text.getvalue():
-            stop(f"a reused file changed after {table} was written")
-    else:
-        partial = table.with_name(f".{TABLE}.partial")
-        partial.write_text(text.getvalue())
-        partial.replace(table)
-    print(f"{len(found)} reused files, {record['bytes']} bytes; sha256 of {TABLE}: {sha256(table)}", flush=True)
+    print(f"{len(found)} reused files, {record['bytes']} bytes", flush=True)
+    return text.getvalue().encode()
+
+
+def seal(gate, workers):
+    """Write the hash table before U1_meltron computes anything. It is written once: a second one would hide a change."""
+    table = gate.root / TABLE
+    if os.path.lexists(table):
+        stop(f"{table} exists already and is never written again")
+    text = manifest(gate, workers)
+    partial = table.with_name(f".{TABLE}.partial")
+    partial.write_bytes(text)
+    os.link(partial, table)             # unlike a rename, it fails when the table has appeared meanwhile
+    partial.unlink()
+    print(f"sha256 of {TABLE}: {hashlib.sha256(text).hexdigest()}", flush=True)
+
+
+def verify(gate, workers):
+    """Before U1_gate reads anything: the reused files still have the hashes of the table. Writes nothing."""
+    absent = [name for name in (RECORD, TABLE) if not (gate.root / name).is_file()]
+    if absent:
+        stop(f"{gate.root} has no {' and no '.join(absent)}, so the reused files cannot be checked")
+    text = manifest(gate, workers)
+    if (gate.root / TABLE).read_bytes() != text:
+        stop(f"a reused file changed after {gate.root / TABLE} was written")
+    print(f"all equal {TABLE}, sha256 {hashlib.sha256(text).hexdigest()}", flush=True)
 
 
 def check_plan(gate):

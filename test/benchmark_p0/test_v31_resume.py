@@ -30,9 +30,9 @@ def write(path, text="x\n", age=0):
     return path
 
 
-def chain(folder, table, names):
-    write(folder / table, "".join(f"{name}\t{n}\n" for n, name in enumerate(names)))
-    for n, name in enumerate(names):
+def chain(folder, table, names, first):
+    write(folder / table, "".join(f"{name}\t{n}\n" for n, name in enumerate(names, first)))
+    for n, name in enumerate(names, first):
         if name not in ("U1_meltron", "U1_gate"):
             write(folder / f"logs/{name}_{n}.out", "Job execution succeeded\n")
 
@@ -48,9 +48,9 @@ def case(tmp_path, monkeypatch):
     root, human, mouse = out / "new", out / "human", out / "mouse"
     for folder in (human, mouse, mouse / "primary_deep"):
         provenance(folder, resume.COMMIT)
-    chain(human, "chain.tsv", ["U1_rundir", "U1_background", "U1_meltron", "U1_gate"])
-    chain(human, "gate_R.job.tsv", ["R_gate"])
-    chain(mouse, "chain.tsv", ["P_rundir", "P_gate"])
+    chain(human, "chain.tsv", [*(f"U1_step{n}" for n in range(25)), "U1_meltron", "U1_gate"], 100)
+    chain(human, "gate_R.job.tsv", ["R_gate"], 200)
+    chain(mouse, "chain.tsv", [*(f"P_step{n}" for n in range(24)), "P_gate"], 300)
     write(human / "driver/env.sh", f"export O={human}\n")
     write(human / "driver/human.py")
     write(human / "driver.sha256", "".join(
@@ -104,7 +104,7 @@ def test_the_finished_files_are_linked_with_their_times_and_nothing_upstream_cha
     assert (gate.root / "code/rules/knn_empirical_pvalue.smk").stat().st_mtime == OLD_TIME + 5000
     record = resume.read_record(gate.root)
     assert (record["commit"], record["upstream_commit"]) == (NEW, resume.COMMIT)
-    assert record["changed_code"] == ["rules/knn_empirical_pvalue.smk"] and record["jobs_with_success"] == {"U1": 2, "R": 1, "U2": 2}
+    assert record["changed_code"] == ["rules/knn_empirical_pvalue.smk"] and record["jobs_with_success"] == {"U1": 25, "R": 1, "U2": 25}
     assert gate.chroms == v31.CHROMS                # the preflight of the upstream commit is accepted through the record
     with pytest.raises(ValueError, match="already has"):
         resume.tail(gate, human, mouse)
@@ -126,7 +126,25 @@ def add_code(gate, human, mouse):
 
 
 def break_log(gate, human, mouse):
-    write(human / "logs/U1_background_1.out", "Job execution failed\n")
+    write(human / "logs/U1_step1_101.out", "Job execution failed\n")
+
+
+def lose_job(gate, human, mouse):
+    lines = (mouse / "chain.tsv").read_text().splitlines(keepends=True)
+    write(mouse / "chain.tsv", "".join(lines[1:]))
+
+
+def second_r(gate, human, mouse):
+    chain(human, "gate_R.job.tsv", ["R_gate", "R_gate2"], 200)
+
+
+def repeat_id(gate, human, mouse):
+    write(human / "chain.tsv", (human / "chain.tsv").read_text().replace("U1_step1\t101", "U1_step1\t100"))
+    write(human / "logs/U1_step1_100.out", "Job execution succeeded\n")
+
+
+def share_id(gate, human, mouse):
+    chain(human, "gate_R.job.tsv", ["R_gate"], 100)
 
 
 def break_u2(gate, human, mouse):
@@ -155,7 +173,9 @@ def other_preflight(gate, human, mouse):
 
 @pytest.mark.parametrize("change, message", [
     (break_code, "upstream jobs changed: scripts/thin_cool.py"), (add_code, "upstream jobs changed: scripts/new.py"),
-    (break_log, "U1_background 1 .* no record of success"), (break_u2, "not frozen from the clean commit"),
+    (break_log, "U1_step1 101 .* no record of success"),
+    (lose_job, "24 finished jobs instead of 25"), (second_r, "2 finished jobs instead of 1"), (repeat_id, "a job or an id twice"),
+    (share_id, "two gates name the same job id"), (break_u2, "not frozen from the clean commit"),
     (break_driver, "changed after its freeze"), (late_file, "newer than the stopped run"), (finished_u1, "already run upstream"),
     (unfinished_r, "gate is not finished"), (other_preflight, "does not fit this run: commit")])
 def test_a_doubtful_upstream_folder_is_refused_before_anything_is_written(case, change, message):
@@ -186,12 +206,35 @@ def test_the_hash_table_covers_all_reused_files_and_shows_no_content(case, capsy
         assert int(rows[str(path)]["bytes"]) == path.stat().st_size and int(rows[str(path)]["mtime_ns"]) == path.stat().st_mtime_ns
     assert {row["role"] for row in rows.values()} == {"U1_upstream", "U1_driver", "gate_R", "gate_U2", "U2_upstream", "U2_driver", "record"}
     text = table.read_text()
-    resume.seal(gate, 2)                            # the check of U1_gate
-    assert table.read_text() == text and "SECRET" not in capsys.readouterr().out + text
-    write(human / "gate_R/evaluation/verdict.tsv", "SECRES\n")          # same size and time, one other byte
-    with pytest.raises(ValueError, match="reused file changed"):
+    resume.verify(gate, 2)
+    assert "SECRET" not in capsys.readouterr().out + text
+    with pytest.raises(ValueError, match="never written again"):
         resume.seal(gate, 2)
-    assert table.read_text() == text
+    assert table.read_text() == text and not list(gate.root.glob(".*partial"))
+
+
+def same_size(gate, human):
+    write(human / "gate_R/evaluation/verdict.tsv", "y\n")               # same size and time, one other byte
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda gate, human: (gate.root / resume.TABLE).unlink(), f"has no {resume.TABLE}"),
+    (lambda gate, human: (gate.root / resume.RECORD).unlink(), f"has no {resume.RECORD}"),
+    (same_size, "reused file changed"),
+    (lambda gate, human: (gate.root / resume.TABLE).open("a").write("\n"), "reused file changed"),
+    (lambda gate, human: None, None)], ids=["no_table", "no_record", "same_size", "edited_table", "equal"])
+def test_the_second_job_only_compares(case, change, message):
+    gate, human, mouse = case
+    resume.tail(gate, human, mouse)
+    resume.seal(gate, 2)
+    change(gate, human)
+    before = snapshot(gate.root, human, mouse)
+    if message is None:
+        resume.verify(gate, 2)
+    else:
+        with pytest.raises(ValueError, match=message):
+            resume.verify(gate, 2)
+    assert snapshot(gate.root, human, mouse) == before
 
 
 def test_a_replaced_link_or_a_wrong_background_is_refused(case):
@@ -250,7 +293,9 @@ def fake_tools(folder, **tools):
     for name, text in tools.items():
         (folder / name).write_text(f"#!/bin/bash\n{text}\n")
         (folder / name).chmod(0o755)
-    return {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("ROOT", None)
+    return env
 
 
 def fake_dsub(log):
@@ -262,7 +307,7 @@ def check_two_jobs(root, log):
     script = f"{root}/code/scripts/benchmark/v31_human.sh"
     first, second = [line.rstrip("\t").split("\t") for line in log.read_text().splitlines()]
     assert first[-3:] == ["bash", script, "u1-resume-job"] and "cpu=8,mem=40000MB" in first and "-D" not in first
-    assert second[-3:] == ["bash", script, "U1"] and "cpu=48,mem=240000MB" in second
+    assert second[-3:] == ["bash", script, "u1-resume-gate"] and "cpu=48,mem=240000MB" in second
     assert second[second.index("-D") + 1] == "101=SUCCEEDED"
     assert (root / "chain.tsv").read_text() == "U1_meltron\t101\nU1_gate\t102\n"
 
@@ -308,11 +353,84 @@ def test_the_shell_driver_names_the_same_upstream_commit():
     assert "outputs/v3_1_human_v1_2_3}" in text and "outputs/v3_1_u2_mouse_v1_2_3}" in text
 
 
-def test_the_freeze_refuses_an_output_inside_an_upstream_folder(tmp_path):
+def shell_copy(tmp_path, place):
+    """The shell driver at ``place``/scripts/benchmark beside a code_provenance.json. Its default folders lie in tmp_path/project."""
+    text = (REPO / "scripts/benchmark/v31_human.sh").read_text()
+    assert text.count(f"\nPROJECT={v31.OUTPUTS.parent}\n") == 1
+    script = write(tmp_path / place / "scripts/benchmark/v31_human.sh",
+                   text.replace(f"\nPROJECT={v31.OUTPUTS.parent}\n", f"\nPROJECT={tmp_path}/project\n"))
+    write((tmp_path / place).parent / "code_provenance.json", "{}")
+    return script
+
+
+def shell(script, env, *step, **extra):
+    return subprocess.run(["bash", str(script), *step], env={**env, **{key: str(value) for key, value in extra.items()}},
+                          capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("place", ["export/repo", "frozen/code"])       # the copy of run_full_pytest.sh, and a frozen one
+def test_the_freeze_refuses_an_output_inside_an_upstream_folder(tmp_path, place):
+    script = shell_copy(tmp_path, place)
     (tmp_path / "human").mkdir()
-    env = {**os.environ, "ROOT": str(tmp_path / "human/new"), "UPSTREAM": str(tmp_path / "human"), "U2_UPSTREAM": str(tmp_path / "mouse")}
-    result = subprocess.run(["bash", str(REPO / "scripts/benchmark/v31_human.sh"), "u1-resume-freeze"], env=env, capture_output=True, text=True)
-    assert result.returncode == 2 and "only read" in result.stderr and not (tmp_path / "human/new").exists()
+    write(tmp_path / "frozen/driver/env.sh")
+    env = fake_tools(tmp_path / "bin", git=f"touch {tmp_path}/git_was_called; exit 127")
+    folders = {"UPSTREAM": tmp_path / "human", "U2_UPSTREAM": tmp_path / "mouse"}
+    for used in (script, REPO / "scripts/benchmark/v31_human.sh"):
+        for root in ("human/new", "mouse/deep/new", "human"):
+            result = shell(used, env, "u1-resume-freeze", ROOT=tmp_path / root, **folders)
+            assert result.returncode == 2 and "only read" in result.stderr, result.stderr
+    result = shell(script, env, "freeze", ROOT=tmp_path / "human")
+    assert result.returncode == 2 and f"{tmp_path}/human exists already" in result.stderr
+    assert not (tmp_path / "git_was_called").exists() and not list((tmp_path / "human").iterdir()) and not (tmp_path / "mouse").exists()
+
+
+def test_a_freeze_never_takes_the_folder_around_it_and_needs_git(tmp_path):
+    script = shell_copy(tmp_path, "frozen/code")
+    write(tmp_path / "frozen/driver/env.sh")
+    env = fake_tools(tmp_path / "bin", git="exit 127")
+    default = tmp_path / "project/outputs/v3_1_human_v1_2_4"
+    result = shell(script, env, "u1-resume-freeze", UPSTREAM=default.parent)
+    assert result.returncode == 2 and "only read" in result.stderr
+    assert shell(script, env, "freeze").returncode != 0 and not default.exists()
+    default.mkdir(parents=True)
+    result = shell(script, env, "freeze")
+    assert result.returncode == 2 and f"{default} exists already" in result.stderr
+
+
+def test_only_a_frozen_copy_finds_its_own_root(tmp_path):
+    env = fake_tools(tmp_path / "bin", dsub="exit 9")
+    for place in ("frozen/code", "export/repo"):
+        script, root = shell_copy(tmp_path, place), (tmp_path / place).parent
+        for name in (resume.RECORD, "chain.tsv"):
+            write(root / name)
+        # with these two files the step stops at the finished submission if it looks into ``root``, and before that anywhere else
+        ask = lambda **extra: shell(script, env, "u1-resume-submit", **extra).stderr
+        assert "run u1-resume-freeze first" in ask()                    # no driver/env.sh yet
+        write(root / "driver/env.sh")
+        assert ("not submitted twice" if place == "frozen/code" else "run u1-resume-freeze first") in ask()
+        assert "run u1-resume-freeze first" in ask(ROOT=tmp_path / "other")
+        if place == "frozen/code":
+            assert "not submitted twice" in ask(ROOT="") and "not submitted twice" in ask(ROOT=root)
+
+
+@pytest.mark.parametrize("step, present, checked", [
+    ("u1-resume-gate", (), True), ("u1-resume-gate", (resume.RECORD, resume.TABLE), True), ("U1", (resume.RECORD,), True),
+    ("U1", (resume.TABLE,), True), ("U1", (), False), ("R", (), False)])
+def test_a_resumed_gate_starts_with_the_check(tmp_path, step, present, checked):
+    script, root, log = shell_copy(tmp_path, "frozen/code"), tmp_path / "frozen", tmp_path / "steps"
+    env = fake_tools(tmp_path / "bin", hostname="echo agent-test",
+                     python=f'echo "$2 $3" >> {log}; [ "$2" != "${{FAIL:-}}" ]')
+    write(root / "driver/env.sh", f"export SNAPENV={tmp_path} BENCH={tmp_path}/bin\n")
+    for name in present:
+        write(root / name)
+    name = "R" if step == "R" else "U1"
+    steps = [f"{part} {name}" for part in ("prepare", "caller", "cells", "evaluate")]
+    result = shell(script, env, step)
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == ["u1-resume-verify U1"] * checked + steps
+    log.unlink()
+    assert (shell(script, env, step, FAIL="u1-resume-verify").returncode != 0) is checked
+    assert log.read_text().splitlines() == (["u1-resume-verify U1"] if checked else steps)
 
 
 @pytest.mark.skipif(os.uname().nodename.startswith("cli-") or not (HUMAN / "chain.tsv").is_file() or not (MOUSE / "chain.tsv").is_file()

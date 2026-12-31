@@ -584,15 +584,20 @@ def evaluate(gate, workers):
         for label, chosen in (("both", slice(None)), *((split, slice(i, i + 1)) for i, split in enumerate(folds))):
             result = two_fold([arm[chosen] for arm in arms], sizes)
             note("R7" if label == "both" else "R7 per fold, report only", label, word(result["ci_low"] >= -0.03), **result)
-    table = pd.DataFrame(checks)
-    schema.write_table(table, folder / "verdict.tsv")
-    print(table.to_string(index=False))
+    write_verdict(checks, folder / "verdict.tsv")
+
+
+def write_verdict(checks, path):
+    """The log names the table and its length only: all gates are opened together, and logs are read before that."""
+    from benchmark import schema
+    schema.write_table(pd.DataFrame(checks), path)
+    print(f"evaluation finished: {len(checks)} rows in {path}", flush=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=["preflight", "prepare", "caller", "cells", "evaluate",
-                                         "u1-resume-tail", "u1-resume-seal", "u1-resume-plan"])
+                                         "u1-resume-tail", "u1-resume-seal", "u1-resume-verify", "u1-resume-plan"])
     parser.add_argument("gate", choices=list(QUERIES))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
     parser.add_argument("--archive", required=True, help="the read-only v1.1.6 confirmation")
@@ -614,6 +619,7 @@ def main(argv=None):
         from benchmark import v31_resume
         {"tail": lambda: v31_resume.tail(gate, args.upstream_root, args.u2_upstream_root, args.dry_run),
          "seal": lambda: v31_resume.seal(gate, args.workers),
+         "verify": lambda: v31_resume.verify(gate, args.workers),
          "plan": lambda: v31_resume.check_plan(gate)}[args.step.removeprefix("u1-resume-")]()
     elif args.step == "preflight":
         preflight(gate, args.workers)

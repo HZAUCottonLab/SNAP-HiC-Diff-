@@ -496,7 +496,7 @@ v1.1.6 归档中的 A1_auprc 都是旧公式的值，不得与新值直接比较
 | 背景缺失行 | 深度匹配的运行传入 `--downsampled-background`，只记录缺失比例，不中止；标准运行仍按 20% 上限中止 |
 | 补跑范围 | 只有 `U1_meltron` 和 `U1_gate`，写入 `outputs/v3_1_human_v1_2_4/` |
 | 沿用结果 | 门 R、门 U2 和 U1 的 25 个上游作业，取自 1.2.3 的两个只读目录 |
-| 绑定 | `UPSTREAM_REUSE_SHA256.tsv` 记录每个沿用文件原始字节的 SHA-256；`U1_gate` 开始时须重新算出同一张表 |
+| 绑定 | `UPSTREAM_REUSE_SHA256.tsv` 记录每个沿用文件原始字节的 SHA-256；`U1_meltron` 只写一次，`U1_gate` 开始时须重新算出同一张表，缺表或缺 `CODE_PROVENANCE.json` 即中止 |
 | 重跑检查 | Snakemake 计划必须恰好是 57 个未完成任务，出现任何上游任务就中止 |
 
 找峰器常数、通过条件和 QC 上限都没有改变。实现见 `scripts/benchmark/v31_resume.py`，登记全文见 `DECISIONS.md`。

@@ -105,7 +105,8 @@ contract:
           gate_U1_upstream: outputs/v3_1_human_v1_2_3/gate_b_human
           binding: >-
             UPSTREAM_REUSE_SHA256.tsv holds the SHA-256 of the raw bytes of every reused file. U1_meltron writes it before it computes
-            anything, and U1_gate has to reproduce it. CODE_PROVENANCE.json names both commits and both upstream folders.
+            anything, and never again. U1_gate has to reproduce it before it reads anything; it stops when the table or
+            CODE_PROVENANCE.json is missing. CODE_PROVENANCE.json names both commits and both upstream folders.
         output_folder: outputs/v3_1_human_v1_2_4; both v1.2.3 folders are only read
       thresholds: none changed
       affected_runs: the KNN p-values, Meltron tables, candidate regions and verdict of gate U1; nothing else is computed again
