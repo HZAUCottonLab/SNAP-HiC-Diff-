@@ -2,6 +2,7 @@
 
 - While the workflow is parsed, files are checked against their records by size only; hashing the files of 301 samples is too much for the login node. A bedGraph replaced by one of the same size after `IS.tsv` was made is not noticed until the next merge, which compares SHA-256. A replaced `IS.tsv` of the same size is not noticed at all by the workflow; `covered_files(record, contents=True)` in `scripts/cworld_is_backend.py` finds it.
 - `scripts/compare_numeric_outputs.py` counts a table with only a header as empty, except `*_gaps.tsv` with exactly the header of `compute_gap_qc.py`.
+- The record of the merged table, `IS/SAMPLE/SAMPLE_IS.backend.json`, does not hold the hash of the program that made it. It names the commit and whether there were uncommitted changes, the size and SHA-256 of `IS.tsv`, and the SHA-256 of each chromosome's record. The merge programs (`merge_is_banded.py` and `convert_cworld_IS_to_meltron_IS.py`) are therefore known only through the commit. If the record says `uncommitted_changes: true` or has no commit, it does not tell which version of them ran. The records of the chromosomes hold the hash of `compute_is_banded.py`, and those of the gap QC and the sliding windows the hashes of their programs.
 
 ## Fast gap QC and sliding windows
 

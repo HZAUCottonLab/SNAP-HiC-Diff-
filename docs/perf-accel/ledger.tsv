@@ -111,4 +111,4 @@ job_id	purpose	cores	memory_gb	time_limit_s	cap_core_hours	charged_core_hours	st
 43880993	round 2, recheck of 33b673c (Codex): B	1	5	2100	0.58	0.003	SUCCEEDED	outputs/perf_accel_round2/review_codex/recheck/B_43880993.log
 43880994	round 2, recheck of 33b673c (Codex): local	2	10	1800	1.00	0.029	SUCCEEDED	outputs/perf_accel_round2/review_codex/recheck/local_43880994.log
 43884279	round 2, after the merge: plan of 46f827a against 18b11f1	1	5	600	0.17	0.008	SUCCEEDED	outputs/perf_accel_round2/merge_check/logs/plan_43884279.log
-43884284	round 2, complete L319 workflow of 46f827a with all three fast programs, compared with r2	4	20	2600	2.89		SUBMITTED	outputs/perf_accel_round2/validation_all_fast/logs/all_fast_43884284.log
+43884284	round 2, complete L319 workflow of 46f827a with all three fast programs, compared with r2 (workflow and comparisons passed; exit code 1 because the check script counted 4 timing files as insulation files, see report section 11)	4	20	2600	2.89	0.967	FAILED	outputs/perf_accel_round2/validation_all_fast/logs/all_fast_43884284.log
