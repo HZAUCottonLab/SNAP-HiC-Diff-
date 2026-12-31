@@ -160,14 +160,15 @@ def load_clusters(path=None):
 
 # ----------------------------------------------------------------------------- Source 1b: PAF CIGAR events
 def paf_sample_events(s, chrom_res, te_ref, te_own):
-    """Raw per-sample events: CIGAR D/I 50-2000 bp or > 50 kb, and co-linear gaps 50 bp - 100 kb."""
+    """Raw per-sample events: EVERY CIGAR D/I >= 50 bp (no length band is skipped: 2-50 kb InDels that the
+    stage-0 clusters.tsv filters dropped are recovered here), plus co-linear gaps 50 bp - 100 kb."""
     R = defaultdict(list)
     for c, d in chrom_res.items():
         ci = CHROM_INDEX[c]
         D, I = d["D"], d["I"]
         if len(D):
             L = D[:, 1] - D[:, 0]
-            k = ((L >= 50) & (L < 2000)) | (L > 50000)
+            k = L >= 50
             if k.any():
                 R["chrom"].append(np.full(int(k.sum()), ci))
                 R["s"].append(D[k, 0])
@@ -178,7 +179,7 @@ def paf_sample_events(s, chrom_res, te_ref, te_own):
                 R["source"].append(np.full(int(k.sum()), SRC_PAF))
         if len(I):
             L = I[:, 1]
-            k = ((L >= 50) & (L < 2000)) | (L > 50000)
+            k = L >= 50
             if k.any():
                 R["chrom"].append(np.full(int(k.sum()), ci))
                 R["s"].append(I[k, 0])
@@ -376,7 +377,7 @@ def parse_pav_vcf(path=None, min_dl=50, min_callrate_L=0.80, af_lo=0.01, af_hi=0
     return _table(rows), seqs, st
 
 
-def minimap2_te_frac(seqs, threads, tag, timeout=3600):
+def minimap2_te_frac(seqs, threads, tag, timeout=600):
     """Fraction of each ALT core covered by panEDTA2 TE consensus hits (non-TE classes ignored).
     Zero alignments -> 0.0.  A missing binary, non-zero exit or timeout raises RuntimeError (never a
     fabricated value).  Temporary files live under OUT_ROOT/tmp with a per-run tag."""
@@ -392,8 +393,9 @@ def minimap2_te_frac(seqs, threads, tag, timeout=3600):
     with open(fa, "w") as f:
         for sq, i in seqs.items():
             f.write(f">s{i}\n{sq}\n")
-    cmd = [MINIMAP2, "-t", str(max(1, int(threads))), "-c", "--secondary=yes", "-N", "50", "-k", "11", "-w", "5",
-           "-m", "20", "-s", "30", "-p", "0.5", str(TE_LIB), str(fa)]
+    # deduplicated ALT cores vs the TE library; --secondary=no: distinct query segments still get their own
+    # primary hits, so the covered-fraction union is unchanged while the output stays small (< 30 s expected)
+    cmd = [MINIMAP2, "-t", str(max(1, int(threads))), "-x", "asm20", "-c", "--secondary=no", str(TE_LIB), str(fa)]
     info["cmd"] = " ".join(cmd)
     try:
         with open(paf, "w") as fo:
@@ -427,30 +429,6 @@ def minimap2_te_frac(seqs, threads, tag, timeout=3600):
     return frac, info
 
 
-def drop_overlapping_source1(pav, s1, slop=500):
-    """PAV rows overlapping (+-500 bp) a Source-1 event of similar size (ratio 0.5-2) are dropped."""
-    keep = np.ones(n_events(pav), bool)
-    if not n_events(pav) or not n_events(s1):
-        return keep
-    for ci in np.unique(pav["chrom"]):
-        m = np.nonzero(pav["chrom"] == ci)[0]
-        k = np.nonzero(s1["chrom"] == ci)[0]
-        if len(k) == 0:
-            continue
-        o = k[np.argsort(s1["s"][k])]
-        ss, ee, LL = s1["s"][o], s1["e"][o], s1["L"][o]
-        emax = np.maximum.accumulate(ee)
-        for i in m:
-            a, b, L = pav["s"][i] - slop, pav["e"][i] + slop, pav["L"][i]
-            hi = np.searchsorted(ss, b, "left")
-            lo = np.searchsorted(emax, a, "right")
-            for j in range(lo, hi):
-                if ee[j] > a and 0.5 <= LL[j] / max(L, 1) <= 2.0:
-                    keep[i] = False
-                    break
-    return keep
-
-
 def subset_events(ev, keep):
     return {k: v[keep] for k, v in ev.items()}
 
@@ -464,6 +442,47 @@ def concat_events(*evs):
         cols[k] = np.concatenate([np.asarray(e[k], t) if k in e else np.full(n_events(e), EV_DEFAULT[k], t)
                                   for e in evs])
     return _table(cols)
+
+
+def merge_loci(ev, slop=500):
+    """Cross-source same-locus merge used ONLY for event counts and sum_dL (avoids counting one event present
+    in PAF, clusters.tsv and the PAV VCF two or three times).  Events of the same chromosome and kind whose
+    spans lie within `slop` bp are one locus: span = union, L = max, te = te_max = max over members (NaN only
+    if all members are NaN), n_carriers = max, af = max, source = min, seq_id = -1.  High-te evidence is never
+    lost; tier masks do NOT use this table (bin_tiers paints the raw union)."""
+    if not n_events(ev):
+        return empty_event_table()
+    te_all = np.fmax(ev["te"], ev["te_max"])
+    out = defaultdict(list)
+    for kind in (0, 1):
+        for ci in np.unique(ev["chrom"]):
+            m = np.nonzero((ev["kind"] == kind) & (ev["chrom"] == ci))[0]
+            if len(m) == 0:
+                continue
+            o = m[np.lexsort((ev["e"][m], ev["s"][m]))]
+            s, e = ev["s"][o], ev["e"][o]
+            pm = np.maximum.accumulate(e)
+            gid = np.cumsum(np.r_[True, s[1:] > pm[:-1] + slop]) - 1
+            ng = int(gid[-1]) + 1
+
+            def red(x, fn, init, dt):
+                r = np.full(ng, init, dt)
+                fn.at(r, gid, x)
+                return r
+            tmax = red(np.nan_to_num(te_all[o], nan=-np.inf), np.maximum, -np.inf, np.float64)
+            amax = red(np.nan_to_num(ev["af"][o], nan=-np.inf), np.maximum, -np.inf, np.float64)
+            out["chrom"].append(np.full(ng, ci))
+            out["s"].append(red(s, np.minimum, np.iinfo(np.int64).max, np.int64))
+            out["e"].append(red(e, np.maximum, np.iinfo(np.int64).min, np.int64))
+            out["L"].append(red(ev["L"][o], np.maximum, 0, np.int64))
+            tm = np.where(np.isfinite(tmax), tmax, np.nan)
+            out["te"].append(tm)
+            out["te_max"].append(tm.copy())
+            out["kind"].append(np.full(ng, kind))
+            out["n_carriers"].append(red(ev["n_carriers"][o], np.maximum, -1, np.int64))
+            out["af"].append(np.where(np.isfinite(amax), amax, np.nan))
+            out["source"].append(red(ev["source"][o], np.minimum, np.iinfo(np.int64).max, np.int64))
+    return _table({k: np.concatenate(v) for k, v in out.items()})
 
 
 # ----------------------------------------------------------------------------- per-bin features & tiers
@@ -504,47 +523,66 @@ def _window(genome, x, w, op):
 
 
 def _te_eff(ev):
-    """NaN te_frac (only possible for stage-0 clusters with an unparsable value; minimap2 failures raise)
-    counts as 'unknown' = 0.5: >= 0.10 and < 0.80, i.e. Chimeric, never Tier1 or Tier2."""
-    te = ev["te"]
+    """Per-event TE fraction used for the tier masks: max(te, te_max) (merged rows keep their highest member).
+    NaN (only possible for stage-0 clusters with an unparsable value; minimap2 failures raise) counts as
+    'unknown' = 0.5: >= 0.10 and < 0.80, i.e. Chimeric, never Tier1 or Tier2."""
+    te = np.fmax(np.asarray(ev["te"], float), np.asarray(ev["te_max"], float))
     return np.where(np.isfinite(te), te, 0.5)
 
 
-def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, veto_ev=None):
-    """Strictly exclusive tiers per L128 bin with exact two-sided painting (W = w_bins * 20 kb).
-    Tier3 veto: no event >= 50 bp of `veto_ev` (complete Source-1 + Source-2 union BEFORE dedup; defaults to
-    `ev`) within W_t3 = w_t3_bins * 20 kb."""
+def _paint_any(ev, genome, m, w_bp):
+    """Per-bin count of DISTINCT (chrom, s, e) intervals among the selected rows within +-w_bp.  Collapsing
+    identical intervals inside one mask is exact for 'any overlap' and keeps the raw union small."""
+    idx = np.nonzero(m)[0]
+    if len(idx):
+        key = np.stack([ev["chrom"][idx], ev["s"][idx], ev["e"][idx]], 1)
+        _, first = np.unique(key, axis=0, return_index=True)
+        mm = np.zeros(len(m), bool)
+        mm[idx[first]] = True
+    else:
+        mm = m
+    b, _ = paint(ev, genome, mm, w_bp)
+    return np.bincount(b, minlength=genome.n).astype(float)[:genome.n]
+
+
+def bin_tiers(ev, genome, w_bins=5, dl_min=200, w_t3_bins=5, summary_ev=None):
+    """Strictly exclusive tiers per L128 bin with exact two-sided painting, computed directly from `ev` = the
+    UNMERGED raw union of every qualifying event (clusters.tsv + all per-assembly PAF >= 50 bp + PASS PAV VCF
+    >= 50 bp); no event is dropped by cross-source dedup.  W = w_bins * 20 kb, W_t3 = w_t3_bins * 20 kb:
+      has_TE_min      +-W    L >= dl_min and te >= 0.80
+      has_TE_broad    +-W    L >= dl_min and te >= 0.50
+      has_any_TE_chim +-W    L >= 50     and te >= 0.10   (any source)
+      has_nonTE_min   +-W    L >= dl_min and te <  0.10
+      has_any_SV_50   +-W_t3 L >= 50     (any te)
+    Tier1 = has_TE_min; Chimeric = !Tier1 & has_any_TE_chim; Tier2 = !Tier1 & !has_any_TE_chim & has_nonTE_min;
+    Tier3 = !has_any_SV_50; everything else Unassigned.  max_dl from `ev`; sum_dl from `summary_ev` (the
+    same-locus merged table, merge_loci; defaults to ev) so one event seen by several sources counts once."""
     tef = _te_eff(ev)
     L = ev["L"]
     any50 = L >= 50
     W = int(w_bins) * BIN
-    masks = dict(te10=any50 & (tef >= 0.10),
-                 te80=(L >= dl_min) & (tef >= 0.80),
-                 te50=(L >= dl_min) & (tef >= 0.50),
-                 chim=any50 & (tef >= 0.10) & (tef < 0.80),
-                 nonte=(L >= dl_min) & (tef < 0.10),
-                 any50=any50)
-    cnt = {}
-    for k, m in masks.items():
-        b, _ = paint(ev, genome, m, W)
-        cnt[k] = np.bincount(b, minlength=genome.n).astype(float)[:genome.n]
-    V = ev if veto_ev is None else veto_ev
-    bv, _ = paint(V, genome, V["L"] >= 50, int(w_t3_bins) * BIN)
-    cnt["veto_any50"] = np.bincount(bv, minlength=genome.n).astype(float)[:genome.n]
-    t1 = cnt["te80"] > 0
-    chim = ~t1 & (cnt["chim"] > 0)
-    t2 = ~t1 & ~chim & (cnt["te10"] == 0) & (cnt["nonte"] > 0)
-    t3 = cnt["veto_any50"] == 0
+    masks = dict(te_min=(L >= dl_min) & (tef >= 0.80),
+                 te_broad=(L >= dl_min) & (tef >= 0.50),
+                 any_te_chim50=any50 & (tef >= 0.10),
+                 nonte_min=(L >= dl_min) & (tef < 0.10))
+    cnt = {k: _paint_any(ev, genome, m, W) for k, m in masks.items()}
+    cnt["any_sv50"] = _paint_any(ev, genome, any50, int(w_t3_bins) * BIN)
+    t1 = cnt["te_min"] > 0
+    chim = ~t1 & (cnt["any_te_chim50"] > 0)
+    t2 = ~t1 & ~chim & (cnt["nonte_min"] > 0)
+    t3 = cnt["any_sv50"] == 0
     tier = np.full(genome.n, "Unassigned", dtype=object)
     tier[t3] = "Tier3_Pure_SNP"
     tier[t2] = "Tier2_NonTE_PAV"
     tier[chim] = "Chimeric_PAV"
     tier[t1] = "Tier1_TE_PAV"
     if (t1 & t3).any() or (t2 & t3).any() or (chim & t3).any():
-        raise AssertionError("tier exclusivity violated (veto set must contain the tier event set)")
-    broad = cnt["te50"] > 0
+        raise AssertionError("tier exclusivity violated (W must not exceed W_t3)")
+    broad = cnt["te_broad"] > 0
     b, r = paint(ev, genome, any50, W)
     mx = np.zeros(genome.n)
     np.maximum.at(mx, b, L[r].astype(float))
-    sm = np.bincount(b, weights=L[r].astype(float), minlength=genome.n)[:genome.n]
+    S = ev if summary_ev is None else summary_ev
+    bs, rs = paint(S, genome, S["L"] >= 50, W)
+    sm = np.bincount(bs, weights=S["L"][rs].astype(float), minlength=genome.n)[:genome.n]
     return dict(tier=tier, tier1_broad=broad, max_dl=mx, sum_dl=sm, counts=cnt)

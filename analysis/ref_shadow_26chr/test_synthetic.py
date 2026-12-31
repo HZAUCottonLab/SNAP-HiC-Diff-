@@ -11,12 +11,18 @@ Test 5  miniature END-TO-END pipeline: rs_pipeline.py run as a subprocess on a g
         native 20 kb IS, cg:Z PAF with +/- strands, TE InDels and A01-only secondary lines, panEDTA GFFs + TElib,
         clusters.tsv, rearrangement tables, multi-ALT PAV VCF (real minimap2), mock CHK bridge inputs.  Asserts
         rc == 0, every expected output non-empty, SUCCESS.json telemetry, n_snp, 0-based SNP positions, Control A
-        denominator, native-grid CV, union veto counts; a second run with the SNP VCFs absent must fail in the
-        preflight without SUCCESS.json
+        denominator, native-grid CV (end mask, 60-vs-250 split counts via config), raw-union event counts, 2-50 kb
+        PAF InDels, minimap2 asm20 options; negative runs (SNP VCFs absent; one cworld IS absent) must fail in the
+        preflight, the second before the PAF scan, without SUCCESS.json
 Test 6  review regressions: single HC04_ prefix + preflight, empty interval sets / depth < 2, empty bootstrap /
         CV / shadow inputs (unestimable_low_signal), Gram == SVD at n_half = 14 for rank 1/2/3/full windows,
         canonical empty event tables, per-ALT PAV parsing with anchor trimming, minimap2 failure -> RuntimeError,
-        Tier-3 veto from the complete union, exact painting vs brute force
+        tiers from the raw event union, exact painting vs brute force
+Test 7  round-2 review regressions A1-A8: CI drawing with pt outside [lo, hi] (no errorbar), stale PASSED.json
+        removal + sample preflight before the PAF scan, zero-margin odds ratios, per-replicate bootstrap guards and
+        the 20 % finite rule, exactly tied s_2 == s_3 (Gram defers to SVD, |dR2| < 1e-12), in-chunk projection,
+        native-grid universe, all PAF InDels >= 50 bp + raw-union tiers + max-te locus merge, minimap2 options,
+        measured 1-core batched CV throughput (printed)
 """
 import hashlib
 import json
@@ -25,6 +31,7 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 
 import numpy as np
 
@@ -419,15 +426,12 @@ def test6():
         pass
     finally:
         E.MINIMAP2 = old
-    # 10c. Tier-3 veto from the complete union; 10d. exact painting
+    # 10c. tiers from the raw union (no dedup); 10d. exact painting
     gen = Genome({c: 50 * BIN for c in CHROMS})
     one = lambda s0, L: E._table(dict(chrom=[0], s=[s0], e=[s0 + L], L=[L], te=[0.9], kind=[0], source=[1]))
-    ev_dedup = one(5 * BIN + 100, 3000)
-    union = E.concat_events(ev_dedup, one(30 * BIN + 100, 3000))
-    t_def = E.bin_tiers(ev_dedup, gen)["tier"]
-    t_uni = E.bin_tiers(ev_dedup, gen, veto_ev=union)["tier"]
-    check(t_def[30] == "Tier3_Pure_SNP" and t_uni[30] == "Unassigned" and t_uni[5] == "Tier1_TE_PAV",
-          f"union veto {t_def[30]} {t_uni[30]} {t_uni[5]}")
+    t_uni = E.bin_tiers(E.concat_events(one(5 * BIN + 100, 3000), one(30 * BIN + 100, 3000)), gen)["tier"]
+    check(t_uni[30] == "Tier1_TE_PAV" and t_uni[5] == "Tier1_TE_PAV" and t_uni[20] == "Tier3_Pure_SNP",
+          f"raw-union tiers {t_uni[30]} {t_uni[5]} {t_uni[20]}")
     nb = 40
     S = rng.integers(0, nb * BIN, 400)
     Ln = rng.integers(1, 3 * BIN, 400)
@@ -442,11 +446,220 @@ def test6():
     RESULTS["test6"] = dict(status="pass", **res)
 
 
+# ============================================================================= Test 7 (round-2 review regressions)
+def test7():
+    import inspect
+    import rs_common as RC
+    import rs_figures as F
+    import rs_pipeline as RP
+    import rs_stats as RS
+    from rs_stats import UNEST, boot_ci, boot_ratio, gram_tie, half_stats, shadow_summary
+    rng = np.random.default_rng(7)
+    res = {}
+    tmpd = out_path("selftest", f"t7_{os.getpid()}", ".keep").parent
+    # ---- A1: CIs that do not bracket the point estimate render without errorbar's negative-yerr ValueError
+    t1 = []
+    for i, c in enumerate(["A01", "A02", "D01", "genome"]):
+        t1.append(dict(chrom=c, FDRlt0p05_shadow=0.5, FDRlt0p05_shadow_ci_lo=0.6 if i == 0 else 0.2,
+                       FDRlt0p05_shadow_ci_hi=0.9 if i == 0 else 0.7, R2gt0p30_shadow=0.8,
+                       R2gt0p30_shadow_ci_lo=0.1, R2gt0p30_shadow_ci_hi=0.7 if i == 1 else math.nan,
+                       FDRlt0p05_dR2_L=0.1, FDRlt0p05_dR2_own=0.05, ctrlA_pct_exact_of_fwd_median=97.0,
+                       ctrlB_pearson=0.9))
+    t2 = [dict(section="threshold_scan", set=f"R2>{x:.2f}", dR2_L=0.1, dR2_own=0.04, shadow=0.3,
+               shadow_ci_lo=0.35 if x == 0.1 else 0.1, shadow_ci_hi=0.5) for x in (0.1, 0.2, 0.3)]
+    t2 += [dict(section="split_half_cv", set=f"all|{m}|top{q}%", q=q / 100, delta_fwd_mean=0.4, delta_rev_mean=0.1)
+           for m in ("excess", "raw") for q in (20, 10)]
+    t3 = [dict(section="enrichment", set=s_, tier=tn, OR_vs_T3=1.5, OR_vs_T3_ci_lo=1.8 if tn == "Tier1_TE_PAV" else 0.9,
+               OR_vs_T3_ci_hi=2.5) for s_ in ("FDR<0.05", "R2>0.30")
+          for tn in ("Tier1_TE_PAV", "Chimeric_PAV", "Tier2_NonTE_PAV", "Tier1_broad_te50")]
+    t3 += [dict(section="tier_shadow", subgenome="All", set="FDR<0.05", tier=tn, shadow=0.7, shadow_ci_lo=0.75,
+                shadow_ci_hi=0.95) for tn in ("Tier1_TE_PAV", "Tier3_Pure_SNP")]
+    t3 += [dict(section="length_strata", set="FDR<0.05", tier="maxdL[50,200)", shadow=0.2)]
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots()
+    try:
+        ax.errorbar([0], [0.5], yerr=[[0.5 - 0.6], [0.9 - 0.5]])
+        res["errorbar_negative_yerr_raises"] = False
+    except ValueError:
+        res["errorbar_negative_yerr_raises"] = True
+    nci = F.ci_bars(ax, [0, 1, 2], [0.5, 0.5, 0.5], [0.6, math.nan, 0.8], [0.9, 0.7, 0.7], marker="o")
+    plt.close(fig)
+    check(nci == 1, f"ci_bars drew {nci} intervals (want 1: NaN and lo > hi skipped)")
+    info = F.make_all(tmpd, t1, t2, t3, [])
+    for k in ("fig1", "fig2", "fig3"):
+        for fn in info[k]["files"]:
+            check((tmpd / fn).is_file() and (tmpd / fn).stat().st_size > 0, f"A1 figure {fn} missing")
+    check("errorbar(" not in inspect.getsource(F), "rs_figures still calls errorbar")
+    res["A1"] = "pt < ci_lo rendered"
+    # ---- A2: stale PASSED.json removed at start; full sample preflight before the PAF scan
+    check(not out_path("selftest", "PASSED.json").exists(), "stale PASSED.json survived the self-test start")
+    src = inspect.getsource(RP.main)
+    i_pre, i_scan = src.index("preflight_samples(screen252)"), src.index("_scan_worker")
+    check(i_pre < i_scan and src.index("preflight_static()") < i_scan, "sample preflight runs after the PAF scan")
+    # ---- A3: zero-margin 2x2 tables -> NaN + unestimable_zero_margin; Haldane only with positive margins
+    for cells in ((0, 0, 5, 5), (5, 5, 0, 0), (0, 4, 0, 6), (3, 0, 4, 0)):
+        o, st = A.odds_ratio_status(*cells)
+        check(math.isnan(o) and st == A.ZERO_MARGIN, f"zero margin {cells} -> {o} {st}")
+    o, st = A.odds_ratio_status(0, 3, 5, 5)
+    check(st == "ok" and abs(o - (0.5 * 5.5) / (3.5 * 5.5)) < 1e-12, f"Haldane {o}")
+    o, st = A.odds_ratio_status(2, 3, 4, 5)
+    check(st == "ok" and abs(o - (2 * 5) / (3 * 4)) < 1e-12, "plain OR")
+    nU = 200
+    ins = np.zeros(nU, bool)
+    ins[:20] = True
+    tierl = np.array(["Tier3_Pure_SNP"] * 100 + ["Tier2_NonTE_PAV"] * 100, dtype=object)
+    blkU = np.arange(nU) // 10
+    en = A.enrichment(ins, tierl, blkU, dict(Tier1_TE_PAV=np.zeros(nU, bool), Tier2_NonTE_PAV=tierl == "Tier2_NonTE_PAV"),
+                      nboot=50)
+    e1 = en[0]
+    check(e1["status_vs_T3"] == A.ZERO_MARGIN and math.isnan(e1["OR_vs_T3"]) and math.isnan(e1["OR_vs_T3_ci"][0])
+          and math.isnan(e1["p_vs_T3"]) and math.isnan(e1["OR_vs_background"]), f"empty-tier enrichment {e1}")
+    check(en[1]["status_vs_T3"] == "ok" and np.isfinite(en[1]["OR_vs_T3"]) and en[1]["n_in"] == 0,
+          f"single zero cell with positive margins uses Haldane {en[1]}")
+    # ---- A4: per-replicate >= 10 resampled bins and dR2 > 0.005; >= 20 % finite replicates
+    sh = boot_ratio([0.1, 0.1, 0.004, 0.1], [0.05, 0.05, 0.0, 0.05], [10, 9, 20, 30])
+    check(np.isfinite(sh[0]) and np.isnan(sh[1]) and np.isnan(sh[2]) and abs(sh[3] - 0.5) < 1e-12, f"boot_ratio {sh}")
+    x = np.full(100, np.nan)
+    x[:19] = rng.normal(size=19)
+    ci, st, nf = boot_ci(x, 100)
+    check(math.isnan(ci[0]) and st == UNEST and nf == 19, "19 % finite -> NaN CI")
+    x[:20] = rng.normal(size=20)
+    ci, st, _ = boot_ci(x, 100)
+    check(np.isfinite(ci[0]) and st == "ok", "20 % finite -> CI")
+    check(RS.boot_min_finite(1000) == 200, "200 of B = 1000")
+    sel = np.arange(10)
+    blk2 = np.array([0] * 9 + [1])                          # replicate (0, 2) resamples 2 bins < 10
+    R = np.full(10, 0.6)
+    Z = np.zeros((5, 10))
+    ss = shadow_summary(R, R * 0.5, Z, Z, np.zeros(10), np.zeros(10), sel, blk2, 400, 11)
+    Cb, inv = A.block_counts(blk2, 400, np.random.default_rng(11))
+    want = float(np.mean(Cb[:, inv].sum(1) < 10))
+    check(abs(ss["shadow_boot_unestimable_frac"] - want) < 1e-12 and want > 0.1,
+          f"per-replicate n < 10 rule {ss['shadow_boot_unestimable_frac']} vs {want}")
+    check(ss["shadow_ci_status"] == "ok" and ss["status"] == "ok", f"75 % finite is enough {ss['status']}")
+    old = RS.BOOT_MIN_FINITE_FRAC
+    RS.BOOT_MIN_FINITE_FRAC = 0.9
+    try:
+        ss = shadow_summary(R, R * 0.5, Z, Z, np.zeros(10), np.zeros(10), sel, blk2, 400, 11)
+    finally:
+        RS.BOOT_MIN_FINITE_FRAC = old
+    check(ss["status"] == UNEST and math.isnan(ss["shadow_ci"][0]), "too few finite replicates -> unestimable")
+    # ---- A5: exactly tied s_2 == s_3 -> Gram path defers to the SVD; |dR2| < 1e-12; non-tied untouched
+    n14 = 14
+    Qe = design_basis(n14, np.array([0] * 7 + [1] * 7))
+    Ms, tied = [], []
+    for i in range(60):
+        U_, _ = np.linalg.qr(residualize(Qe, rng.normal(size=(n14, 4))))
+        V_, _ = np.linalg.qr(rng.normal(size=(30, 4)))
+        sv = [5.0, 3.0, 3.0, 1.0] if i % 2 == 0 else [5.0, 3.0, 2.0, 1.0]
+        Ms.append(U_ @ np.diag(sv) @ V_.T)
+        tied.append(i % 2 == 0)
+    tied = np.array(tied)
+    G = np.stack([M @ M.T for M in Ms])
+    w = np.linalg.eigh(0.5 * (G + np.transpose(G, (0, 2, 1))))[0][:, ::-1]
+    check(np.array_equal(gram_tie(w, 2), tied), "gram_tie detects exactly the tied windows")
+    Q, ke, nfb = bases_gram(project_gram(G, Qe), 2, lambda i: basis_svd(residualize(Qe, Ms[i]), 2))
+    check(nfb == int(tied.sum()), f"tied windows sent to the SVD fallback: {nfb} vs {int(tied.sum())}")
+    Y = residualize(Qe, rng.normal(size=(n14, len(Ms))))
+    rg = r2_obs(Q, Y, ke)
+    rs_ = np.array([((basis_svd(residualize(Qe, M), 2)[0].T @ Y[:, i]) ** 2).sum() / (Y[:, i] @ Y[:, i])
+                    for i, M in enumerate(Ms)])
+    dm = float(np.max(np.abs(rg - rs_)))
+    check(dm < 1e-12, f"tied-spectrum Gram vs SVD max |dR2| = {dm:.3e}")
+    res["A5_tied_max_dR2"] = dm
+    # ---- A8: in-chunk slicing + projection == projecting the full stack; CV universe must be pre-sliced
+    m29 = 29
+    Xr = [rng.binomial(2, 0.3, size=(m29, 40)).astype(float) for _ in range(23)]
+    Graw = np.stack([X @ X.T for X in Xr])
+    S = np.sort(rng.choice(m29, 14, replace=False))
+    QeS = design_basis(14, np.array([0] * 7 + [1] * 7))
+    fbS = lambda i: basis_svd(residualize(QeS, Xr[i][S]), 2)
+    Qa, ka, _ = bases_gram(project_gram(Graw[:, S][:, :, S], QeS), 2, fbS)
+    Qb, kb, _ = bases_gram(Graw, 2, fbS, chunk=5, Qe=QeS, S=S)
+    Ys = residualize(QeS, rng.normal(size=(14, 23)))
+    check(np.array_equal(ka, kb) and np.nanmax(np.abs(r2_obs(Qa, Ys, ka) - r2_obs(Qb, Ys, kb))) < 1e-12,
+          "chunked in-loop projection differs from the full-stack projection")
+    try:
+        YLn = np.ones((29, 5))
+        YLn[3, 2] = np.nan
+        A.cv_setup(np.zeros((5, 29, 29)), YLn, np.ones((29, 5)), np.arange(5), np.zeros(29), {})
+        raise AssertionError("cv_setup accepted a NaN (unsliced) CV universe")
+    except ValueError:
+        pass
+    finally:
+        A._CV.clear()
+    check(RC.N_SPLITS == 250 and RC.N_SPLITS_NATIVE == 60, f"splits {RC.N_SPLITS} / {RC.N_SPLITS_NATIVE}")
+    sig = inspect.signature(E.minimap2_te_frac).parameters["timeout"].default
+    msrc = inspect.getsource(E.minimap2_te_frac)
+    check(sig == 600 and '"asm20"' in msrc and '"--secondary=no"' in msrc, f"minimap2 timeout {sig}")
+    # measured 1-core batched CV throughput (one split = two half evaluations, as in cv_one)
+    nb_t = 6000
+    Xt = rng.binomial(2, 0.3, size=(nb_t, m29, 12)).astype(np.float64)
+    Gt = np.einsum("bij,bkj->bik", Xt, Xt)
+    YLt, YOt = rng.normal(size=(m29, nb_t)), rng.normal(size=(m29, nb_t))
+    st29 = np.array([0 if s_[0] == "L" else 1 for s_ in SAMPLES29])
+    sp = A.cv_splits(st29, n_splits=3)
+    fbt = lambda i, S_, Qe_: basis_svd(residualize(Qe_, Xt[i][S_]), 2)
+    t0 = time.time()
+    for a_, b_ in sp:
+        half_stats(Gt, YLt, YOt, st29, a_, 2, fbt)
+        half_stats(Gt, YLt, YOt, st29, b_, 2, fbt)
+    dt = time.time() - t0
+    rate = nb_t * len(sp) / dt
+    n_valid = 55000
+    work = n_valid * RC.N_SPLITS + 2 * n_valid * RC.N_SPLITS_NATIVE
+    est = work / (16 * rate)
+    res["A8_cv_throughput"] = dict(bins_x_splits_per_sec_1core=round(rate, 1), formal_work_bins_x_splits=work,
+                                   est_formal_cv_min_16core=round(est / 60, 2))
+    print(f"[A8] batched CV throughput {rate:.0f} bins*splits/s on 1 core; formal CV work {work:.3g} "
+          f"bins*splits -> ~{est / 60:.2f} min on 16 cores (N_valid = {n_valid})", flush=True)
+    # ---- A6: native-grid bins use the primary universe
+    nb6 = 100
+    j6 = np.array([10, 31, 50, 69, 70, 50, 50])
+    nbn6 = np.full(7, 100)
+    U6 = np.array([40, 41, 42, 43, 44, 45, 46])
+    base6 = np.ones(nb6, bool)
+    base6[45] = False
+    univ6 = np.ones(nb6, bool)
+    univ6[46] = False
+    YL6 = np.ones((29, nb6))
+    YO6 = np.ones((29, 7))
+    YO6[0, 2] = np.nan
+    keep6, end6 = RP.native_grid_mask(j6, nbn6, U6, base6, univ6, YL6, YO6)
+    check(list(keep6) == [False, True, False, True, False, False, False] and list(end6[:5]) ==
+          [True, False, False, False, True], f"native grid mask {keep6} {end6}")
+    # ---- A7: every PAF InDel >= 50 bp (incl. 2-50 kb); tiers from the raw union; merge keeps max te / dL
+    D = np.array([[1000, 1100], [5000, 10000], [20000, 50000], [100000, 160000], [200000, 200040]])
+    I = np.array([[300000, 3000, 0, 3000], [400000, 60, 0, 60], [500000, 30, 0, 30]])
+    pe = E.paf_sample_events("L001", {"A01": dict(D=D, I=I, gaps=[])}, {}, {})
+    check(sorted(pe["L"][pe["kind"] == 0].tolist()) == [100, 5000, 30000, 60000]
+          and sorted(pe["L"][pe["kind"] == 1].tolist()) == [60, 3000], f"PAF InDel length bands {pe['L']}")
+    gen = Genome({c: 60 * BIN for c in CHROMS})
+    ev = lambda s0, L, te: E._table(dict(chrom=[0], s=[s0], e=[s0 + L], L=[L], te=[te], kind=[0], source=[1]))
+    raw = E.concat_events(ev(10 * BIN + 100, 300, 0.0), ev(10 * BIN + 150, 300, 0.30),      # nonTE + chimeric
+                          ev(30 * BIN + 100, 300, 0.0), ev(30 * BIN + 120, 300, 0.95),      # nonTE + TE
+                          ev(45 * BIN + 100, 100, 0.95))                                   # short TE (< dL_min)
+    T = E.bin_tiers(raw, gen, w_bins=1, dl_min=200)["tier"]
+    check(T[10] == "Chimeric_PAV" and T[30] == "Tier1_TE_PAV" and T[45] == "Chimeric_PAV",
+          f"raw-union tiers {T[10]} {T[30]} {T[45]}")
+    check(T[20] == "Tier3_Pure_SNP" and T[14] == "Unassigned" and T[15] == "Unassigned" and T[16] == "Tier3_Pure_SNP",
+          f"Tier3 +-100 kb {T[14]} {T[15]} {T[16]} {T[20]}")
+    check(not hasattr(E, "drop_overlapping_source1"), "cross-source dedup still present")
+    mg = E.merge_loci(raw)
+    m10 = (mg["s"] < 11 * BIN) & (mg["e"] > 10 * BIN)
+    check(int(m10.sum()) == 1 and abs(mg["te"][m10][0] - 0.30) < 1e-12 and mg["L"][m10][0] == 300, "merge_loci te max")
+    m30 = (mg["s"] < 31 * BIN) & (mg["e"] > 30 * BIN)
+    check(int(m30.sum()) == 1 and abs(mg["te_max"][m30][0] - 0.95) < 1e-12, "merge_loci keeps te 0.95")
+    res["A7"] = dict(n_raw=E.n_events(raw), n_merged=E.n_events(mg))
+    RESULTS["test7"] = dict(status="pass", **res)
+
+
 # ============================================================================= Test 5 (miniature e2e pipeline)
 E2E_LEN = {"A01": 6_000_000, "D01": 5_000_000}
 E2E_MINUS = {"H1389", "H1405", "L129", "L289"}
 E2E_INS = {"A01": 2_500_123, "D01": 1_800_456}
 E2E_DEL = {"A01": 4_000_000, "D01": 3_000_000}
+E2E_BIGDEL = {"A01": 3_500_000, "D01": 2_200_000}
 E2E_EXTRA_L = ["L211", "L251", "L282"] + [f"L5{i:02d}" for i in range(40)]
 
 
@@ -543,6 +756,8 @@ def build_e2e(root, rng):
                     evs.append((E2E_INS[c], "I", 1500))
                 elif i % 3 == 1:
                     evs.append((E2E_DEL[c], "D", 1200))
+                if i % 5 == 2:                       # 2-50 kb band (previously skipped by the PAF extractor)
+                    evs.append((E2E_BIGDEL[c], "D", 5000))
                 cg, qlen = _cigar(tl, evs)
                 sd = "-" if s in E2E_MINUS else "+"
                 lines.append(paf(c, qlen, 0, qlen, sd, c, tl, 0, tl, cg))
@@ -610,7 +825,7 @@ def build_e2e(root, rng):
     X = np.array([read_cworld_20k(D["cworld"] / s / f"{s}__HC04_A01--is120001--nt0--ids64001--ss1--immean.insulation",
                                   nbA) for s in vcf_samples])
     np.savez(D["chk"] / "is301.npz", X=X, S=np.array(vcf_samples))
-    cfg = dict(CHROMS=ch, NPERM_SCREEN=50, NPERM_EVAL=100, NBOOT=100, N_SPLITS=20, CV_NBOOT=50,
+    cfg = dict(CHROMS=ch, NPERM_SCREEN=50, NPERM_EVAL=100, NBOOT=100, N_SPLITS=20, N_SPLITS_NATIVE=8, CV_NBOOT=50,
                BRIDGE_EXPECT=None, EXPECT_SCREEN=[14 + len(E2E_EXTRA_L), len(E2E_EXTRA_L), len(E2E_EXTRA_L) - 3],
                E2E_TEST=True, EXTRA_READ_ONLY=[str(I)],
                CWORLD=str(D["cworld"]), FEAT_TAD=str(D["tad"]), S1_CHAIN=str(D["chain"]),
@@ -651,6 +866,17 @@ def test5():
     check(pr.returncode != 0, "pipeline succeeded without SNP VCFs")
     check("preflight" in pr.stderr and "HC04_A01_impute.vcf.gz" in pr.stderr, f"preflight message: {pr.stderr[-600:]}")
     check(not (out / "SUCCESS.json").exists(), "SUCCESS.json written by a failed run")
+    # negative: one missing cworld IS of a screen sample must fail in the sample preflight, BEFORE the PAF scan
+    cw = Path(cfg["CWORLD"]) / "L500" / "L500__HC04_D01--is120001--nt0--ids64001--ss1--immean.insulation"
+    hid = cw.with_name(cw.name + f".hidden_{os.getpid()}")
+    os.replace(cw, hid)
+    try:
+        pr, out = _run_pipeline(root, cfg, "neg_is", timeout=300)
+    finally:
+        os.replace(hid, cw)
+    check(pr.returncode != 0 and "preflight" in pr.stderr and cw.name in pr.stderr, f"IS preflight: {pr.stderr[-600:]}")
+    check("[paf_scan]" not in pr.stdout and "[preflight_static]" in pr.stdout, "sample preflight ran after the PAF scan")
+    check(not (out / "SUCCESS.json").exists(), "SUCCESS.json written by a failed run")
     # positive run
     t = time.time()
     pr, out = _run_pipeline(root, cfg, "pos")
@@ -671,11 +897,18 @@ def test5():
     ev = summ["events"]
     check(ev["pav_vcf"]["n_multiallelic_records"] >= 2 and ev["pav_vcf"]["n_symbolic"] >= 1, f"PAV stats {ev}")
     check(ev["minimap2"]["status"] == "ok" and ev["minimap2"]["n_with_hits"] >= 1, f"minimap2 {ev['minimap2']}")
-    check(ev["n_events_veto_union"] >= ev["n_events"] and ev["n_paf_merged"] >= 2, f"event counts {ev}")
+    check(ev["n_events_raw_union"] >= ev["n_events"] and ev["n_paf_merged"] >= 2, f"event counts {ev}")
+    check(ev["minimap2"]["timeout_s"] == 600 and "asm20" in ev["minimap2"]["cmd"]
+          and "--secondary=no" in ev["minimap2"]["cmd"], f"minimap2 options {ev['minimap2']}")
+    check(ev["paf_len_hist"]["[2000,50001)"] >= 1, f"2-50 kb PAF InDels not extracted {ev['paf_len_hist']}")
     from rs_common import CANONICAL_GRIDS
+    check(summ["cv"]["n_splits"] == cfg["N_SPLITS"] and summ["cv"]["n_splits_native_grid"] == cfg["N_SPLITS_NATIVE"],
+          f"split counts {summ['cv']}")
     for g in CANONICAL_GRIDS:
         gi = summ["cv"]["native_grid"][g]
-        check(gi["n_native_bins_mapped"] > 100, f"native grid {g} {gi}")
+        check(gi["n_native_bins_mapped"] > 100 and gi["n_native_end_masked"] > 0 and gi["n_cv_bins"] > 10
+              and gi["n_splits"] == cfg["N_SPLITS_NATIVE"], f"native grid {g} {gi}")
+    check(set(tel.get("cv_throughput", {})) >= {"primary"} | set(CANONICAL_GRIDS), f"cv_throughput {tel}")
     hdr1 = open(out / "table1_26chr_summary.tsv").readline().rstrip("\n").split("\t")
     for k in ("ctrlA_n_fwd_mapped", "ctrlA_n_both_mapped", "ctrlA_pct_exact_of_fwd_median"):
         check(k in hdr1, f"table1 lacks {k}")
@@ -691,7 +924,8 @@ def test5():
             check(pe <= 100 * nbm / nf + 1e-6 and abs(pe - pb * nbm / nf) < 1e-3,
                   f"Control A denominator is not n_fwd_mapped: {r}")
     RESULTS["test5"] = dict(status="pass", build_sec=round(t_build, 1), pipeline_sec=round(t_run, 1),
-                            n_events=ev["n_events"], n_events_veto_union=ev["n_events_veto_union"],
+                            n_events=ev["n_events"], n_events_raw_union=ev["n_events_raw_union"],
+                            cv_throughput=tel.get("cv_throughput"),
                             native_grid=summ["cv"]["native_grid"], telemetry={k: tel.get(k) for k in (
                                 "self_maxrss_gb", "children_maxrss_gb", "peak_tree_pss_gb", "peak_tree_rss_sum_gb")},
                             workdir=str(root))
@@ -699,9 +933,12 @@ def test5():
 
 def main():
     t0 = time.time()
+    passed = out_path("selftest", "PASSED.json")
+    if passed.exists():                          # a run that fails midway must never leave an old PASSED.json
+        os.unlink(passed)
     fails = []
     for name, fn in (("test1", test1), ("test2", test2), ("test3", test3), ("test4", test4),
-                     ("test6", test6), ("test5", test5)):
+                     ("test6", test6), ("test7", test7), ("test5", test5)):
         t = time.time()
         try:
             fn()
@@ -713,8 +950,11 @@ def main():
             print(f"FAIL {name}: {e}\n{traceback.format_exc()}", flush=True)
     src = {f: hashlib.sha256(open(os.path.join(HERE, f), "rb").read()).hexdigest()
            for f in sorted(os.listdir(HERE)) if f.endswith(".py")}
+    sums = os.path.join(HERE, "SHA256SUMS")
+    sums_digest = hashlib.sha256(open(sums, "rb").read()).hexdigest() if os.path.exists(sums) else None
     rec = dict(status="pass" if not fails else "fail", failed=fails, results=RESULTS, wall_sec=round(time.time() - t0, 1),
-               source_sha256=src, numpy=np.__version__, time=time.strftime("%Y-%m-%d %H:%M:%S"))
+               source_sha256=src, sha256sums_digest=sums_digest, numpy=np.__version__,
+               time=time.strftime("%Y-%m-%d %H:%M:%S"))
     p = out_path("selftest", "PASSED.json" if not fails else f"FAILED_{os.getpid()}.json")
     tmp = str(p) + f".tmp.{os.getpid()}"
     with open(tmp, "w") as f:

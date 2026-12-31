@@ -70,40 +70,63 @@ def project_gram(G, Q):
     return A - (A @ Q) @ Q.T              # ... (I - QQ^T)
 
 
-def bases_gram(Gp, k, fallback=None, chunk=4096):
-    """Gp: (B, n, n) projected Grams.  Returns Q (B, n, k) zero-padded, k_eff (B,), n_fallback.
-    fallback(i) -> (q or None, rank) exact SVD for window i (required for ambiguous windows).
+TIE_REL = 1e-9
+
+
+def gram_tie(w, k):
+    """w: (B, >= k+1) eigenvalues in DESCENDING order.  True where the k-dim top subspace is not determined by
+    the Gram alone: rank >= k + 1 (lam_{k+1} decisive) and lam_k - lam_{k+1} <= 1e-9 * max(lam_1, 1)."""
+    w = np.asarray(w, float)
+    if w.shape[1] <= k:
+        return np.zeros(w.shape[0], bool)
+    lam1 = np.maximum(w[:, 0], 0)
+    nxt = w[:, k] >= REL_DECISIVE * lam1
+    return nxt & (lam1 > 0) & ((w[:, k - 1] - w[:, k]) <= TIE_REL * np.maximum(lam1, 1.0))
+
+
+def bases_gram(G, k, fallback=None, chunk=4096, Qe=None, S=None):
+    """Per-bin top-k local-genotype bases from Gram matrices.  Returns Q (B, n, k) zero-padded, k_eff (B,),
+    n_fallback (exact-SVD windows: rank-ambiguous or tied at the cut).
+
+    G: (B, m, m) Grams.  If Qe is given, G holds RAW Grams and each 4096-bin chunk is sliced to the sample
+    subset S (default all) and projected P G[S, S] P inside the chunk loop (peak buffer per chunk
+    ~ chunk * n^2 * 8 B * a few, < 15 MB at n = 15); otherwise G already holds projected Grams.
+    fallback(i) -> (q or None, rank) exact thin SVD of the residualised dosage window i.
 
     Rank cut-off consistency with the SVD path: lam_i = s_i^2 (negative round-off clipped to 0).
     The SVD keeps s_i > max(n, m) eps s_1; that threshold on lam is (max(n,m) eps)^2 lam_1 ~ 1e-26 lam_1,
     far below the absolute eigh error ~eps lam_1, so it cannot be evaluated on the Gram.  A window is
     therefore accepted on the Gram path only when lam_k >= REL_DECISIVE lam_1 (s_k/s_1 >= 1e-4, where the
-    two rules provably agree: rank >= k); every other window (rank < k, or s_k/s_1 in the unresolvable
-    band) goes to the exact thin SVD fallback.  The top-k eigenvectors equal the top-k left singular
-    vectors up to rotation inside the span, so R^2 agrees to ~eps/gap.  Tie case: if lam_k == lam_{k+1}
-    (exactly tied singular values at the cut) the k-dim subspace is not unique for EITHER method; both
-    return an arbitrary member and R^2 may differ.  Ties have measure zero for real dosage windows and
-    are not covered by the 1e-12 agreement test."""
-    B, n, _ = Gp.shape
+    two rules provably agree: rank >= k); every other window goes to the exact thin SVD fallback.
+    Spectral-gap ties: when rank >= k + 1 and lam_k - lam_{k+1} <= 1e-9 max(lam_1, 1) (gram_tie) the top-k
+    subspace is not determined by M M^T and eigh and SVD may return different rotations inside the tied
+    eigenspace; such windows also go to the SVD fallback, so the Gram path and the exact path always run the
+    SAME computation there (the 1e-12 agreement test includes exactly tied s_k = s_{k+1})."""
+    B = G.shape[0]
+    n = G.shape[1] if S is None else len(S)
     Qo = np.zeros((B, n, k))
     ke = np.zeros(B, np.int64)
     nfb = 0
+    kk = min(k, n)
     for c0 in range(0, B, chunk):
         sl = slice(c0, min(B, c0 + chunk))
-        G = Gp[sl]
-        G = 0.5 * (G + np.transpose(G, (0, 2, 1)))
-        w, v = np.linalg.eigh(G)
+        Gc = G[sl]
+        if S is not None:
+            Gc = Gc[:, S][:, :, S]
+        if Qe is not None:
+            Gc = project_gram(np.asarray(Gc, np.float64), Qe)
+        Gc = 0.5 * (Gc + np.transpose(Gc, (0, 2, 1)))
+        w, v = np.linalg.eigh(Gc)
+        del Gc
         w = np.maximum(w[:, ::-1], 0.0)          # lam = s^2 >= 0
         v = v[:, :, ::-1]
         lam1 = w[:, 0]
-        kk = min(k, n)
-        dec = np.ones(G.shape[0], bool)
-        rank_dec = np.zeros(G.shape[0], np.int64)
+        rank_dec = np.zeros(w.shape[0], np.int64)
         for i in range(kk):
             ok = w[:, i] >= REL_DECISIVE * np.maximum(lam1, 0)
             rank_dec += ok & (lam1 > 0)
-        # decisive iff the top-k eigenvalues all pass, and lam1 is clearly non-zero
-        dec = (rank_dec == kk) & (lam1 > 1e-9)
+        # decisive iff the top-k eigenvalues all pass, lam1 is clearly non-zero, and no tie at the cut
+        dec = (rank_dec == kk) & (lam1 > 1e-9) & ~gram_tie(w, kk)
         idx = np.arange(sl.start, sl.stop)
         good = idx[dec]
         Qo[good, :, :kk] = v[dec][:, :, :kk]
@@ -265,17 +288,41 @@ def pct(x, lo=2.5, hi=97.5):
 
 
 UNEST = "unestimable_low_signal"
+SHADOW_MIN_N, SHADOW_MIN_DR2 = 10, 0.005
 SHADOW_KEYS = ["n_bins", "n_blocks", "status", "real_L", "null_L", "real_own", "null_own", "dR2_L", "dR2_own",
                "dR2_L_mean", "dR2_own_mean", "shadow", "shadow_mean", "dR2_L_ci", "dR2_own_ci", "shadow_ci",
-               "shadow_boot_unestimable_frac", "diff_L_minus_own", "diff_ci", "p_boot_two_sided",
-               "p_flip_two_sided"]
+               "shadow_boot_unestimable_frac", "shadow_boot_n_finite", "shadow_ci_status", "diff_L_minus_own",
+               "diff_ci", "p_boot_two_sided", "p_flip_two_sided"]
+BOOT_MIN_FINITE_FRAC = 0.20       # >= 20 % finite replicates (200 of B = 1000) are required to emit a CI
+
+
+def boot_min_finite(nboot):
+    return int(math.ceil(BOOT_MIN_FINITE_FRAC * int(nboot)))
+
+
+def boot_ratio(dsel, dother, nres, min_n=10, min_dr2=0.005):
+    """Per-replicate shadow 1 - dother/dsel; NaN where the replicate holds < min_n resampled selected bins
+    (sum of block multiplicities) or its resampled selected-coordinate excess is <= min_dr2."""
+    dsel, dother, nres = (np.asarray(v, float) for v in (dsel, dother, nres))
+    ok = (nres >= min_n) & np.isfinite(dsel) & (dsel > min_dr2) & np.isfinite(dother)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(ok, 1 - dother / np.where(ok, dsel, 1), np.nan)
+
+
+def boot_ci(x, nboot):
+    """(percentile CI, status, n_finite): NaN CI + unestimable when fewer than 20 % replicates are finite."""
+    x = np.asarray(x, float)
+    nf = int(np.isfinite(x).sum())
+    if nf < max(1, boot_min_finite(nboot)):
+        return (math.nan, math.nan), "unestimable_low_signal", nf
+    return pct(x), "ok", nf
 
 
 def _empty_shadow(n):
     out = {k: math.nan for k in SHADOW_KEYS}
     for k in ("dR2_L_ci", "dR2_own_ci", "shadow_ci", "diff_ci"):
         out[k] = (math.nan, math.nan)
-    out.update(n_bins=int(n), n_blocks=0, status=UNEST)
+    out.update(n_bins=int(n), n_blocks=0, status=UNEST, shadow_ci_status=UNEST, shadow_boot_n_finite=0)
     return out
 
 
@@ -320,12 +367,15 @@ def shadow_summary(R2L, R2O, PL, PO, nbL, nbO, sel, blk, nboot, seed, nflip=1000
     mnl, mno = float(np.median(nbL[sel])), float(np.median(nbO[sel]))
     dl = wmedian(rl, W) - (out["null_L"] + wmedian(nbL[sel], W) - mnl)
     do = wmedian(ro, W) - (out["null_own"] + wmedian(nbO[sel], W) - mno)
-    shb = np.where(dl > 0.005, 1 - do / np.where(dl > 0.005, dl, 1), np.nan)
+    nres = W.sum(1)                                  # resampled selected bins per replicate
+    shb = boot_ratio(dl, do, nres, SHADOW_MIN_N, SHADOW_MIN_DR2)
     D = dl - do
     out["dR2_L_ci"] = pct(dl)
     out["dR2_own_ci"] = pct(do)
-    out["shadow_ci"] = pct(shb)
+    out["shadow_ci"], out["shadow_ci_status"], out["shadow_boot_n_finite"] = boot_ci(shb, nboot)
     out["shadow_boot_unestimable_frac"] = float(np.mean(~np.isfinite(shb)))
+    if out["shadow_ci_status"] != "ok":              # < 20 % finite replicates: the ratio is not stable
+        out["status"] = UNEST
     out["diff_ci"] = pct(D)
     out["p_boot_two_sided"] = float(min(1.0, 2 * (1 + min((D <= 0).sum(), (D >= 0).sum())) / (nboot + 1)))
     e = (rl - nbL[sel]) - (ro - nbO[sel])
@@ -359,10 +409,8 @@ def half_stats(G, YL, YO, strata, S, k, fallback=None):
     S = np.asarray(S)
     st = np.asarray(strata)[S]
     Qe = design_basis(len(S), st if len(np.unique(st)) > 1 else None)
-    Gs = G[:, S][:, :, S]
-    Gp = project_gram(Gs, Qe)
     fb = None if fallback is None else (lambda i: fallback(i, S, Qe))
-    Q, ke, nfb = bases_gram(Gp, k, fb)
+    Q, ke, nfb = bases_gram(G, k, fb, Qe=Qe, S=S)    # slice + project per 4096-bin chunk
     yl = residualize(Qe, YL[S])
     yo = residualize(Qe, YO[S])
     rl, ro = r2_obs(Q, yl, ke), r2_obs(Q, yo, ke)
@@ -396,8 +444,6 @@ def _delta(d_sel, d_other, n_sel):
         return math.nan, UNEST
     return 1 - d_other / d_sel, "ok"
 
-
-SHADOW_MIN_N, SHADOW_MIN_DR2 = 10, 0.005
 
 
 def directional(disc, val, q, mode, valid=None):

@@ -83,7 +83,7 @@ other path and every read-only root). Constants are in `rs_common.py` and are pa
 * Per chromosome shadow for FDR<0.05, Top10 % (genome-wide), Top10 % within chromosome, R² > 0.2, R² > 0.3;
   At vs Dt: Mann-Whitney on per-chromosome shadows, Wilcoxon on the 13 homoeolog pairs, pooled subgenome
   summaries.
-* CV: 250 stratified splits (A = 7 L + 7 H, B = 7 L + 8 H, seed 20261233), both directions (500
+* CV: 250 stratified splits on the L128 grid, 60 on each native grid (A = 7 L + 7 H, B = 7 L + 8 H, seed 20261233), both directions (500
   evaluations). Per half: L/H-adjusted R² and the exact within-stratum permutation expectation (closed
   form, no Monte Carlo); excess = R² − E. Forward selects the top q of discovery L128 excess, reverse the
   top q of discovery own excess (mode `excess`; mode `raw` uses raw R²), q ∈ {20, 10, 5, 2} %;
@@ -95,8 +95,8 @@ other path and every read-only root). Constants are in `rs_common.py` and are pa
 
 ## 4 Module 4 — TE bridge
 
-* Source 1: Stage-0 `clusters.tsv` (te_frac from Stage-0) + per-assembly PAF CIGAR D/I of 50–2000 bp or
-  > 50 kb + co-linear gaps 50 bp–100 kb, TE fraction from panEDTA2 GFF (L128 GFF for D, own GFF over the
+* Source 1: Stage-0 `clusters.tsv` (te_frac from Stage-0) + per-assembly PAF CIGAR D/I of every length
+  ≥ 50 bp + co-linear gaps 50 bp–100 kb, TE fraction from panEDTA2 GFF (L128 GFF for D, own GFF over the
   own interval for I; non-TE classes Simple_repeat, Low_complexity, Satellite, rRNA, tRNA excluded),
   merged across assemblies (D: overlap; I: junctions within 100 bp; te = carrier mean, te_max = max),
   minus events overlapping a Stage-0 cluster (±500 bp, size ratio 0.5–2).
@@ -163,8 +163,8 @@ telemetry, provenance), plus auxiliary TSV/JSON/NPZ.
   applies to point estimates and to every bootstrap resample.
 * PAV: per-ALT events after prefix/suffix anchor trimming; AF_a among called L samples (call rate ≥ 0.80,
   0.01 ≤ AF_a ≤ 0.99); inserted ALT cores ≥ 50 bp are deduplicated and classified by one minimap2 run
-  (`-t` = allocated threads, timeout 3600 s, no pool alive); zero hits = 0.0, any failure raises.
-* Tier-3 veto: complete union of Source-1 (clusters + merged PAF) and Source-2 (PAV) events before dedup.
+  (`-t 16 -x asm20 -c --secondary=no`, timeout 600 s, no pool alive); zero hits = 0.0, any failure raises.
+* Tiers: computed from the raw union (clusters + per-assembly PAF + PAV, no cross-source dedup; see §9 A7).
   Painting everywhere: b_lo = max(0, (s - W) // 20 kb), b_hi = min(nb - 1, (e + W - 1) // 20 kb).
 * Gates: no exception swallowing in bridge / tables / figures; the 11 expected outputs must exist and be
   non-empty, else non-zero exit and no SUCCESS.json (a stale one is deleted at start).
@@ -174,3 +174,26 @@ telemetry, provenance), plus auxiliary TSV/JSON/NPZ.
   limit of the Monte-Carlo mean); Monte-Carlo permutations are kept only for the screen FDR.
 * `RS_CONFIG` (JSON) may override input paths / chromosome list / resampling counts; used only by
   self-test 5 (2-chromosome end-to-end run).  The formal job runs under `env -i` without it.
+
+## 9 Revisions after the Round-2 review (v1.2, 2026-12-31)
+
+* A1 Figures: CI drawn with `ci_bars` (vlines only where lo ≤ hi are finite) + separate point plot; no
+  `errorbar` (a point outside its percentile CI no longer raises).
+* A2 Gates: the self-test deletes `selftest/PASSED.json` at start and writes it (with the SHA256SUMS digest)
+  only when every test passes.  All sample inputs (301 × 26 cworld IS, 30 × 26 native IS, 29 PAFs, GFFs) are
+  checked by `preflight_samples` before any PAF / VCF parsing.
+* A3 Odds ratios: any zero margin of the 2 × 2 table → OR / CI / P = NaN, status `unestimable_zero_margin`;
+  Haldane +0.5 only when all margins > 0.
+* A4 Bootstrap: a replicate is NaN unless n_resampled ≥ 10 and ΔR² denominator > 0.005; a CI is reported
+  only if ≥ 20 % of replicates are finite (≥ 200 of 1000), else NaN with `unestimable_low_signal`.
+* A5 Ties: a window with rank ≥ k + 1 and λ_k − λ_{k+1} ≤ 1e-9 · max(λ1, 1) is not decisive; it goes to the
+  thin-SVD fallback (screen and CV).
+* A6 Native grids: native bins must be > 30 bins from the native chromosome ends, Layer-0 clean, 29 / 29
+  finite and inside the screen252 universe (≥ 15 SNPs, valid screen IS) at the mapped L128 bin.
+* A7 Events: all PAF InDels ≥ 50 bp are extracted.  Tiers use the unmerged raw union: T1 = TE_min;
+  Chimeric = not TE_min and any event ≥ 50 bp with te ≥ 0.10; T2 = not TE_min, no TE/chimeric 50 bp event,
+  ≥ 1 non-TE event ≥ ΔL_min; T3 = no event ≥ 50 bp within ±100 kb.  Summary tables use `merge_loci`
+  (span union, te = max, ΔL = max).
+* A8 Cost: projection onto the L/H complement and slicing to valid bins happen inside the 4096-bin chunk
+  loop; CV uses 250 primary / 60 native-grid splits; throughput (bins · splits / s) is recorded in
+  SUCCESS.json `cv_throughput` and printed by self-test 7.

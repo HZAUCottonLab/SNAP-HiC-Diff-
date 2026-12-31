@@ -23,7 +23,8 @@ K_LOCAL = 2
 NPERM_SCREEN = 200
 NPERM_EVAL = 1000
 NBOOT = 1000
-N_SPLITS = 250
+N_SPLITS = 250           # split-half CV on the primary L128 grid (500 directional evaluations)
+N_SPLITS_NATIVE = 60     # per native grid (L021, H1389): 120 directional evaluations each
 SEED = 20261231
 SEED_BOOT = 20261232
 SEED_SPLIT = 20261233
@@ -99,8 +100,8 @@ E2E_TEST = False
 # Test 5 (miniature end-to-end pipeline); the formal job runs under `env -i` without it.
 _PATH_KEYS = {"CWORLD", "FEAT_TAD", "S1_CHAIN", "PAF_CACHE_RO", "LEGACY_JSON", "CHK", "META", "SNP_VCF_DIR",
               "STAGE0", "CLUSTERS", "REARR_LD", "INV_BED", "TRA_BED", "PAV_VCF", "TE_DIR", "TE_LIB", "L128_FAI"}
-_VALUE_KEYS = {"CHROMS", "NPERM_SCREEN", "NPERM_EVAL", "NBOOT", "N_SPLITS", "CV_NBOOT", "BRIDGE_EXPECT",
-               "EXPECT_SCREEN", "E2E_TEST"}
+_VALUE_KEYS = {"CHROMS", "NPERM_SCREEN", "NPERM_EVAL", "NBOOT", "N_SPLITS", "N_SPLITS_NATIVE", "CV_NBOOT",
+               "BRIDGE_EXPECT", "EXPECT_SCREEN", "E2E_TEST"}
 CONFIG_PATH = os.environ.get("RS_CONFIG")
 if CONFIG_PATH:
     import json as _json

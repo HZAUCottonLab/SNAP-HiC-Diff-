@@ -63,13 +63,20 @@ def write_report(out, summary, t1, t2, t3, t4, fig_info):
     L.append(f"- 原生网格样本量：{summary.get('cv', {}).get('native_grid')}。")
     L.append("- 分半 CV 的置换零模型用分层内置换下 R² 期望的精确闭式解（即 N_perm→∞ 的极限），向量化计算，"
              "没有蒙特卡洛噪声；选择与验证只用两半、两坐标都有效的 bin；选中 bin <10 或验证 ΔR² ≤0.005 记为 "
-             "unestimable_low_signal，点估计与块自助重抽样用同一规则。")
+             "unestimable_low_signal，点估计与块自助重抽样用同一规则（每个重抽样内按块重数计的选中 bin <10 或 ΔR² ≤0.005 "
+             "记 NaN；有限重抽样 <20% 时不给 CI）。主网格 L128 用 "
+             f"{summary.get('cv', {}).get('n_splits')} 次分半，两个原生网格各用 "
+             f"{summary.get('cv', {}).get('n_splits_native_grid')} 次。")
     L += ["", "## 4 TE 三层桥接（W ±100 kb，ΔL≥200）", ""]
     L.append(f"- 事件：{ {k: v for k, v in summary['events'].items() if not isinstance(v, dict)} }。")
+    L.append("- 分层掩码直接用全部事件的原始并集（clusters.tsv + 29 份 PAF 中全部 ≥50 bp InDel + PAV VCF ≥50 bp），"
+             "不做跨来源去重；事件计数与 sum_ΔL 用同位点合并表（te 与 ΔL 取成员最大值）。2×2 表任一边际为 0 时 OR、CI、P "
+             "记 NaN，状态 unestimable_zero_margin。")
     for r in t3:
         if r.get("section") == "enrichment" and r.get("set") == "FDR<0.05":
             L.append(f"- 富集 FDR<0.05 {r['tier']}：集合内 {r.get('n_in')}/{r.get('n_set')}，OR vs T3={_n(r.get('OR_vs_T3'))} "
-                     f"{_ci(r, 'OR_vs_T3_ci')}，P={_n(r.get('p_vs_T3'), 4)}；OR vs 背景={_n(r.get('OR_vs_background'))}。")
+                     f"{_ci(r, 'OR_vs_T3_ci')}，P={_n(r.get('p_vs_T3'), 4)}（{r.get('status_vs_T3')}）；"
+                     f"OR vs 背景={_n(r.get('OR_vs_background'))}（{r.get('status_vs_background')}）。")
     for r in t3:
         if r.get("section") == "tier_shadow" and r.get("subgenome") == "All" and r.get("set") in ("FDR<0.05", "R2>0.30"):
             L.append(f"- 分层影子 {r['set']} {r['tier']}：n={r.get('n_bins')}，影子={_n(r.get('shadow'))} {_ci(r, 'shadow_ci')}"

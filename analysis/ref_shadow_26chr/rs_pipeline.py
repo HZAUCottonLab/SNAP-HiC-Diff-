@@ -85,6 +85,17 @@ def preflight_samples(screen_samples):
     return True
 
 
+def native_grid_mask(j, nbn, U, base, universe, YL, YO_grid):
+    """Native-grid CV bins, same universe as the primary L128 grid.  j: native 20 kb bin index on the grid
+    assembly, nbn: that native chromosome's bin count, U: reverse-mapped global L128 bin, base: Layer-0 clean and
+    not L128-end-masked, universe: screen252 universe (>= 15 polymorphic SNPs, valid 252 L IS, finite R2),
+    YL (29, genome) / YO_grid (29, len(j)) paired IS.  Returns (keep, native_end)."""
+    j, nbn, U = (np.asarray(x, np.int64) for x in (j, nbn, U))
+    nat_end = (j <= C.END_MASK) | (j >= nbn - C.END_MASK)        # > 30 bins from the native chromosome ends
+    keep = (~nat_end & base[U] & universe[U] & np.isfinite(YL[:, U]).all(0) & np.isfinite(YO_grid).all(0))
+    return keep, nat_end
+
+
 # ============================================================================= telemetry
 def _proc_tree(root):
     kids = defaultdict(list)
@@ -409,13 +420,9 @@ def main():
     log("genome", genome.n, "bins")
     md = read_metadata()
 
-    # ---------------------------------------------------------------- 1 PAF scan
-    t = time.time()
-    with ctx.Pool(min(a.threads, 8)) as pool:
-        scans = dict(pool.map(_scan_worker, [(s, genome) for s in SAMPLES29], chunksize=1))
-    step("paf_scan", t)
-
-    # ---------------------------------------------------------------- 2 insulation
+    # ---------------------------------------------------------------- 0b full sample preflight (before ANY parsing)
+    # screen samples come from the SNP VCF header only (no body parsing); then every per-sample input
+    # (cworld 4 kb IS screen + 29 + L128 x CHROMS, native 20 kb IS 30 x CHROMS, TE GFF, 29 PAFs) must exist
     t = time.time()
     snp_samples = vcf_samples(CHROMS[0])
     for c in CHROMS[1:]:
@@ -434,6 +441,16 @@ def main():
     miss = [s for s in screen252 if s not in md]
     if miss:
         raise RuntimeError(f"missing metadata for {miss}")
+    step("preflight_samples", t)
+
+    # ---------------------------------------------------------------- 1 PAF scan
+    t = time.time()
+    with ctx.Pool(min(a.threads, 8)) as pool:
+        scans = dict(pool.map(_scan_worker, [(s, genome) for s in SAMPLES29], chunksize=1))
+    step("paf_scan", t)
+
+    # ---------------------------------------------------------------- 2 insulation
+    t = time.time()
     with ctx.Pool(a.threads) as pool:
         raw = dict(pool.map(_is_worker, [(s, genome.nb) for s in need], chunksize=4))
         nat = dict(pool.map(_native_worker, SAMPLES29 + [REF], chunksize=1))
@@ -478,18 +495,19 @@ def main():
             keep = (b >= 0) & (b < genome.nb[c])
             j, tt, b = j[keep], tt[keep], b[keep]
             grid_t[g][c] = (j, tt)
-            grid_meta[g][c] = b + genome.off[c]
+            grid_meta[g][c] = (b + genome.off[c], np.full(len(j), len(nat[g][c]), np.int64))
     _G.update(grid_t=grid_t, nat_det={s: {c: detrend(nat[s][c]) for c in CHROMS} for s in SAMPLES29})
     with ctx.Pool(min(a.threads, 8)) as pool:
         gv = dict(pool.map(_grid_worker, SAMPLES29, chunksize=1))
     _G.clear()
     GRID = {}
     for g in CANONICAL_GRIDS:
-        U = np.concatenate([grid_meta[g][c] for c in CHROMS])
+        U = np.concatenate([grid_meta[g][c][0] for c in CHROMS])
+        nbn = np.concatenate([grid_meta[g][c][1] for c in CHROMS])
         jl = np.concatenate([grid_t[g][c][0] for c in CHROMS])
         ci = np.concatenate([np.full(len(grid_t[g][c][0]), CHROM_INDEX[c]) for c in CHROMS])
         YOg = np.array([np.concatenate([gv[s][g][c] for c in CHROMS]) for s in SAMPLES29])
-        GRID[g] = dict(U=U, j=jl, chrom=ci, YO=YOg)
+        GRID[g] = dict(U=U, j=jl, nbn=nbn, chrom=ci, YO=YOg)
     del gv
     step("native_grid_inputs", t)
 
@@ -693,17 +711,22 @@ def main():
         subsets[f"grid_{g}_phase_aligned"] = np.nonzero(np.isfinite(qq) & (ph <= 2000))[0]
         subsets[f"grid_{g}_phase_offset"] = np.nonzero(np.isfinite(qq) & (ph > 8000))[0]
         del i
-    splits = A.cv_splits(STRATA29)
+    splits = A.cv_splits(STRATA29)                        # N_SPLITS (250) on the primary L128 grid
     rng = np.random.default_rng(SEED_SPLIT + 1)
     boot_ids = set(rng.choice(len(splits), min(25, len(splits)), replace=False).tolist())
+    splits_nat = splits[:min(C.N_SPLITS_NATIVE, len(splits))]   # N_SPLITS_NATIVE (60) per native grid
+    boot_nat = set(rng.choice(len(splits_nat), min(25, len(splits_nat)), replace=False).tolist())
+    # only valid bins are decomposed: Ucv = Layer-0-clean, 29/29-complete, screen-universe bins
     A.cv_setup(gram29, YL, YO, Ucv, STRATA29, subsets, fallback_X)
+    t_cv = time.time()
     with ctx.Pool(a.threads) as pool:
         outs = pool.map(A.cv_one, [(j, sp[0], sp[1], j in boot_ids) for j, sp in enumerate(splits)], chunksize=4)
+    cv_rate = dict(primary=dict(n_bins=int(len(Ucv)), n_splits=len(splits), sec=round(time.time() - t_cv, 1)))
     cv_rows = [r for o in outs for r in o[0]]
     cv_vecs = [v for o in outs for v in o[1]]
     cv_nfb = int(sum(o[2] for o in outs))
     cv_sum = A.summarize_cv(cv_rows)
-    cv_boot = A.cv_bootstrap(cv_vecs, blk[Ucv])
+    cv_boot = A.cv_bootstrap(cv_vecs, blk[Ucv], nboot=C.CV_NBOOT)
     del cv_vecs, outs
     for r in cv_sum:
         b = cv_boot.get(r["q"]) if (r["subset"] == "all" and r["mode"] == "excess") else None
@@ -717,21 +740,30 @@ def main():
     grid_cv, grid_info = [], {}
     for g in CANONICAL_GRIDS:
         G_ = GRID[g]
-        okg = base[G_["U"]] & np.isfinite(YL[:, G_["U"]]).all(0) & np.isfinite(G_["YO"]).all(0)
+        # same universe as the primary grid: (i) native bin > 30 bins from the native chromosome ends,
+        # (ii) mapped L128 bin Layer-0 clean (not end/lowmap/breakpoint) with 29/29 finite own + L128 IS,
+        # (iii) mapped L128 window in the screen252 universe (>= 15 polymorphic SNPs, valid 252 L IS, finite R2)
+        okg, nat_end = native_grid_mask(G_["j"], G_["nbn"], G_["U"], base, SCR["screen252"]["universe"], YL,
+                                        G_["YO"])
         Ug = G_["U"][okg]
         YLg, YOg = YL[:, Ug], G_["YO"][:, okg]
         blk_g = G_["chrom"][okg].astype(np.int64) * 100000 + G_["j"][okg] // C.BLOCK_BINS
-        grid_info[g] = dict(n_native_bins_mapped=int(len(G_["U"])), n_cv_bins=int(len(Ug)),
-                            n_distinct_L128_bins=int(len(np.unique(Ug))))
+        grid_info[g] = dict(n_native_bins_mapped=int(len(G_["U"])), n_native_end_masked=int(nat_end.sum()),
+                            n_not_in_screen_universe=int((~SCR["screen252"]["universe"][G_["U"]]).sum()),
+                            n_cv_bins=int(len(Ug)), n_distinct_L128_bins=int(len(np.unique(Ug))),
+                            n_splits=len(splits_nat))
         if len(Ug) < 10:
             grid_info[g]["status"] = "unestimable_low_signal"
             continue
         A.cv_setup(gram29, YLg, YOg, Ug, STRATA29, OrderedDict(all=np.arange(len(Ug))), fallback_X,
                    y_cols=np.arange(len(Ug)))
+        t_g = time.time()
         with ctx.Pool(a.threads) as pool:
-            og = pool.map(A.cv_one, [(j, sp[0], sp[1], j in boot_ids) for j, sp in enumerate(splits)], chunksize=4)
+            og = pool.map(A.cv_one, [(j, sp[0], sp[1], j in boot_nat) for j, sp in enumerate(splits_nat)],
+                          chunksize=2)
+        cv_rate[g] = dict(n_bins=int(len(Ug)), n_splits=len(splits_nat), sec=round(time.time() - t_g, 1))
         rows_g = [r for o in og for r in o[0]]
-        bg = A.cv_bootstrap([v for o in og for v in o[1]], blk_g)
+        bg = A.cv_bootstrap([v for o in og for v in o[1]], blk_g, nboot=C.CV_NBOOT)
         cv_nfb += int(sum(o[2] for o in og))
         del og
         for r in A.summarize_cv(rows_g):
@@ -744,6 +776,9 @@ def main():
             grid_cv.append(rr)
     A._CV.clear()
     del GRID
+    for v in cv_rate.values():
+        v["bins_x_splits_per_sec"] = round(v["n_bins"] * v["n_splits"] / max(v["sec"], 1e-3), 1)
+    tele["cv_throughput"] = cv_rate
     t2.extend(grid_cv)
     write_tsv(OUT / "cv_split_evaluations.tsv", cv_rows)
     step("split_half_cv", t)
@@ -768,11 +803,10 @@ def main():
                                                             gaps=scans[s]["chrom"][c]["gaps"]) for c in CHROMS})
                                              for s in SAMPLES29], chunksize=1))
     _G.clear()
-    paf_m = E.merge_events(list(pev.values()))
+    paf_raw = E.concat_events(*pev.values())      # unmerged per-assembly PAF events (tier masks)
+    paf_m = E.merge_events(list(pev.values()))    # cross-assembly merge (te_max = max; counts only)
     del pev
     clu = E.load_clusters()
-    keep = E.drop_overlapping_source1(paf_m, clu)
-    S1 = E.concat_events(clu, E.subset_events(paf_m, keep))
     pav, seqs, pav_st = E.parse_pav_vcf()
     te_ref = E.load_te_intervals(REF, lib)
     te = np.full(E.n_events(pav), np.nan)
@@ -785,21 +819,23 @@ def main():
     mi = (pav["kind"] == 1) & (pav["seq_id"] >= 0)
     te[mi] = frac[pav["seq_id"][mi]]
     pav["te"], pav["te_max"] = te, te.copy()
-    keep2 = E.drop_overlapping_source1(pav, S1)
-    S2 = E.subset_events(pav, keep2)
-    EV = E.concat_events(S1, S2)
-    # Tier-3 veto: the complete union of qualifying Source-1 + Source-2 events BEFORE any dedup
-    EV_union = E.concat_events(clu, paf_m, pav)
-    ev_stats = dict(n_clusters=E.n_events(clu), n_paf_merged=E.n_events(paf_m), n_paf_kept=int(keep.sum()),
-                    n_pav_filtered=E.n_events(pav), n_pav_kept=int(keep2.sum()), n_events=E.n_events(EV),
-                    n_events_veto_union=E.n_events(EV_union), pav_vcf=pav_st, minimap2=mm_info,
-                    te_unknown_frac=float(np.mean(~np.isfinite(EV["te"]))) if E.n_events(EV) else math.nan)
+    # tier masks: the raw union of EVERY qualifying event, no cross-source dedup (a Chimeric/TE record next to
+    # a nonTE record can never be dropped); counts / sum_dL: same-locus merge with te = max, dL = max
+    EV_raw = E.concat_events(clu, paf_raw, pav)
+    EV = E.merge_loci(E.concat_events(clu, paf_m, pav))
+    del paf_raw
+    ev_stats = dict(n_clusters=E.n_events(clu), n_paf_merged=E.n_events(paf_m), n_pav_filtered=E.n_events(pav),
+                    n_events=E.n_events(EV), n_events_raw_union=E.n_events(EV_raw), pav_vcf=pav_st, minimap2=mm_info,
+                    te_unknown_frac=float(np.mean(~np.isfinite(EV["te"]))) if E.n_events(EV) else math.nan,
+                    paf_len_hist={f"[{lo},{hi})": int(((EV_raw["source"] == E.SRC_PAF) & (EV_raw["L"] >= lo)
+                                                      & (EV_raw["L"] < hi)).sum())
+                                  for lo, hi in ((50, 2000), (2000, 50001), (50001, 1 << 62))})
     log("events", {k: v for k, v in ev_stats.items() if not isinstance(v, dict)})
     TIERS = OrderedDict()
     for wn, wb in (("W100kb", 5), ("W20kb", 1)):
         for dl in (200, 50):
-            TIERS[f"{wn}_dL{dl}"] = E.bin_tiers(EV, genome, w_bins=wb, dl_min=dl, veto_ev=EV_union)
-    del EV_union
+            TIERS[f"{wn}_dL{dl}"] = E.bin_tiers(EV_raw, genome, w_bins=wb, dl_min=dl, summary_ev=EV)
+    del EV_raw
     PT = TIERS["W100kb_dL200"]
     multi = np.zeros(genome.n)
     secd = np.zeros(genome.n)
@@ -954,7 +990,8 @@ def main():
                         r2gt030=int(len(SETS[k]["R2>0.30"])), n_fallback=v["n_fallback"], q_monotone=v["q_monotone"])
                 for k, v in SCR.items()},
         cohorts={k: v.info for k, v in CE.items()}, snp=snp_stats, events=ev_stats, bridge=bridge,
-        cv=dict(n_splits=len(splits), n_evals=2 * len(splits), n_fallback=cv_nfb, n_universe=int(len(Ucv)),
+        cv=dict(n_splits=len(splits), n_evals=2 * len(splits), n_splits_native_grid=len(splits_nat),
+                n_fallback=cv_nfb, n_universe=int(len(Ucv)),
                 subsets={k: int(len(v)) for k, v in subsets.items()}, boot=cv_boot, native_grid=grid_info,
                 null="exact closed-form within-stratum permutation expectation (N_perm -> infinity limit)"),
         subgenome_tests=sub_rows,

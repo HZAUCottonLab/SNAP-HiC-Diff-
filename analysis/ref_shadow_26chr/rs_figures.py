@@ -45,6 +45,22 @@ def _f(x):
     return x
 
 
+def ci_bars(ax, x, y, lo, hi, color="k", lw=0.6, marker=None, ms=3):
+    """Draw [lo, hi] intervals as vertical segments and (optionally) point estimates separately.
+    Percentile block-bootstrap CIs of nonlinear statistics need not bracket the full-sample point (pt < lo or
+    pt > hi is legitimate), so errorbar's yerr = [pt - lo, hi - pt] could be negative and raise; segments
+    are drawn only where lo <= hi are both finite.  Returns the number of intervals drawn."""
+    x, y, lo, hi = (np.asarray(v, float) for v in (x, y, lo, hi))
+    ok = np.isfinite(lo) & np.isfinite(hi) & (lo <= hi)
+    if ok.any():
+        ax.vlines(x[ok], lo[ok], hi[ok], colors=color, lw=lw)
+    if marker is not None:
+        f = np.isfinite(y)
+        if f.any():
+            ax.plot(x[f], y[f], marker, ms=ms, color=color, ls="none")
+    return int(ok.sum())
+
+
 def _save(fig, out, name):
     paths = []
     for ext in ("png", "pdf"):
@@ -66,8 +82,7 @@ def fig1(out, t1, perchrom):
         hi = np.array([_f(r.get(f"{key}_shadow_ci_hi")) for r in rows])
         xx = x + (k - 0.5) * 0.36
         ax[0].bar(xx, np.nan_to_num(y), 0.34, color=col, label=lab)
-        ok = np.isfinite(y) & np.isfinite(lo) & np.isfinite(hi)
-        ax[0].errorbar(xx[ok], y[ok], yerr=[y[ok] - lo[ok], hi[ok] - y[ok]], fmt="none", ecolor="k", lw=0.6)
+        ci_bars(ax[0], xx, y, lo, hi, lw=0.6)
         for xi in xx[~np.isfinite(y)]:
             ax[0].text(xi, 0.02, "n.e.", rotation=90, fontsize=5, ha="center")
     ax[0].axhline(0, color="k", lw=0.5)
@@ -107,8 +122,7 @@ def fig2(out, t2):
     y = np.array([_f(r.get("shadow")) for r in sc])
     lo = np.array([_f(r.get("shadow_ci_lo")) for r in sc])
     hi = np.array([_f(r.get("shadow_ci_hi")) for r in sc])
-    ok = np.isfinite(y) & np.isfinite(lo) & np.isfinite(hi)
-    ax[1].errorbar(x[ok], y[ok], yerr=[y[ok] - lo[ok], hi[ok] - y[ok]], fmt="o", ms=3, color=OI["black"], lw=0.7)
+    ci_bars(ax[1], x, y, lo, hi, color=OI["black"], lw=0.7, marker="o", ms=3)
     ax[1].axhline(0, color="k", lw=0.5)
     ax[1].set_xticks(x, lab, rotation=90, fontsize=5)
     ax[1].set_ylabel("Shadow (95% block CI)")
@@ -150,8 +164,7 @@ def fig3(out, t3):
         y, lo, hi = map(np.array, (y, lo, hi))
         xx = np.arange(len(sets)) + (k - 1.5) * w
         ax[0].bar(xx, np.nan_to_num(y), w, color=col, label=tn)
-        ok = np.isfinite(y) & np.isfinite(lo) & np.isfinite(hi)
-        ax[0].errorbar(xx[ok], y[ok], yerr=[y[ok] - lo[ok], hi[ok] - y[ok]], fmt="none", ecolor="k", lw=0.5)
+        ci_bars(ax[0], xx, y, lo, hi, lw=0.5)
     ax[0].axhline(1, color="k", lw=0.5)
     ax[0].set_xticks(np.arange(len(sets)), sets, rotation=45)
     ax[0].set_ylabel("Odds ratio vs Tier3 (pure SNP)")
@@ -168,8 +181,7 @@ def fig3(out, t3):
         y, lo, hi = map(np.array, (y, lo, hi))
         xx = np.arange(len(order)) + (k - 0.5) * 0.38
         ax[1].bar(xx, np.nan_to_num(y), 0.36, color=col, label=s)
-        ok = np.isfinite(y) & np.isfinite(lo) & np.isfinite(hi)
-        ax[1].errorbar(xx[ok], y[ok], yerr=[y[ok] - lo[ok], hi[ok] - y[ok]], fmt="none", ecolor="k", lw=0.5)
+        ci_bars(ax[1], xx, y, lo, hi, lw=0.5)
     ax[1].axhline(0, color="k", lw=0.5)
     ax[1].set_xticks(np.arange(len(order)), [o.replace("_", "\n", 1) for o in order], fontsize=5)
     ax[1].set_ylabel("Shadow")

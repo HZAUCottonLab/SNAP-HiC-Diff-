@@ -11,9 +11,9 @@ import scipy.stats
 from rs_common import expand_ranges, paint_bins
 from rs_common import (BIN, BLOCK_BINS, BP_FLANK_BINS, K_LOCAL, K_SCREEN, MAP_MIN_FRAC, MIN_SNP_SCREEN, NBOOT,
                        NPERM_EVAL, SEED, SEED_BOOT, SEED_SPLIT, WIN)
-from rs_stats import UNEST, cv_valid_mask
+from rs_stats import SHADOW_MIN_DR2, SHADOW_MIN_N, UNEST, boot_ci, boot_ratio, cv_valid_mask
 from rs_stats import (REL_DECISIVE, basis_svd, bases_gram, block_counts, design_basis, directional, empirical_q,
-                      exact_perm_expect, half_stats, make_perms, pct, project_gram, r2_obs, r2_perm, residualize,
+                      exact_perm_expect, gram_tie, half_stats, make_perms, pct, project_gram, r2_obs, r2_perm, residualize,
                       shadow_summary, stratified_splits, wmedian)
 
 
@@ -105,10 +105,12 @@ def screen_chrom(Gs, lo, hi, Y, ok, Q0, perms, k=K_SCREEN, min_snp=MIN_SNP_SCREE
             continue
         Gp = project_gram(Gw[None], Q0)[0]
         Gp = 0.5 * (Gp + Gp.T)
-        w, v = scipy.linalg.eigh(Gp, subset_by_index=[n - k, n - 1])
+        kx = min(k + 1, n)                    # one extra eigenvalue for the spectral-gap tie test
+        w, v = scipy.linalg.eigh(Gp, subset_by_index=[n - kx, n - 1])
         w, v = w[::-1], v[:, ::-1]
-        if w[0] > 1e-9 and (w >= REL_DECISIVE * w[0]).all():
-            q, _ = np.linalg.qr(v)
+        wk = w[:k]
+        if wk[0] > 1e-9 and (wk >= REL_DECISIVE * wk[0]).all() and not gram_tie(w[None], k)[0]:
+            q, _ = np.linalg.qr(v[:, :k])
             Qs[i] = q
             ke[i] = k
         else:
@@ -184,14 +186,12 @@ def eval_cohort(G29, YL, YO, U, sidx, strata, adjust, stratified, k=K_LOCAL, npe
     nfb = 0
     for c0 in range(0, len(U), chunk):
         b = U[c0:c0 + chunk]
-        Gp = project_gram(G29[b][:, sidx][:, :, sidx], Qe)
-
         def fb(i, b=b):
             if fallback_X is None:
                 return None, 0
             M = residualize(Qe, fallback_X(int(b[i]), sidx).T.astype(np.float64))
             return basis_svd(M, k)
-        q, kk, nf = bases_gram(Gp, k, fb)
+        q, kk, nf = bases_gram(G29[b], k, fb, Qe=Qe, S=sidx)
         Q[c0:c0 + len(b)], ke[c0:c0 + len(b)] = q, kk
         nfb += nf
     keep = ke > 0
@@ -311,6 +311,8 @@ def cv_setup(G29, YL, YO, U, strata, subsets, fallback_X=None, y_cols=None):
     (default U; the native-grid check passes already-paired (29, len(U)) arrays with y_cols=None and
     YL/YO indexed by position via y_cols=np.arange(len(U)))."""
     yc = U if y_cols is None else y_cols
+    if not (np.isfinite(YL[:, yc]).all() and np.isfinite(YO[:, yc]).all()):
+        raise ValueError("cv_setup: CV universe must be pre-sliced to valid (29/29 finite) bins")
     _CV.update(G=G29[U], YL=YL[:, yc], YO=YO[:, yc], strata=np.asarray(strata), subsets=subsets,
                fallback_X=fallback_X, U=U)
 
@@ -356,8 +358,9 @@ def cv_splits(strata, n_splits=None, seed=SEED_SPLIT):
 
 def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
     """Block bootstrap of mean asym over the stored split-evaluations (selection fixed).
-    Same unestimable rule as the point estimates: a direction with < 10 selected bins, or whose
-    re-weighted validated selected-coordinate excess is <= 0.005, is NaN in that resample."""
+    Same unestimable rule as the point estimates, applied per replicate: a direction whose resample holds
+    < 10 selected bins (sum of block multiplicities), or whose re-weighted validated selected-coordinate excess
+    is <= 0.005, is NaN in that resample; a CI needs >= 20 % finite replicates (else NaN, unestimable)."""
     out = {}
     blk = np.asarray(blk)
     if len(blk) == 0 or not vecs:
@@ -369,11 +372,10 @@ def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
     nanb = np.full(nboot, np.nan)
 
     def one(sel, a, b):
-        if len(sel) < 10:
+        if len(sel) < SHADOW_MIN_N:
             return nanb
-        da, db = wmedian(a[sel], W[:, sel]), wmedian(b[sel], W[:, sel])
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.where(da > 0.005, 1 - db / np.where(da > 0.005, da, 1), np.nan)
+        Ws = W[:, sel]
+        return boot_ratio(wmedian(a[sel], Ws), wmedian(b[sel], Ws), Ws.sum(1), SHADOW_MIN_N, SHADOW_MIN_DR2)
 
     for q in CV_QS:
         V = [v for v in vecs if v["q"] == q]
@@ -391,9 +393,12 @@ def cv_bootstrap(vecs, blk, nboot=200, seed=SEED_BOOT):
             warnings.simplefilter("ignore", RuntimeWarning)      # all-NaN columns -> NaN
             m = np.nanmean(A, axis=0)
         fin = np.isfinite(m[2])
-        out[q] = dict(delta_fwd_ci=pct(m[0]), delta_rev_ci=pct(m[1]), asym_ci=pct(m[2]), n_evals=len(V),
-                      nboot=int(nboot), boot_unestimable_frac=float(np.mean(~fin)),
-                      status="ok" if fin.any() else UNEST)
+        cf, sf, _ = boot_ci(m[0], nboot)
+        cr, sr, _ = boot_ci(m[1], nboot)
+        ca, sa, na = boot_ci(m[2], nboot)
+        out[q] = dict(delta_fwd_ci=cf, delta_rev_ci=cr, asym_ci=ca, n_evals=len(V), nboot=int(nboot),
+                      boot_unestimable_frac=float(np.mean(~fin)), boot_n_finite=na,
+                      status="ok" if (sf == "ok" and sr == "ok" and sa == "ok") else UNEST)
     return out
 
 
@@ -424,20 +429,44 @@ TIER_ORDER = ["Tier1_TE_PAV", "Chimeric_PAV", "Tier2_NonTE_PAV", "Tier3_Pure_SNP
 LEN_STRATA = [(50, 200), (200, 1000), (1000, 5000), (5000, math.inf)]
 
 
-def odds_ratio(a, b, c, d):
-    """(a/b)/(c/d) with Haldane 0.5 correction when any cell is 0."""
+ZERO_MARGIN = "unestimable_zero_margin"
+
+
+def odds_ratio_status(a, b, c, d):
+    """(a/b)/(c/d) for the 2x2 table [[a, b], [c, d]] -> (OR, status).
+    Any zero margin (a + b, c + d, a + c, b + d) means one row or column is empty: OR = NaN,
+    status 'unestimable_zero_margin' (Haldane +0.5 would fabricate an estimate from an empty set).
+    Haldane-Anscombe +0.5 is applied only when all margins are > 0 and some single cell is 0."""
+    a, b, c, d = (float(x) for x in (a, b, c, d))
+    if min(a + b, c + d, a + c, b + d) <= 0:
+        return math.nan, ZERO_MARGIN
     if min(a, b, c, d) == 0:
         a, b, c, d = a + .5, b + .5, c + .5, d + .5
-    return (a * d) / (b * c)
+    return (a * d) / (b * c), "ok"
+
+
+def odds_ratio(a, b, c, d):
+    return odds_ratio_status(a, b, c, d)[0]
+
+
+def _boot_p(x):
+    """Two-sided bootstrap P for log OR = 0 over the finite replicates (NaN if none)."""
+    lx = np.log(np.asarray(x, float)[np.isfinite(x)])
+    if len(lx) == 0:
+        return math.nan
+    return float(min(1, 2 * (1 + min((lx <= 0).sum(), (lx >= 0).sum())) / (len(lx) + 1)))
 
 
 def enrichment(in_set, tier, blk, tiers, nboot=NBOOT, seed=SEED_BOOT):
-    """in_set: bool over the evaluation universe; tier: labels over the same; blk: 1 Mb block ids."""
+    """in_set: bool over the evaluation universe; tier: labels over the same; blk: 1 Mb block ids.
+    A zero-margin table gives OR, CI and P = NaN with status 'unestimable_zero_margin' (point estimate and
+    each bootstrap replicate alike)."""
     rng = np.random.default_rng(seed)
     C, inv = block_counts(blk, nboot, rng)
     nb = C.shape[1]
     t3 = tier == "Tier3_Pure_SNP"
     res = []
+    nan2 = (math.nan, math.nan)
 
     def cnt(mask):
         return np.bincount(inv, weights=mask.astype(float), minlength=nb)
@@ -448,17 +477,25 @@ def enrichment(in_set, tier, blk, tiers, nboot=NBOOT, seed=SEED_BOOT):
         r = dict(tier=name, n_tier=int(m.sum()), n_in=int((m & in_set).sum()), n_set=int(in_set.sum()),
                  n_universe=int(len(in_set)))
         r["frac_of_set"] = r["n_in"] / max(1, r["n_set"])
-        r["OR_vs_background"] = odds_ratio(a.sum(), b.sum(), c.sum(), d.sum())
-        r["OR_vs_T3"] = odds_ratio(a.sum(), b.sum(), base["t3_in"].sum(), base["t3_out"].sum()) \
-            if name != "Tier3_Pure_SNP" else 1.0
-        bb = np.array([odds_ratio(*(C[i] @ x for x in (a, b, c, d))) for i in range(nboot)])
-        bt = np.array([odds_ratio(*(C[i] @ x for x in (a, b, base["t3_in"], base["t3_out"]))) for i in range(nboot)])
-        r["OR_vs_background_ci"] = pct(bb)
-        r["OR_vs_T3_ci"] = pct(bt) if name != "Tier3_Pure_SNP" else (1.0, 1.0)
-        lb, lt = np.log(bb), np.log(bt)
-        r["p_vs_background"] = float(min(1, 2 * (1 + min((lb <= 0).sum(), (lb >= 0).sum())) / (nboot + 1)))
-        r["p_vs_T3"] = float(min(1, 2 * (1 + min((lt <= 0).sum(), (lt >= 0).sum())) / (nboot + 1))) \
-            if name != "Tier3_Pure_SNP" else 1.0
+        r["OR_vs_background"], r["status_vs_background"] = odds_ratio_status(a.sum(), b.sum(), c.sum(), d.sum())
+        if name != "Tier3_Pure_SNP":
+            r["OR_vs_T3"], r["status_vs_T3"] = odds_ratio_status(a.sum(), b.sum(), base["t3_in"].sum(),
+                                                                 base["t3_out"].sum())
+        else:
+            r["OR_vs_T3"], r["status_vs_T3"] = 1.0, "reference"
+        if nb and r["status_vs_background"] == "ok":
+            bb = np.array([odds_ratio(*(C[i] @ x for x in (a, b, c, d))) for i in range(nboot)])
+            r["OR_vs_background_ci"], r["p_vs_background"] = pct(bb), _boot_p(bb)
+        else:
+            r["OR_vs_background_ci"], r["p_vs_background"] = nan2, math.nan
+        if name == "Tier3_Pure_SNP":
+            r["OR_vs_T3_ci"], r["p_vs_T3"] = (1.0, 1.0), 1.0
+        elif nb and r["status_vs_T3"] == "ok":
+            bt = np.array([odds_ratio(*(C[i] @ x for x in (a, b, base["t3_in"], base["t3_out"])))
+                           for i in range(nboot)])
+            r["OR_vs_T3_ci"], r["p_vs_T3"] = pct(bt), _boot_p(bt)
+        else:
+            r["OR_vs_T3_ci"], r["p_vs_T3"] = nan2, math.nan
         res.append(r)
     return res
 
