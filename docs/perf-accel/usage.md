@@ -1,4 +1,29 @@
-# 新数据使用带状绝缘分数后端
+# 新数据：打开全部快速版
+
+默认仍是原程序（`reference`），不改配置就不会用到快速版。新数据要用快速版，在运行所用的配置（`config/config.yaml`，或覆盖它的那份配置）中设置下面四处：
+
+```yaml
+outdir: "新的输出目录"          # 必须是新目录，不能沿用原程序或旧版本写过的目录
+
+gap_qc: {backend: fast}          # 去掉行首的 # 即可
+sliding_window: {backend: fast}  # 去掉行首的 # 即可
+
+meltron:
+  cworld_is:
+    backend: banded              # 去掉行首的 # 即可；这一节的其他行保持不变
+```
+
+启动之前：
+
+1. 确认没有别的流程在用这个输出目录。一个输出目录只给一个流程用。
+2. 加 `-n` 试运行。目标包含这些步骤时，计划里应当出现规则 `compute_gap_qc_fast`，滑动窗口的命令应当调用 `sliding_window_fast.py`，绝缘分数的命令应当调用 `compute_is_banded.py`。看到 `compute_gap_qc.py`、`sliding_window.py` 或 CWorld 的 Perl 程序作为主程序，说明开关没有生效。
+3. 新的染色体、分辨率或物种，先拿少量样本用两种后端各跑一遍，在计算节点上用 `scripts/compare_numeric_outputs.py` 比较，再全量运行。
+
+三个开关互不依赖，分别验证过：绝缘分数在第一轮，缺口质控和滑动窗口在第二轮。三个同时打开的完整流程还没有跑过；第一次使用时请留意日志。实际比较过的数据只有 HC04_A01（4 kb）。
+
+下面两部分分别说明绝缘分数，以及缺口质控和滑动窗口。
+
+# 绝缘分数的带状后端
 
 带状后端默认关闭。不改配置时，流程仍用 CWorld 的 Perl 程序。
 
@@ -27,7 +52,7 @@
 
 ## 打开
 
-在 `config/config.yaml` 中去掉这两行的 `#`，并把 `outdir` 指向新的输出目录：
+在 `config/config.yaml` 中去掉这两行的 `#`，并把 `outdir` 指向新的输出目录（连同绝缘分数一起打开，见本页开头）：
 
 ```yaml
 gap_qc: {backend: fast}
