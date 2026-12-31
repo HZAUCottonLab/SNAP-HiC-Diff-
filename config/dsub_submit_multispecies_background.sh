@@ -65,7 +65,13 @@ jobs=""
 [[ "$mode" == --test ]] || jobs="$("$python" -B "$root/scripts/multispecies_background.py" jobs "$run")"
 if [[ "$mode" != --dry-run ]]; then
     command -v dsub > /dev/null || { echo "dsub is not on PATH" >&2; exit 1; }
-    "$python" -B "$root/scripts/multispecies_background.py" prepare "$run"
+    # Further parts of the test may go into the folder of the first ones, if it holds the code of this commit.
+    if [[ "$mode" == --test && -d "$out/logs/dsub" && -z "$(git -C "$root" status --porcelain)" &&
+        "$(git -C "$out/code" rev-parse HEAD)" == "$(git -C "$root" rev-parse HEAD)" ]]; then
+        echo "[INFO] using $out"
+    else
+        "$python" -B "$root/scripts/multispecies_background.py" prepare "$run"
+    fi
 fi
 if [[ "$mode" == --test ]]; then
     script="$out/code/config/dsub_submit_multispecies_background.sh"
