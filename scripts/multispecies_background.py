@@ -182,7 +182,10 @@ def load(name):
     """Settings of a run of the plan and its groups, in the order of the manifest."""
     plan = yaml.safe_load(PLAN.read_text())
     run = {**pilot.load_plan()[0], **{k: v for k, v in plan.items() if k != "runs"}, **plan["runs"][name]}
-    return run, make_groups(run, read_manifest(ROOT / run["manifest"], run.get("assemblies")))
+    rows, left_out = read_manifest(ROOT / run["manifest"], run.get("assemblies")), set(run.get("leave_out", []))
+    if not left_out <= {row["pair_id"] for row in rows}:
+        raise ValueError(f"{name}: leave_out names pairs that are not in {run['manifest']}")
+    return run, make_groups(run, [row for row in rows if row["pair_id"] not in left_out])
 
 
 def make_groups(run, rows):

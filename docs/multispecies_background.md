@@ -18,6 +18,8 @@
 
 格式有 `cool`、`mcool`、`hic`、`pairs`（4DN）、`validpairs`（HiC-Pro）和 `finished`。`cool` 和 `mcool` 的路径可以写 `{chrom}`，表示每条染色体一个文件。`finished` 只用于棉花：直接链接已完成的 A 阶段和 B 阶段结果，不重算。
 
+文本格式（`pairs`、`validpairs`）导入时先过滤：两端 MAPQ 都不低于 10，与棉花相同；`validpairs` 还按 HiC-Pro 的规则去重，即排好序的文件里两端位置都相同的相邻行只留一行。已经过滤或去重的文件不受影响。没有 MAPQ 列或没有排序的文件会报错。读入、因 MAPQ 去掉和去重的行数写在 `import/重复.json` 的 `text_filter` 里。`cool`、`mcool`、`hic` 里没有这些信息，不能补做。
+
 纯数字的染色体名在本流程写出的文件里加 `chr` 前缀，因为后面的步骤会把 `1` 读成整数。
 
 以下情况直接报错：没有能整除 4 kb 的分辨率（例如只有 5 kb 和 10 kb；不插值）；染色体长度与 `chrom_sizes` 不符；深度低于目标；两行对同一重复的说法不一致；重复是合并样本。
@@ -32,6 +34,32 @@ config/dsub_submit_multispecies_background.sh --submit first_scope          # �
 
 提交前要先把改动提交到 git，输出目录不能已经存在。每个重复一个作业，每一对一个作业，然后是 `final` 和 `report`；前面的作业成功，后面的才开始。
 
+## 第二批
+
+`second_scope` 的清单是 `config/multispecies_pairs_second.tsv`：第一批的全部行，加 6 对新数据。
+
+| 配对 | 基因组版本 | 计算的染色体 | 长度（Mb） | `independence_group` |
+|---|---|---|---|---|
+| `Arabidopsis_WT_bio1_vs_bio2` | TAIR10 | 全部 5 条 | 119.1 | `Arabidopsis_WT_GSE160412` |
+| `mESC_Bonev_bio1_vs_bio2` | mm10 | chr12 | 120.1 | `mouse_ES_NPC_Bonev` |
+| `NPC_Bonev_bio1_vs_bio3` | mm10 | chr12 | 120.1 | `mouse_ES_NPC_Bonev` |
+| `mESC_F123_Kubo_bio1_vs_bio2` | mm10 | chr12 | 120.1 | `mouse_F123` |
+| `mouse_P0_heart_bio2_vs_bio3` | mm10 | chr12 | 120.1 | `mouse_P0_heart` |
+| `H1_DE_bio1_vs_bio2` | hg38 | chr12 | 133.3 | `H1` |
+
+- 染色体按长度选，接近 HC04_A01 的 119.5 Mb。人类沿用第一批的 chr12。
+- `independence_group` 按材料定：同一细胞系或同一来源的材料算一组，实验室不同但细胞系也不同的不合并。Bonev 的干细胞和神经前体细胞来自同一研究，是否同一细胞系没有核实，所以保守地合成一组。
+- 两个人类 `.mcool` 配对不能用 `finished` 复用，这个格式只支持棉花；放进来就要重算。
+- `leave_out` 列出这次不算的配对。8 对都算最坏 52 核时，加第一批的 22 核时超过 60 的总上限；去掉 3 对后是 37 核时。先去掉两对第一批已经算过的人类数据，再去掉 F123：它的一个重复每 Mb 只有 138.0 K 个 cis 接触，MAPQ 过滤后可能低于目标。
+
+拟南芥每个尺度的窗口总数与 HC04_A01 接近（w25 为 5,949 比 5,974，w125 为 1,182 比 1,193），但分在 5 条染色体上，最短的 4 号染色体在 w125 只有 184 个。染色体末端被截短的窗口（不短于半个窗口）因此从 2 到 3 个增加到 10 到 15 个，在 w125 占 1.2%。窗口过滤的百分位在每条染色体内部计算，所以每条染色体各去掉约 10%，短染色体的阈值由较少的窗口决定。
+
+先用一个重复检验真实导入，两个文件都下载完以后运行：
+
+```bash
+config/dsub_submit_multispecies_background.sh --sample import_test Arabidopsis_WT_bio1
+```
+
 ## 时间上限、环境和重投
 
 | 作业 | 核 | 上限（秒） | 依据 |
@@ -41,7 +69,7 @@ config/dsub_submit_multispecies_background.sh --submit first_scope          # �
 | `final` | 8 | 3600 | 同上 |
 | `report` | 8 | 1800 | 同上 |
 
-第一批最坏 22.0 核时；每多一对，最坏多 5.0 核时。每核 5 GB 内存，所以 `sample` 的内存上限是 10 GB；`.hic` 和 pairs 的真实大文件没有测过。
+第一批最坏 22.0 核时；每多一对，最坏多 5.0 核时。每核 5 GB 内存，所以 `sample` 的内存上限是 10 GB；`.hic` 和 pairs 的真实大文件没有测过；最大的 pairs 文件有 28 GB，2700 秒可能不够，要按 `import_test` 的实测速度重新定。
 
 每个作业用 `env -i` 开始，只保留脚本里列出的变量，所以 `hictk` 和 joblib 的工作进程也不受登录环境影响。
 

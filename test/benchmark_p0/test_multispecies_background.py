@@ -51,6 +51,42 @@ def test_the_first_scope_has_the_registered_pairs():
     assert len(ms.load("cotton_only")[1]) == 1
 
 
+def test_the_second_scope_adds_pairs_of_the_same_density_and_length():
+    import multispecies_background as ms
+    run, groups = ms.load("second_scope")
+    assert [(g.species, g.assembly, len(g.pairs)) for g in groups] == [
+        ("cotton", "HC04", 21), ("arabidopsis", "TAIR10", 1), ("mouse", "mm10", 3), ("human", "hg38", 1)]
+    everything = ms.read_manifest(REPO / run["manifest"])
+    first = ms.read_manifest(REPO / "config/multispecies_pairs.tsv")
+    assert everything[:len(first)] == first and len(everything) == len(first) + 6
+    assert set(run["leave_out"]) < {row["pair_id"] for row in everything}
+    plant, mouse, human = groups[1:]
+    assert plant.chroms == ["chr1", "chr2", "chr3", "chr4", "chr5"] and list(plant.source_sizes) == list("12345")
+    assert (plant.target, mouse.target, human.target) == (15_559_899, 355_939_047, 403_312_127)
+    for group in groups:
+        assert group.target / sum(group.sizes.values()) == pytest.approx(3e8 / 2_297_180_987, rel=1e-7)
+        assert 119e6 < sum(group.lengths.values()) < 134e6
+    # Mouse stem cells and the progenitors made from them by the same laboratory are scored without each other.
+    assert [p["unit"] for p in mouse.pairs] == ["mouse_ES_NPC_Bonev", "mouse_ES_NPC_Bonev", "mouse_P0_heart"]
+    assert [g.assembly for g in ms.load("import_test")[1]] == ["TAIR10"]
+
+
+def test_short_chromosomes_give_windows_at_every_scale():
+    import compute_gap_qc_fast as gap
+    import multispecies_background as ms
+    count = {}
+    for group in ms.load("second_scope")[1][1:]:
+        for size in (25, 125):
+            found = {}
+            for chrom, length in group.lengths.items():
+                starts = np.arange(0, length, 4000)
+                found[chrom] = gap.windows(starts, np.minimum(starts + 4000, length), 4000, size * 4000, size * 800)
+                assert found[chrom][-1][1] == length        # the last windows are cut off at the chromosome end
+            count[group.assembly, size] = [len(windows) for windows in found.values()]
+    assert (sum(count["TAIR10", 25]), sum(count["TAIR10", 125])) == (5949, 1182) and min(count["TAIR10", 125]) == 184
+    assert (count["mm10", 25], count["mm10", 125]) == ([6005], [1199])
+
+
 @pytest.mark.parametrize("change, problem", [
     (dict(pair_id="p1"), "pair_id occurs twice"), (dict(sample_b="c"), "two replicates"),
     (dict(format_a="bam"), "unknown format"), (dict(chroms="chr1"), "must be the same"),

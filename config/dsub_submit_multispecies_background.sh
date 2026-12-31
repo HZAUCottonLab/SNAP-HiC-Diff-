@@ -5,6 +5,8 @@
 #                   comparisons with drop10_h1410 and of the backends, and one real replicate. All parts took about
 #                   2 core-hours; their limits add up to 4.5.
 #                   PART is one of unit, synthetic, cotton_only, backends and sample; without it all of them
+#   --sample RUN NAME  one replicate of a run, in the folder of the run, which is created if needed. For runs that test
+#                   an import; the folder of a full run must not exist before --submit
 #   --submit RUN    after the review: create the output folder and submit one job per replicate, one per pair,
 #                   and the jobs final and report
 #   --resubmit RUN SECONDS JOB...  after a failure: submit these jobs again with this time limit, and with their usual
@@ -18,6 +20,7 @@ python="$(awk '$1 == "snaphic:" {print $2}' "$root/config/hc04_a01_d300m.yaml")/
 mode="${1:-}" run="${2:-}"
 case "$mode $#" in
     "--dry-run 2" | "--submit 2") ;;
+    "--sample 3") ;;
     "--test "*) run=sample_test parts=" ${*:2} " ;;
     "--resubmit "[4-9] | "--resubmit "[1-9][0-9]*)
         seconds="$3" again=" ${*:4} "
@@ -38,7 +41,7 @@ case "$mode $#" in
         wait $! || other=$?
         tail -n 25 "$root/../logs/existing_tests.log"
         exit "$other" ;;
-    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
+    *) echo "Usage: $0 --dry-run RUN | --test [PART...] | --sample RUN NAME | --submit RUN | --resubmit RUN SECONDS JOB..." >&2; exit 2 ;;
 esac
 
 # CPU and time limit of each kind of job. Limits hold for up to 150 Mb per pair; see docs/multispecies_background.md.
@@ -86,10 +89,12 @@ if [[ "$mode" == --resubmit ]]; then
     for name in "${@:4}"; do
         cut -f 2 "$out/logs/dsub/submitted.tsv" | grep -qxF -- "$name" || { echo "no job $name in $out" >&2; exit 2; }
     done
+elif [[ "$mode" == --sample ]] && ! cut -f 1,2 <<< "$jobs" | grep -qxF -- "sample"$'\t'"$3"; then
+    echo "no sample $3 in $run" >&2; exit 2
 elif [[ "$mode" != --dry-run ]]; then
     command -v dsub > /dev/null || { echo "dsub is not on PATH" >&2; exit 1; }
-    # Further parts of the test may go into the folder of the first ones, if it holds the code of this commit.
-    if [[ "$mode" == --test && -d "$out/logs/dsub" && -z "$(git -C "$root" status --porcelain)" &&
+    # Further parts of a test may go into the folder of the first ones, if it holds the code of this commit.
+    if [[ "$mode" != --submit && -d "$out/logs/dsub" && -z "$(git -C "$root" status --porcelain)" &&
         "$(git -C "$out/code" rev-parse HEAD)" == "$(git -C "$root" rev-parse HEAD)" ]]; then
         echo "[INFO] using $out"
     else
@@ -105,6 +110,10 @@ if [[ "$mode" == --test ]]; then
         [[ "$name" != sample ]] || command="$(stage sample HFFc6_bio1)"
         submit "test_$name" "$cores" "$time" "" "$command"
     done
+    exit
+fi
+if [[ "$mode" == --sample ]]; then
+    submit "sample_$3" "${cpu[sample]}" "${limit[sample]}" "" "$(stage sample "$3")"
     exit
 fi
 declare -A sample_job=()

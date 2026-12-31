@@ -15,5 +15,13 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_3
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_4
     manifest: config/multispecies_pairs.tsv
+  second_scope:                    # the first scope and six more pairs, less those that exceed the core-hours
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_second_scope
+    manifest: config/multispecies_pairs_second.tsv
+    leave_out: [HFFc6_bio1_vs_bio2, HCT116_RAD21_UT_bio1_vs_bio2, mESC_F123_Kubo_bio1_vs_bio2]
+  import_test:                     # first real import of a text file, whole Arabidopsis genome
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_import
+    manifest: config/multispecies_pairs_second.tsv
+    assemblies: [TAIR10]
