@@ -344,9 +344,11 @@ def planned_rules(settings, stage, name, targets):
     return command, run, env, rules
 
 
-def snakemake(settings, stage, name, targets):
+def snakemake(settings, stage, name, targets, allowed=()):
+    """Build the targets; with ``allowed``, Snakemake itself runs no rule besides those."""
     command, run, env, _ = planned_rules(settings, stage, name, targets)
-    subprocess.run([*command, "--", *map(str, targets)], cwd=run, env=env, check=True)
+    limit = ["--allowed-rules", *sorted(allowed)] if allowed else []
+    subprocess.run([*command, *limit, "--", *map(str, targets)], cwd=run, env=env, check=True)
 
 
 def read_pair(path, pair):
@@ -364,10 +366,10 @@ def write_pools(settings, pairs):
                     pool_file(out, scale))
 
 
-def final(settings, pairs, rows):
+def final(settings, pairs, rows, allowed=()):
     out = Path(settings["outdir"])
     write_pools(settings, pairs)
-    snakemake(settings, "final", "final", [union_file(out, pair) for pair in pairs])
+    snakemake(settings, "final", "final", [union_file(out, pair) for pair in pairs], allowed)
     from summarize_hc04_a01 import summarize
     summarize(settings, pairs)
 

@@ -3,7 +3,7 @@
 # `exclusions` lists tables with the columns accession, reason, evidence and decision_date.
 runs:
   positive_control:            # nothing excluded: must give the files of the finished run again
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_clean_pool_positive_control
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_clean_pool_positive_control_r2
     exclusions: []
   drop10:
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10
@@ -11,9 +11,10 @@ runs:
   drop10_h1410:
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10_h1410
     exclusions: [config/hc04_a01_excluded_pairs.tsv, config/hc04_a01_excluded_h1410.tsv]
-  size_control:                # scores the pairs of drop10 against pools without 10 random accessions
+  size_control:                # scores the pairs of drop10, each against 21 random background pairs
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/hc04_a01_d300m_drop10_size_control
     exclusions: [config/hc04_a01_excluded_pairs.tsv]
-# One draw per seed, taken in this order. A draw removes as many accessions as drop10 does.
+# One draw per seed, taken in this order. A seed orders the 32 accessions; each scored pair skips its own and drops
+# the first 10, as many as drop10 does, so that 21 background pairs are left.
 size_control_seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 size_control_scales: [w25, w50]

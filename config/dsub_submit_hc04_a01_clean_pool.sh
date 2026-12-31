@@ -2,9 +2,10 @@
 # Submit the repeats of stage C without some accessions (scripts/hc04_a01_rerun.py).
 #   --dry-run   print every dsub command with placeholder job ids; writes nothing and needs no scheduler
 #   --test      create the folder of the positive control; submit one job with the unit tests and the control
-#   --submit    after the review: create the folders of the real runs and submit them; needs a passed control
-# A new folder must not exist yet. Every job has a hard time limit (dsub -T, seconds), so all of them together
-# cannot take more than 10 allocated core-hours.
+#   --submit    after the review: create the folders of the real runs and submit them; needs a test job
+#               that passed at the commit checked out here
+# A new folder must not exist yet. Every job has a hard time limit (dsub -T, seconds), so all of them together,
+# with the test job that already ran, cannot take more than 10 allocated core-hours.
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -29,11 +30,14 @@ case "$mode" in
         wait $! || tests=$?
         tail -n 40 "$root/../logs/pytest.log"
         echo "[INFO] exit codes: tests $tests, positive control $control"
-        exit $((tests || control)) ;;
+        ((tests == 0 && control == 0)) || exit 1
+        "$python" -B scripts/hc04_a01_rerun.py mark-passed
+        exit ;;
     *) echo "Usage: $0 --dry-run | --test | --submit" >&2; exit 2 ;;
 esac
 
 placeholder=10000000 core_seconds=0
+used=$((4 * 189))     # the first test job, 43884292
 # submit RUN NAME CPU SECONDS DEPENDENCY COMMAND...  sets job_id; the job logs into the folder of RUN
 submit() {
     local out name="$2" message
@@ -62,16 +66,12 @@ prepare() {
 
 if [[ "$mode" != --submit ]]; then
     [[ "$mode" == --dry-run ]] || prepare positive_control
-    submit positive_control clean_pool_test 4 900 "" \
+    submit positive_control clean_pool_test 4 600 "" \
         "bash $(outdir positive_control)/code/config/dsub_submit_hc04_a01_clean_pool.sh --on-node"
 fi
 if [[ "$mode" != --test ]]; then
-    if [[ "$mode" == --submit ]]; then
-        control="$(outdir positive_control)/summary/positive_control.tsv"
-        [[ -f "$control" ]] && ! grep -qv -e $'\tTrue$' -e $'^result\t' "$control" \
-            || { echo "The positive control has not passed: $control" >&2; exit 1; }
-        prepare drop10 drop10_h1410 size_control
-    fi
+    # Refuses unless the test job left its success marker for this commit.
+    [[ "$mode" == --dry-run ]] || prepare drop10 drop10_h1410 size_control
     # Stage C used 5.4 of its 16 cores on average, so 8 cores are allocated for the same 16 Snakemake slots.
     needed=""
     for run in drop10 drop10_h1410; do
@@ -79,8 +79,10 @@ if [[ "$mode" != --test ]]; then
         needed+="$job_id=SUCCEEDED&&"
     done
     submit size_control size_control 8 1500 "" "$(rerun size_control size-control --cores 8 --max-seconds 1200)"
-    submit size_control compare 1 600 "$needed$job_id=SUCCEEDED" "$(rerun size_control compare)"
+    # ENDED: the draws finished before a kill at the time limit are used as well.
+    submit size_control compare 1 600 "$needed$job_id=ENDED" "$(rerun size_control compare)"
 fi
 if [[ "$mode" == --dry-run ]]; then
-    awk -v s="$core_seconds" 'BEGIN {printf "# at most %.2f allocated core-hours, limit 10\n", s / 3600}'
+    awk -v s="$core_seconds" -v u="$used" \
+        'BEGIN {printf "# at most %.2f allocated core-hours with the %.2f already used, limit 10\n", (s + u) / 3600, u / 3600}'
 fi

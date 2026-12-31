@@ -1,5 +1,6 @@
 """Synthetic checks for the repeats of stage C without some accessions. No scheduler, no git, no real matrices."""
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import re
@@ -132,6 +133,18 @@ def test_a_folder_link_or_a_changed_source_stops_the_job(linked):
             (source / "depth_table.tsv").write_text("changed")
 
 
+def test_a_failed_job_still_checks_the_source(linked):
+    _, rerun, settings, _, source, _, _ = linked
+    with pytest.raises(ZeroDivisionError):
+        with rerun.guarded(settings, source):
+            1 / 0
+    with pytest.raises(RuntimeError, match="source files") as caught:
+        with rerun.guarded(settings, source):
+            (source / "depth_table.tsv").write_text("changed")
+            1 / 0
+    assert isinstance(caught.value.__context__, ZeroDivisionError)
+
+
 def test_an_existing_folder_is_refused(tmp_path, monkeypatch):
     import hc04_a01_rerun as rerun
     runs = yaml.safe_load(rerun.RUNS.read_text())
@@ -139,6 +152,8 @@ def test_an_existing_folder_is_refused(tmp_path, monkeypatch):
         run["outdir"] = str(tmp_path / name)
     (tmp_path / "runs.yaml").write_text(yaml.safe_dump(runs))
     monkeypatch.setattr(rerun, "RUNS", tmp_path / "runs.yaml")
+    monkeypatch.setattr(rerun, "require_passed", lambda commit: None)
+    monkeypatch.setattr(rerun.pilot, "git", lambda *command: "abc")
     (tmp_path / "drop10_h1410").mkdir()
     with pytest.raises(FileExistsError, match="drop10_h1410"):
         rerun.prepare(["drop10", "drop10_h1410"])
@@ -168,7 +183,7 @@ def test_the_size_control_scores_like_the_program_on_a_reduced_pool(tmp_path):
         pilot.write_table(pd.concat([pilot.read_pair(pilot.pair_file(tmp_path, scale, p), p) for p in chosen]), path)
         return path
     pool(pairs, pilot.pool_file(tmp_path, scale))
-    query, removed = pairs[1], frozenset(p["unit"] for p in pairs[3:])
+    query, removed = pairs[1], [p["unit"] for p in pairs[3:]]
     subprocess.run([sys.executable, "-B", REPO / "scripts/compute_knn_empirical_pvalue.py", "--comparison",
                     query["pair_id"], "--input", pilot.pair_file(tmp_path, scale, query), "--background",
                     pool(pairs[:3], tmp_path / "reduced.tsv"), "--sample-units", pilot.UNITS,
@@ -176,48 +191,202 @@ def test_the_size_control_scores_like_the_program_on_a_reduced_pool(tmp_path):
                     "--calibration-diagnostics", "--out", tmp_path / "scored.tsv", "--log", tmp_path / "log",
                     "--config", REPO / "config/config.yaml", "--resolution-bp", "4000", "--window-bins", "25",
                     "--step-bins", "5", "--n-jobs", "2"], check=True, capture_output=True)
-    scores = rerun.score(tmp_path, scale, query, removed)
+    scores, size = rerun.score(tmp_path, scale, query, removed)
+    audit = json.loads((tmp_path / "audit.json").read_text())
+    assert size == dict(n_background=audit["n_valid"], n_background_pairs=audit["remaining_pairs"], k=audit["k"])
+    assert size["n_background_pairs"] == 2
     program = pd.read_csv(tmp_path / "scored.tsv", sep="\t", dtype=str, keep_default_na=False)[list(scores.columns)]
     assert scores.to_csv(index=False) == program.to_csv(index=False)
-    shares = pd.DataFrame(rerun.control_task(tmp_path, scale, query, 1, removed, float("inf")))
-    assert len(shares) == 5 * 2 and shares.loc[shares["metric"] == "MSE", "n_finite"].eq(598).all()
+    rows = pd.DataFrame(rerun.control_task(tmp_path, scale, query, 1, removed, float("inf")))
+    assert len(rows) == 5 * 2 and rows.loc[rows["metric"] == "MSE", "n_finite"].eq(598).all()
+    assert rows["removed"].eq(",".join(removed)).all() and rows["k"].eq(audit["k"]).all()
     assert rerun.control_task(tmp_path, scale, query, 1, removed, 0) is None
 
 
-def test_draws_are_fixed_by_their_seed():
+def test_every_scored_pair_keeps_21_background_pairs():
+    import hc04_a01 as pilot
     import hc04_a01_rerun as rerun
-    units = {f"U{i}" for i in range(32)}
+    units = {p["unit"] for p in pilot.load_plan()[1]}
     seeds = yaml.safe_load(rerun.RUNS.read_text())["size_control_seeds"]
-    draws = [rerun.draw(units, 10, seed) for seed in seeds]
-    assert len(set(draws)) == len(seeds) and all(len(d) == 10 and d < units for d in draws)
-    assert draws == [rerun.draw(sorted(units, reverse=True), 10, seed) for seed in seeds]
+    scored = [p["unit"] for p in rerun.load_run("size_control")[1]]
+    drawn = set()
+    for seed in seeds:
+        order = rerun.dropped(units, None, 32, seed)
+        drawn.add(tuple(order[:10]))
+        assert set(order) == units
+        for own in scored:
+            removed = rerun.dropped(units, own, 10, seed)
+            assert len(units - {own, *removed}) == 21 and own not in removed
+            assert removed == [u for u in order[:11] if u != own][:10]      # one order for all pairs of a draw
+            assert removed == rerun.dropped(sorted(units, reverse=True), own, 10, seed)
+    assert len(drawn) == len(seeds) == 19
+
+
+def test_attainable_share_follows_the_rounding_of_k():
+    import hc04_a01_rerun as rerun
+    # w25 with all pairs, drop10 and drop10_h1410: at most 2, 1 and 0 background windows above the observed value.
+    assert [round(rerun.attainable(k, 0.001) * (k + 1)) - 1 for k in (3056, 2086, 1988)] == [2, 1, 0]
+    for k in (999, 1000, 1036, 1988, 2086, 3056):
+        p = np.arange(1, k + 2) / (k + 1)               # every value a p-value can take, equally often
+        assert [rerun.attainable(k, limit) for limit in (0.05, 0.001)] == [(p <= 0.05).mean(), (p <= 0.001).mean()]
+    frame = pd.DataFrame({"knn_valid_k": [1999, 1999, 1999, 0],
+                          "MSE_empirical_pvalue": [1 / 2000, 2 / 2000, 0.5, np.nan]})
+    size = dict(n_background=99950, n_background_pairs=21, k=1999)
+    row = rerun.shares(frame, dict(pair_id="a"), size)[1]
+    assert (row["threshold"], row["count"], row["n_finite"], row["attainable"]) == (0.001, 2, 3, 0.001)
+    assert row["share/attainable"] == pytest.approx(2 / 3 / 0.001)
+    with pytest.raises(ValueError, match="number of neighbours"):
+        rerun.shares(frame, {}, {**size, "k": 2000})
+    with pytest.raises(ValueError, match="no finite value"):
+        rerun.shares(frame.assign(MSE_empirical_pvalue=np.nan), {}, size)
+
+
+def test_only_the_same_windows_are_compared():
+    import hc04_a01_rerun as rerun
+    frame = pd.DataFrame(dict(chrom="HC04_A01", window_id=[1, 2, 3], window_start=[0, 10, 20], window_end=[10, 20, 30],
+                              comparison="a", MSE_empirical_pvalue=[0.1, np.nan, 0.2],
+                              d_NCC_empirical_pvalue=[0.1, 0.3, 0.2]))
+    rerun.require_same_windows(frame, frame.assign(MSE_empirical_pvalue=[0.5, np.nan, 0.6]), "x")
+    for other in (frame.iloc[:2], frame.iloc[:0], frame.assign(window_start=[0, 10, 21]),
+                  frame.assign(MSE_empirical_pvalue=[0.1, 0.2, np.nan]), frame.drop(columns="d_NCC_empirical_pvalue")):
+        with pytest.raises(RuntimeError, match="x: no windows"):
+            rerun.require_same_windows(frame, other, "x")
+    for empty in (frame.iloc[:0], frame.assign(MSE_empirical_pvalue=np.nan)):
+        with pytest.raises(RuntimeError, match="x: no windows"):
+            rerun.require_same_windows(empty, empty, "x")
+
+
+@pytest.fixture
+def passed(tmp_path, monkeypatch):
+    """The folder of a test job whose positive control reported every expected result as identical."""
+    import hc04_a01 as pilot
+    import hc04_a01_rerun as rerun
+    runs = yaml.safe_load(rerun.RUNS.read_text())
+    for name, run in runs["runs"].items():
+        run["outdir"] = str(tmp_path / name)
+    (tmp_path / "runs.yaml").write_text(yaml.safe_dump(runs))
+    monkeypatch.setattr(rerun, "RUNS", tmp_path / "runs.yaml")
+    settings, pairs, *_ = rerun.load_run("positive_control")
+    out = Path(settings["outdir"])
+    pilot.write_table(pd.DataFrame(dict(result=rerun.control_items(pairs[0]), identical=True)),
+                      out / "summary/positive_control.tsv")
+    (out / pilot.PROVENANCE).write_text('{"commit": "abc", "uncommitted_changes": false}')
+    return rerun, settings, pairs, out
+
+
+def test_real_runs_need_the_marker_of_the_same_commit(passed, monkeypatch):
+    rerun, settings, pairs, out = passed
+    assert len(rerun.control_items(pairs[0])) == 18
+    monkeypatch.setattr(rerun.pilot, "git", lambda *command: "abc")
+    with pytest.raises(RuntimeError, match="has not passed"):
+        rerun.prepare(["drop10"])
+    rerun.mark_passed(settings, pairs)
+    rerun.require_passed("abc")
+    with pytest.raises(RuntimeError, match="passed at commit abc, but HEAD is def"):
+        rerun.require_passed("def")
+    monkeypatch.setattr(rerun.pilot, "git", lambda *command: "def")
+    with pytest.raises(RuntimeError, match="HEAD is def"):
+        rerun.prepare(["drop10", "drop10_h1410", "size_control"])
+    assert not (out.parent / "drop10").exists()
+
+
+@pytest.mark.parametrize("change", [
+    lambda lines: [], lambda lines: lines[:1], lambda lines: lines[:-1], lambda lines: [*lines[:-1], lines[-2]],
+    lambda lines: [*lines, lines[-1]], lambda lines: [*lines[:-1], lines[-1].replace("True", "False")],
+    lambda lines: [*lines[:-1], lines[-1].removesuffix("\tTrue")]])
+def test_an_incomplete_or_failed_control_gives_no_marker(passed, change):
+    rerun, settings, pairs, out = passed
+    table = out / "summary/positive_control.tsv"
+    table.write_text("".join(line + "\n" for line in change(table.read_text().splitlines())))
+    with pytest.raises((RuntimeError, pd.errors.EmptyDataError)):
+        rerun.mark_passed(settings, pairs)
+    assert not (out / rerun.MARKER).exists()
+
+
+def test_snakemake_itself_is_limited_to_stage_c(monkeypatch, tmp_path):
+    import hc04_a01 as pilot
+    import hc04_a01_rerun as rerun
+    calls = []
+    monkeypatch.setattr(pilot, "planned_rules", lambda *args: (["snakemake", "-p"], tmp_path, {}, set()))
+    monkeypatch.setattr(pilot.subprocess, "run", lambda command, **options: calls.append(command))
+    pilot.snakemake({}, "final", "final", ["target"], rerun.STAGE_C)
+    pilot.snakemake({}, "final", "final", ["target"])
+    assert calls == [["snakemake", "-p", "--allowed-rules", *sorted(rerun.STAGE_C), "--", "target"],
+                     ["snakemake", "-p", "--", "target"]]
+
+
+def shares(values, k=1999, **keys):
+    """Shares of three finite counts per 200 windows, as read_run and the draws give them."""
+    rows = [dict(scale=scale, pair_id=pair, metric="MSE", threshold=limit, count=round(value * 200), n_finite=200,
+                 share=value, n_background=50 * k, n_background_pairs=2, k=k, attainable=limit, **keys)
+            for scale in ("w25", "w50") for limit in (0.05, 0.001) for pair, value in values.items()]
+    return pd.DataFrame(rows).assign(**{"share/attainable": lambda t: t["share"] / t["attainable"]})
+
+
+def coverage(values):
+    return pd.DataFrame(dict(pair_id=list(values), covered_bp=0, chrom_bp=1, coverage=list(values.values())))
 
 
 def test_the_table_holds_the_registered_read_outs():
     import hc04_a01_rerun as rerun
-
-    def shares(values, **keys):
-        return pd.DataFrame([dict(scale=scale, pair_id=pair, metric="MSE", threshold=limit, rate=value, **keys)
-                             for scale in ("w25", "w50") for limit in (0.05, 0.001) for pair, value in values.items()])
     before, after = {"a": 0.02, "b": 0.10, "c": 0.30}, {"a": 0.04, "b": 0.05, "c": 0.06}
-    runs = {"before": (shares(before), pd.Series(before)), "drop10": (shares(after), pd.Series(after)),
-            "drop10_h1410": (shares({"a": 0.05, "b": 0.07}), pd.Series({"a": 0.05, "b": 0.07}))}
-    sets = {"3": (["a", "b", "c"], ["before", "drop10"]),
-            "2": (["a", "b"], ["before", "drop10", "drop10_h1410"])}
-    control = pd.concat([shares(before, draw=1), shares(after, draw=2), shares({**after, "b": 0.045}, draw=3)])
-    table = rerun.comparison(runs, sets, control)
-    # Per set: 2 thresholds, 2 scales, 4 statistics; and for the coverage 3 statistics and every pair.
-    assert len(table) == 2 * 16 + (3 + 3) + (3 + 2) and list(table["pairs"].unique()) == ["3", "2"]
-    first = table[(table["pairs"] == "3") & (table["readout"] == "share p<=0.05") & (table["scale"] == "w25")]
-    first = first.set_index("statistic")
+    fewer = {"a": 0.05, "b": 0.07}
+    runs = {"before": (shares(before, 2999), coverage(before)), "drop10": (shares(after), coverage(after)),
+            "drop10_h1410": (shares(fewer), coverage(fewer))}
+    sets = {"3": (["a", "b", "c"], ["before", "drop10"]), "2": (["a", "b"], ["before", "drop10", "drop10_h1410"])}
+    # The order of the pairs in a table does not matter, also not for exact ties of the SD.
+    draws = {1: shares(before), 2: shares(dict(reversed(after.items()))), 3: shares({**after, "b": 0.045})}
+    table = rerun.comparison(runs, sets, draws, 19)
+    # Per set, 2 scales: k; per threshold 4 statistics of the share, 3 of the ratio, 1 attainable share. Then the
+    # coverage, 3 statistics and every pair.
+    assert len(table) == 2 * 2 * (1 + 2 * 8) + (3 + 3) + (3 + 2) and list(table["pairs"].unique()) == ["3", "2"]
+    assert not table.duplicated(["pairs", "readout", "scale", "metric", "statistic"]).any()
+
+    def part(pairs, readout):
+        chosen = table[(table["pairs"] == pairs) & (table["readout"] == readout) & table["scale"].isin(["w25", "all"])]
+        return chosen.set_index("statistic")
+    first = part("3", "share p<=0.05")
     assert first["before"].to_dict() == pytest.approx(
         {"median": 0.10, "sd": np.std([0.02, 0.10, 0.30], ddof=1), "max": 0.30, "pairs>=0.10": 2})
     assert first["drop10"].to_dict() == pytest.approx({"median": 0.05, "sd": 0.01, "max": 0.06, "pairs>=0.10": 0})
-    assert first.loc["median", ["draws_min", "draws_median", "draws_max", "draws_below", "draws_equal",
-                                "n_draws"]].tolist() == pytest.approx([0.045, 0.05, 0.10, 1, 1, 3])
-    small = table[(table["pairs"] == "2") & (table["readout"] == "coverage")].set_index("statistic")
-    assert small.loc["median", ["before", "drop10", "drop10_h1410"]].tolist() == pytest.approx([0.06, 0.045, 0.06])
-    assert "n_draws" not in rerun.comparison(runs, sets).columns
+    columns = ["draws_min", "draws_median", "draws_max", "draws_below", "draws_equal", "drop10_rank"]
+    assert first.loc["median", columns].tolist() == pytest.approx([0.045, 0.05, 0.10, 1, 1, 2])
+    assert first["draws_equal"].tolist()[:3] == [1, 1, 2] and first["draws"].eq("3/19").all()
+    assert part("3", "share/attainable p<=0.05").loc["max", ["before", "drop10"]].tolist() == pytest.approx([6, 1.2])
+    assert part("3", "k").loc["median", ["before", "drop10"]].tolist() == [2999, 1999]
+    # The draws match the pool of drop10 only, so they do not stand next to drop10_h1410.
+    assert table.loc[table["pairs"] == "2", "draws"].isna().all()
+    assert part("2", "coverage").loc["median", ["before", "drop10", "drop10_h1410"]].tolist() == pytest.approx(
+        [0.06, 0.045, 0.06])
+    assert "draws" not in rerun.comparison(runs, sets, {}, 19).columns
+
+
+def test_finished_draws_stay_usable_after_a_kill(tmp_path, monkeypatch):
+    """The job dies in its third draw: the first two are on disk as a whole, and nothing of the third."""
+    import hc04_a01_rerun as rerun
+    pairs = [dict(pair_id=name, unit=name) for name in "abc"]
+    everyone = [*pairs, *(dict(pair_id=f"x{i}", unit=f"x{i}") for i in range(10))]
+    values = {"a": 0.02, "b": 0.10, "c": 0.30}
+
+    def task(source, scale, pair, seed, removed, stop):
+        assert len(removed) == 10 and pair["unit"] not in removed
+        if seed == 3 and pair["unit"] == "c":
+            raise KeyboardInterrupt
+        table = shares(values, draw=seed, removed=",".join(removed))
+        return table[(table["scale"] == scale) & (table["pair_id"] == pair["pair_id"])].to_dict("records")
+    monkeypatch.setattr(rerun, "control_task", task)
+    monkeypatch.setattr(rerun, "guarded", lambda *args: rerun.contextlib.nullcontext())
+    with pytest.raises(KeyboardInterrupt):
+        rerun.size_control({"outdir": str(tmp_path)}, pairs, everyone, tmp_path, 1, 100)
+    assert sorted(p.name for p in (tmp_path / "summary/draws").iterdir()) == ["seed_01.tsv", "seed_02.tsv"]
+    before = shares(values)
+    draws = rerun.read_draws(tmp_path, range(1, 20), before, 2)
+    assert list(draws) == [1, 2] and draws[1]["removed"].str.split(",").str.len().eq(10).all()
+    assert draws[1]["share"].tolist() == pytest.approx([0.02, 0.02, 0.10, 0.10, 0.30, 0.30] * 2)
+    for wrong, n in ((before, 21), (before.assign(n_finite=199), 2), (before.iloc[:-1], 2)):
+        with pytest.raises(RuntimeError, match="draw with other pairs"):
+            rerun.read_draws(tmp_path, range(1, 20), wrong, n)
+    assert rerun.read_draws(tmp_path / "none", range(1, 20), before, 2) == {}
 
 
 def test_dry_run_stays_within_ten_core_hours_and_writes_nothing():
@@ -232,10 +401,11 @@ def test_dry_run_stays_within_ten_core_hours_and_writes_nothing():
                           ("clean_pool_test", "drop10", "drop10_h1410", "size_control", "compare")]
     hours = {name: int(job[job.index("-R") + 1].removeprefix("cpu=")) * int(job[job.index("-T") + 1]) / 3600
              for name, job in jobs.items()}
-    assert hours["hc04a01_clean_pool_test"] <= 1 and sum(hours.values()) <= 10
-    assert f"{sum(hours.values()):.2f} allocated" in last
+    assert hours["hc04a01_clean_pool_test"] <= 0.67
+    total = sum(hours.values()) + 4 * 189 / 3600         # with the first test job, 43884292
+    assert total <= 10 and f"{total:.2f} allocated" in last
     assert jobs["hc04a01_compare"][jobs["hc04a01_compare"].index("-D") + 1] == \
-        "10000002=SUCCEEDED&&10000003=SUCCEEDED&&10000004=SUCCEEDED"
+        "10000002=SUCCEEDED&&10000003=SUCCEEDED&&10000004=ENDED"
     folders = ("positive_control", "drop10", "drop10_h1410", "size_control", "size_control")
     for folder, job in zip(folders, jobs.values()):
         assert job[job.index("-o") + 1].startswith(runs[folder]["outdir"] + "/logs/dsub/")
