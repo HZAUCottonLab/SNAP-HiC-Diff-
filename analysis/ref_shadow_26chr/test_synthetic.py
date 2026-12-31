@@ -782,9 +782,9 @@ def test7():
           "old tier labels remain")
     check(not hasattr(E, "drop_overlapping_source1"), "cross-source dedup still present")
     mg = E.merge_loci(raw)
-    m10 = (mg["s"] < 11 * BIN) & (mg["e"] > 10 * BIN)
+    m10 = (mg["chrom"] == 0) & (mg["s"] < 11 * BIN) & (mg["e"] > 10 * BIN)      # chrom 1 / 2 carry B5 events at 10 / 30 BIN
     check(int(m10.sum()) == 1 and abs(mg["te"][m10][0] - 0.30) < 1e-12 and mg["L"][m10][0] == 300, "merge_loci te max")
-    m30 = (mg["s"] < 31 * BIN) & (mg["e"] > 30 * BIN)
+    m30 = (mg["chrom"] == 0) & (mg["s"] < 31 * BIN) & (mg["e"] > 30 * BIN)
     check(int(m30.sum()) == 1 and abs(mg["te_max"][m30][0] - 0.95) < 1e-12, "merge_loci keeps te 0.95")
     res["A7"] = dict(n_raw=E.n_events(raw), n_merged=E.n_events(mg))
     RESULTS["test7"] = dict(status="pass", **res)

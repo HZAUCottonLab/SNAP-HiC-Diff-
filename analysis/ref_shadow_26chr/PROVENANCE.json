@@ -1,7 +1,7 @@
 {
- "created": "2026-12-31T23:06:36",
+ "created": "2026-12-31T23:29:28",
  "branch": "Nuturetree/ref-shadow-26chr",
- "base_commit": "6216313e526af88845b6d318a19ab746cca70359",
+ "base_commit": "2120c8e2057a2c47d34d587ebd7fa9285e1d2fe5",
  "python": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python",
  "python_version": "3.12.13",
  "minimap2": {
@@ -68,7 +68,7 @@
    "exists": true,
    "is_dir": true,
    "size": 12288,
-   "mtime": "2026-12-31T23:03:19"
+   "mtime": "2026-12-31T23:17:27"
   },
   "CLUSTERS": {
    "path": "/share/home/xhhuang24/project/PanTE/pan3d_stage0/result_v1/events/clusters.tsv",
@@ -326,6 +326,6 @@
   "rs_stats.py": "b069fa85fbdee4e6d7ffc8477d6aa945b09217b627fc219d53cab30e91d35d5c",
   "run_26chr_formal.sh": "f600eba87408690817acc9cfd5f5b3c5014a28f8d862d89bbef6868067842fca",
   "run_selftest.sh": "a481c105736f80ca10042d1d08a1eecca357d146d1196dcea23101c8669fb43d",
-  "test_synthetic.py": "7dd0a65db04e64e23ca5ce20b3fb1ce7eea8ffcb5cce0bdee1961b85db1d3d6d"
+  "test_synthetic.py": "b07f1bc92dd43e6cd124e085fad0d253e752eb6db3b0f986fcbb308434aeccd6"
  }
 }
