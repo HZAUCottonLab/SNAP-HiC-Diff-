@@ -23,7 +23,6 @@ admission:
   # Expected independent windows of the pair among the most extreme 5%; below it: not_estimable. With n of them the
   # standard error of log2 E5 is about 1.44 / sqrt(n), so from 9 on E5 = 2 lies two standard errors from E5 = 1.
   min_expected_extreme: 9
-  query_step: {w25: 2, w50: 1}     # every second w25 window; they still overlap by 60%
   cores: 8
 runs:
   first_scope:                     # HC04_A01 of 21 cotton pairs, chr12 of two human pairs
@@ -34,7 +33,7 @@ runs:
     manifest: config/multispecies_pairs.tsv
     assemblies: [HC04]
   sample_test:                     # time and depth of one real replicate
-    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_8
+    outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_test_sample_9
     manifest: config/multispecies_pairs.tsv
   second_scope:                    # the first scope and more species
     outdir: /share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/outputs/multispecies_bg_second_scope
