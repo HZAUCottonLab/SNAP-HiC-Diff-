@@ -173,7 +173,34 @@ def test_losing_many_boundaries_does_not_raise_tau(fitted):
     treated = v32.calibrate(quiet_pair(np.random.default_rng(7), lost=sites), params, reference)
     assert plain.status == treated.status == "pass"
     limit = CONTRACT["v3_2_validation"]["tau_ratio"]["max"]
-    assert all(treated.tau[channel] / plain.tau[channel] <= limit for channel in v32.CHANNELS)
+    ratios = {channel: treated.tau[channel] / plain.tau[channel] for channel in v32.CHANNELS}
+    assert max(ratios.values()) <= limit, (ratios, plain.record(), treated.record())
+
+
+def test_a_lost_boundary_leaves_no_step_outside_its_guard(fitted):
+    """The flank boxes of the detrending reach 76 bins at 300 kb. Their edges must not turn a far boundary into noise."""
+    sites = range(100, M - 100, 150)
+    plain, treated = (quiet_pair(np.random.default_rng(7), lost=lost)["chr1"] for lost in ((), sites))
+    x = np.arange(M - 1)
+    apart = np.abs(x[:, None] - np.array(sites)).min(axis=1)
+    outside = (apart > v32.PEAK_GUARD) & (np.abs(x[:, None] + 1 - np.array(sites)).min(axis=1) > v32.PEAK_GUARD)
+    steps = [np.diff(v32.channel_tracks(chrom, fitted[0]), axis=0)[outside] for chrom in (plain, treated)]
+    assert np.isfinite(steps[0]).all(axis=1).sum() > 1000
+    assert np.allclose(steps[0][:, 1:], steps[1][:, 1:], atol=1e-6, equal_nan=True)
+    far = [np.diff(eg._raw_tracks(chrom).detrended, axis=0)[outside] for chrom in (plain, treated)]
+    assert np.nanmax(np.abs(far[1] - far[0])) > SD                # the detrended tracks do carry those edges
+
+
+def test_the_noise_tracks_have_the_gaps_of_the_detrended_ones(fitted):
+    chrom = quiet_pair(np.random.default_rng(2))["chr1"]
+    is_a = chrom.is_a.copy()
+    is_a[2200:2230] = np.nan
+    chrom = replace(chrom, is_a=is_a)
+    detrended = eg._raw_tracks(chrom).detrended
+    for channel, band in enumerate(eg.BANDS.values(), 1):
+        known = np.isfinite(detrended[:, band]).all(axis=1)
+        assert known.any() and not known[2200:2230].any()
+        assert np.array_equal(np.isfinite(v32.channel_tracks(chrom, fitted[0])[:, channel]), known)
 
 
 def test_swapping_the_samples_changes_nothing(fitted):

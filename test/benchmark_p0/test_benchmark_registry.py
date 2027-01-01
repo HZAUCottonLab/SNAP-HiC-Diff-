@@ -144,11 +144,18 @@ def test_v1_1_4_locks_match_the_code():
 
 def test_v1_1_5_locks_match_the_code():
     import ebmg_gls_caller as ebmg
+    import ebmg_v31_caller as v31
+    import ebmg_v32_caller as v32
     from benchmark.adapters import snap_adapter
     from benchmark.run_pilot import ADAPTERS
     tools = CONTRACT["tools"]
     snap, ablation = tools["SNAP-HiC-Diff"], tools["SNAP-HiC-Diff_1D"]
-    assert set(snap["caller_modes"]) - {"rule", "v3_1_1d"} == set(ebmg.CALLER_MODES)
+    assert set(ebmg.CALLER_MODES) == {"v2_region_percentile", "v3_ebmg_gls"}          # v3.1 and v3.2 have their own modules
+    assert (v31.CALLER_V31, v32.CALLER_V32) == ("v3_1_1d", "v3_2_adaptive")
+    assert set(snap["caller_modes"]) - {"rule"} == {*ebmg.CALLER_MODES, v31.CALLER_V31, v32.CALLER_V32}
+    modes = {name: mode for name, mode in snap["caller_modes"].items() if name != "rule"}
+    assert [name for name, mode in modes.items() if mode["status"] == "default"] == [ebmg.CALLER_V2]
+    assert snap["caller_modes"][v32.CALLER_V32]["status"] == "candidate, unconfirmed"
     assert snap["caller_modes"][ebmg.CALLER_V2]["status"] == "default" and ebmg.CallerSettings().mode == ebmg.CALLER_V2
     v3 = snap["v3_ebmg_gls"]
     constants = v3["constants"]

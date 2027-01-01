@@ -3,7 +3,7 @@
 
     insulation   bilateral_valid_mask of pair_masked_is.py, for tuning pairs and query alike
     tau          one factor per channel (BS and three IS bands): how much noisier the query is than the reference pairs,
-                 measured by lag-1 differences in quiet zones far from any boundary
+                 measured by lag-1 differences in quiet zones far from any boundary, on tracks that do not reach back to one
     score        caller v3.1 with every sigma of a channel multiplied by its tau; everything after that is unchanged
     qc_blocked   a pair whose tau is above 3 or cannot be estimated gets no call table at all
 
@@ -50,8 +50,14 @@ MAX_TAU = 3.0
 # ── quiet zones ──────────────────────────────────────────────────────────────
 
 def channel_tracks(chrom, params):
-    """Signed z of BS and of the three bands, (bins, 4), before any support gate; a band needs all its scales."""
+    """Signed tracks in units of sigma for BS and the three bands, (bins, 4), from which the noise is measured.
+
+    The bands take -delta IS of the bin itself, without the flank boxes of the detrending. Those reach 2h = 76 bins at 300 kb,
+    so a boundary lost far outside PEAK_GUARD would enter and leave them inside a quiet zone and raise tau. A bin still counts
+    only where the detrended track of every scale is finite. The score of the caller keeps the detrended tracks.
+    """
     raw, n = eg._raw_tracks(chrom), len(chrom.is_a)
+    raw = replace(raw, detrended=np.where(np.isfinite(raw.detrended), raw.minus_delta_is, np.nan))
     stratum = eg._strata(chrom.coverage, params.coverage_edges, n)
     sigma = np.column_stack([np.asarray(params.sigma_bs)[stratum], np.asarray(params.sigma_is).T[stratum]])
     z = eg._centred(raw, eg.silent_bins(chrom.meltron, params.silent_threshold, n)) / sigma

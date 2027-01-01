@@ -16,8 +16,10 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 from benchmark import v31_human as v31, v31_resume as resume  # noqa: E402
 
+RESUMED = v31.OUTPUTS / "v3_1_human_v1_2_4"          # sealed: the finished resume, with the code that did it
 HUMAN, MOUSE = v31.OUTPUTS / "v3_1_human_v1_2_3", v31.OUTPUTS / "v3_1_u2_mouse_v1_2_3"
 ARCHIVE = v31.OUTPUTS / "confirm_v1_1_6"
+RESUME_COMMIT = "356db0a6366bdd2500ce25bd78a17db278f2f2a3"          # contract v1.2.4
 NEW = "d" * 40
 OLD_TIME = 1_700_000_000
 IS_TABLE = "gate_b_human/run/main/results/IS/K562_bio1/K562_bio1_IS.tsv"
@@ -354,11 +356,13 @@ def test_the_shell_driver_names_the_same_upstream_commit():
 
 
 def shell_copy(tmp_path, place):
-    """The shell driver at ``place``/scripts/benchmark beside a code_provenance.json. Its default folders lie in tmp_path/project."""
+    """The shell driver and the file it sources at ``place``/scripts/benchmark, beside a code_provenance.json. Its default
+    folders lie in tmp_path/project. A real freeze takes the whole commit."""
     text = (REPO / "scripts/benchmark/v31_human.sh").read_text()
     assert text.count(f"\nPROJECT={v31.OUTPUTS.parent}\n") == 1
     script = write(tmp_path / place / "scripts/benchmark/v31_human.sh",
                    text.replace(f"\nPROJECT={v31.OUTPUTS.parent}\n", f"\nPROJECT={tmp_path}/project\n"))
+    shutil.copy(REPO / "scripts/benchmark/job_tmpdir.sh", script.parent)
     write((tmp_path / place).parent / "code_provenance.json", "{}")
     return script
 
@@ -419,32 +423,50 @@ def test_only_a_frozen_copy_finds_its_own_root(tmp_path):
 def test_a_resumed_gate_starts_with_the_check(tmp_path, step, present, checked):
     script, root, log = shell_copy(tmp_path, "frozen/code"), tmp_path / "frozen", tmp_path / "steps"
     env = fake_tools(tmp_path / "bin", hostname="echo agent-test",
-                     python=f'echo "$2 $3" >> {log}; [ "$2" != "${{FAIL:-}}" ]')
+                     python=f'echo "$2${{3:+ $3}}" >> {log}; [ "$2" != "${{FAIL:-}}" ]')
+    env["SNAP_TMP_BASE"] = str(tmp_path)
     write(root / "driver/env.sh", f"export SNAPENV={tmp_path} BENCH={tmp_path}/bin\n")
     for name in present:
         write(root / name)
     name = "R" if step == "R" else "U1"
     steps = [f"{part} {name}" for part in ("prepare", "caller", "cells", "evaluate")]
+    probe = ["import hictkpy"]                                          # job_tmpdir.sh asks the environment before any step
     result = shell(script, env, step)
     assert result.returncode == 0, result.stderr
-    assert log.read_text().splitlines() == ["u1-resume-verify U1"] * checked + steps
+    assert log.read_text().splitlines() == probe + ["u1-resume-verify U1"] * checked + steps
     log.unlink()
     assert (shell(script, env, step, FAIL="u1-resume-verify").returncode != 0) is checked
-    assert log.read_text().splitlines() == (["u1-resume-verify U1"] if checked else steps)
+    assert log.read_text().splitlines() == probe + (["u1-resume-verify U1"] if checked else steps)
+    assert not list(tmp_path.glob("v31_gate_*"))
+
+
+@pytest.mark.parametrize("name", ["scripts/call_is_change_loci.py", "scripts/benchmark/adapters/base.py",
+                                  "scripts/benchmark/adapters/chess_adapter.py",
+                                  "scripts/benchmark/adapters/snap_adapter.py", "scripts/benchmark/v31_u2_mouse.sh"])
+def test_code_of_later_versions_may_not_resume_the_gate(tmp_path, name):
+    """Files changed after contract v1.2.4. None of them may ever join MAY_DIFFER."""
+    for folder in ("new", "old"):
+        for part in (name, "docs/a.md"):
+            write(tmp_path / folder / "code" / part, f"{folder}\n" if part != name else "same\n")
+    assert resume.changed_code(tmp_path / "new", tmp_path / "old") == (["docs/a.md"], [name])
+    write(tmp_path / "new/code" / name, "changed\n")
+    with pytest.raises(ValueError, match=rf"ERROR\[U1_RESUME\] code of the upstream jobs changed: {name}"):
+        resume.changed_code(tmp_path / "new", tmp_path / "old")
 
 
 @pytest.mark.skipif(os.uname().nodename.startswith("cli-") or not (HUMAN / "chain.tsv").is_file() or not (MOUSE / "chain.tsv").is_file()
+                    or not (RESUMED / "code_provenance.json").is_file()
                     or "/.snakemake/conda/" not in sys.prefix,
-                    reason="needs a compute node, the v1.2.3 results and the workflow environment")
+                    reason="needs a compute node, the results of v1.2.3 and v1.2.4 and the workflow environment")
 def test_the_real_plan_holds_the_57_unfinished_jobs_only(tmp_path):
-    """The whole preparation on the real upstream results, in a temporary folder: freeze, link, submit to a fake dsub, plan."""
+    """The whole preparation on the real upstream results, in a temporary folder: freeze, link, submit to a fake dsub, plan.
+
+    It runs on a copy of the sealed code that resumed the gate. Later commits change the caller and the adapters, and
+    v31_resume.py has to refuse them on these results; test_code_of_later_versions_may_not_resume_the_gate checks that.
+    """
     root, stage, log = tmp_path / "resumed", tmp_path / "stage", tmp_path / "dsub.log"
-    upstream = [Path(name) for name in resume.files(HUMAN / "code")]
-    own = {path.relative_to(REPO) for name in ("docs", "test") for path in (REPO / name).rglob("*") if path.is_file() and "__pycache__" not in path.parts}
-    for name in {*upstream, *own, Path("scripts/benchmark/v31_resume.py")}:
-        (stage / name).parent.mkdir(parents=True, exist_ok=True)
-        # the exported test copy carries other cotton manifests than the commit, see run_full_pytest.sh
-        shutil.copy(HUMAN / "code" / name if name.parts[0] == "data" else REPO / name, stage / name)
+    assert json.loads((RESUMED / "code_provenance.json").read_text()) == {"commit": RESUME_COMMIT, "uncommitted_changes": False}
+    shutil.copytree(RESUMED / "code", stage, symlinks=True)
     env = fake_tools(tmp_path / "bin", dsub=fake_dsub(log),
                      git=f'case "$3" in archive) [ "$4" = HEAD ] && tar -C {stage} -c . || tar -C {HUMAN}/code -c . ;; '
                          f'rev-parse) echo {NEW} ;; status) ;; *) exit 9 ;; esac')
@@ -455,9 +477,9 @@ def test_the_real_plan_holds_the_57_unfinished_jobs_only(tmp_path):
         result = subprocess.run([str(part) for part in command], env={**env, **extra}, capture_output=True, text=True)
         assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
         return result.stdout
-    watched = [HUMAN / name for name in resume.LINKED]
+    watched = [*(HUMAN / name for name in resume.LINKED), RESUMED / "code"]
     before = snapshot(*watched)
-    run("bash", REPO / "scripts/benchmark/v31_human.sh", "u1-resume-freeze")
+    run("bash", stage / "scripts/benchmark/v31_human.sh", "u1-resume-freeze")
     frozen = root / "code/scripts/benchmark"
     run("bash", frozen / "v31_human.sh", "u1-resume-submit")
     check_two_jobs(root, log)

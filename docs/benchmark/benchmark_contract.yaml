@@ -254,6 +254,9 @@ tools:
         mask_guard_bins: 5
         min_run_bins: 5
       noise_scale: "1.4826 * MAD of the lag-1 differences of a channel inside quiet runs, before gate, smoothing and tau"
+      noise_track: >-
+        delta BS, and for the bands -delta IS of the bin itself in units of sigma, without the flank boxes of the detrending: at
+        300 kb those reach 76 bins, past the boundary guard, and a lost boundary would count as noise. The score stays detrended.
       minimum: {blocks_5mb: 20, differences: 2000}
       log_variance: delete-group jackknife over 20 groups of 5 Mb blocks
       reference:
@@ -1653,3 +1656,5 @@ changelog:
       applicability gate. Frozen results, calls and verdicts of v2, v3, v3.1 and other tools do not change, and v2 stays the default.
       After an independent audit and before any run (task_92eb5415c829): a variance of 0 blocks a pair, the R5 grid is declared key by key,
       exit codes and mask sidecars are checked against every other record. No constant, limit or family size changed.
+      Before any run as well (task_1d4222b8baf8): the noise of the IS bands is measured without the flank boxes of the detrending,
+      because these carried boundaries from outside the guard of 25 bins into tau. The guard and the limit of 1.10 stay.
