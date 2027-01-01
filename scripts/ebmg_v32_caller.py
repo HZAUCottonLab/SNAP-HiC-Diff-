@@ -3,7 +3,9 @@
 
     insulation   bilateral_valid_mask of pair_masked_is.py, for tuning pairs and query alike
     tau          one factor per channel (BS and three IS bands): how much noisier the query is than the reference pairs,
-                 measured by lag-1 differences in quiet zones far from any boundary, on tracks that do not reach back to one
+                 measured by differences of neighbouring bins in quiet zones far from any boundary, on tracks that do not
+                 reach back to one
+    fraction     a diamond that lost pixels to the mask has more noise: its sigma grows, or it is masked (valid_fraction.py)
     score        caller v3.1 with every sigma of a channel multiplied by its tau; everything after that is unchanged
     qc_blocked   a pair whose tau is above 3 or cannot be estimated gets no call table at all
 
@@ -11,7 +13,20 @@ Order: z = centred / (sigma * tau), support gate (0.5), band fusion, gap weight,
 Equal tau in all four channels is NOT a mere rescaling: the support gate and the peak floor are absolute, so calls and
 ranks may change. Quiet zones are chosen without the Meltron score, and never from the size of a change.
 
-Rules and constants: docs/benchmark/v3_2_adaptive_spec.md, contract v1.3.0.
+Variants, one per development arm. A parameter file belongs to one variant, and a call takes the variant from that file.
+
+    lag1                         tau from y[i+1] - y[i]; at least 2000 of them (contract v1.3.0, arm M3)
+    second_order                 tau from y[i+1] - 2 y[i] + y[i-1]; the minimum falls with the evaluated part of the genome
+    valid_fraction               tau = 1 and never measured; correction for lost pixels
+    second_order_valid_fraction  both
+
+Why second order: a smooth change of period L bins enters first differences in proportion to 2 sin(pi/L) and second ones to
+4 sin(pi/L)^2, 8 to 12 times less for 200-300 kb. What it cannot do: a change that itself alternates from bin to bin counts
+as noise and raises tau, and excess noise that is smooth over many bins is not seen. Like lag1, it compares pairs rightly only
+if the noise of query and references has the same autocorrelation, which follows from the shared diamonds; the ratio
+second_over_first is recorded to show where that fails.
+
+Rules and constants: docs/benchmark/v3_2_adaptive_spec.md, contract v1.4.0.
 """
 import argparse
 from dataclasses import asdict, dataclass, replace
@@ -27,12 +42,13 @@ import boundary_strength_state as strength
 import ebmg_gls_caller as eg
 import ebmg_v31_caller as v31
 import pair_masked_is as masked_is
+import valid_fraction
 
 CALLER_V32, CALLER_VERSION = "v3_2_adaptive", "3.2"
 CHANNELS = ("bs", "short", "medium", "long")          # long is the band "large" of caller v3
 TAU_COLUMNS = tuple(f"tau_{name}" for name in CHANNELS)
 V32_COLUMNS = (*v31.V31_COLUMNS, *TAU_COLUMNS)
-SCHEMA, SCHEMA_VERSION = "ebmg_v32_null_params", 1
+SCHEMA, SCHEMA_VERSION = "ebmg_v32_null_params", 2
 BLOCKED, BLOCKED_EXIT = "qc_blocked", 4
 
 # Locked constants, see tools.SNAP-HiC-Diff.v3_2_adaptive of the contract.
@@ -45,25 +61,93 @@ JACKKNIFE_GROUPS = 20
 MIN_BLOCKS, MIN_DIFFERENCES = 20, 2_000
 MIN_OMEGA = log(1.10)                 # three reference pairs cannot show that pairs differ by less than this
 MAX_TAU = 3.0
+FLOOR_DIFFERENCES = 500               # second order only: fewer never do, however small the evaluated part of the genome is
+GENOME_BP = {"human": 2_875_001_522,  # hg38, chr1-22
+             "mouse": 2_462_745_373,  # mm10, chr1-19
+             "cotton": 2_297_180_987}  # HC04, A01-A13 and D01-D13
+
+
+@dataclass(frozen=True)
+class Variant:
+    order: int                 # of the differences that give tau; 0: tau is 1
+    fraction: bool
+
+
+VARIANTS = {"lag1": Variant(1, False), "second_order": Variant(2, False), "valid_fraction": Variant(0, True),
+            "second_order_valid_fraction": Variant(2, True)}
+
+
+@dataclass(frozen=True)
+class Model:
+    """Variant, species (for the size of its genome) and the frozen lambda per channel of the valid-fraction correction."""
+    variant: str = "lag1"
+    species: str = None
+    shares: dict = None
+
+    @property
+    def order(self):
+        return VARIANTS[self.variant].order
+
+
+def needed_differences(chroms, model):
+    """2000 for lag1 and for a whole genome; otherwise 2000 x evaluated bp / genome bp, rounded up, and never below 500.
+
+    Evaluated bp are the 4 kb bins of the chromosomes that were given, masked ones included. They do not depend on the data, so
+    a poor pair cannot lower its own minimum. The genome is the fixed autosome length of the species, never what was given.
+    """
+    if model.order != 2:
+        return MIN_DIFFERENCES
+    if model.species not in GENOME_BP:
+        raise ValueError(f"ERROR[GENOME_SIZE] no registered genome length for species {model.species}; known: {', '.join(GENOME_BP)}")
+    evaluated = sum(len(chrom.is_a) for chrom in chroms.values()) * eg.RESOLUTION
+    share = -(-MIN_DIFFERENCES * evaluated // GENOME_BP[model.species])
+    return min(MIN_DIFFERENCES, max(FLOOR_DIFFERENCES, share))
 
 
 # ── quiet zones ──────────────────────────────────────────────────────────────
 
-def channel_tracks(chrom, params):
-    """Signed tracks in units of sigma for BS and the three bands, (bins, 4), from which the noise is measured.
+def _scale_tracks(chrom, params, shares=None):
+    """(z, inflation), (bins, 11) each: BS and the ten scales in units of sigma, and the noise factor of the lost pixels.
 
     The bands take -delta IS of the bin itself, without the flank boxes of the detrending. Those reach 2h = 76 bins at 300 kb,
     so a boundary lost far outside PEAK_GUARD would enter and leave them inside a quiet zone and raise tau. A bin still counts
     only where the detrended track of every scale is finite. The score of the caller keeps the detrended tracks.
     """
-    raw, n = eg._raw_tracks(chrom), len(chrom.is_a)
+    n = len(chrom.is_a)
+    view = valid_fraction.view_of(chrom) if shares is not None else None
+    raw = view.raw if view else valid_fraction.raw_of(chrom)
     raw = replace(raw, detrended=np.where(np.isfinite(raw.detrended), raw.minus_delta_is, np.nan))
     stratum = eg._strata(chrom.coverage, params.coverage_edges, n)
     sigma = np.column_stack([np.asarray(params.sigma_bs)[stratum], np.asarray(params.sigma_is).T[stratum]])
     z = eg._centred(raw, eg.silent_bins(chrom.meltron, params.silent_threshold, n)) / sigma
+    return z, valid_fraction.inflation(view, shares) if view else np.ones_like(z)
+
+
+def _channels(z, params):
+    """BS and the sum of each band over its null standard deviation, (rows, 4)."""
     corr = np.asarray(params.corr_is)
     return np.column_stack([z[:, 0], *(z[:, 1:][:, band].sum(axis=1) / sqrt(corr[band, band].sum())
                                        for band in eg.BANDS.values())])
+
+
+def channel_tracks(chrom, params, shares=None):
+    """Signed tracks in units of sigma for BS and the three bands, (bins, 4), from which the noise is measured."""
+    z, factor = _scale_tracks(chrom, params, shares)
+    return _channels(z / factor, params)
+
+
+def second_differences(chrom, params, shares=None):
+    """y[i+1] - 2 y[i] + y[i-1] per channel, (bins, 4), NaN at both ends.
+
+    With a correction the difference is taken first and then divided by the noise factor of its three bins, which count by the
+    square of their weights 1, 2, 1. Otherwise a level shift would turn into noise wherever the mask changes.
+    """
+    z, factor = _scale_tracks(chrom, params, shares)
+    result = np.full((len(z), len(CHANNELS)), np.nan)
+    if len(z) > 2:
+        square = np.square(factor)
+        result[1:-1] = _channels((z[2:] - 2 * z[1:-1] + z[:-2]) / np.sqrt((square[2:] + 4 * square[1:-1] + square[:-2]) / 6), params)
+    return result
 
 
 def _distance_to(at, n):
@@ -114,6 +198,8 @@ class PairScale:
     blocks: int
     lag5_over_lag1: tuple           # diagnostic only, never a reason to block a pair
     problems: tuple
+    needed: int = None              # minimum number of differences for this pair
+    second_over_first: tuple = ()   # second order only: scale of the second over that of the first differences, diagnostic
 
 
 def _spread(values):
@@ -126,27 +212,35 @@ def positive(values):
     return np.isfinite(values) & (values > 0)
 
 
-def measure(chroms, params):
-    """Scale of the lag-1 differences inside quiet runs. A block is 5 Mb of one chromosome."""
-    tracks = {name: channel_tracks(chrom, params) for name, chrom in chroms.items()}
+def measure(chroms, params, model=Model()):
+    """Scale of the differences whose bins are all quiet, and so valid and contiguous. A block is 5 Mb of one chromosome."""
+    if model.order not in (1, 2):
+        raise ValueError(f"variant {model.variant} does not measure tau")
+    needed = needed_differences(chroms, model)
+    tracks = {name: channel_tracks(chrom, params, model.shares) for name, chrom in chroms.items()}
     quiet = quiet_zones(chroms, tracks)
-    steps, blocks, far_steps, offset = [], [], [], 0
+    steps, blocks, far_steps, first_steps, offset = [], [], [], [], 0
     for name, track in tracks.items():
         mask = quiet[name]
         x = np.flatnonzero(mask[:-1] & mask[1:])
-        steps.append(track[x + 1] - track[x])
+        first_steps.append(track[x + 1] - track[x])
+        if model.order == 2:
+            x = np.flatnonzero(mask[:-2] & mask[1:-1] & mask[2:]) + 1
+            steps.append(second_differences(chroms[name], params, model.shares)[x])
+        else:
+            steps.append(first_steps[-1])
         blocks.append(offset + x * eg.RESOLUTION // BLOCK_BP)
         offset += len(mask) * eg.RESOLUTION // BLOCK_BP + 1
         count = np.concatenate([[0], np.cumsum(mask)])
         first = np.arange(max(len(mask) - 5, 0))
         first = first[count[first + 6] - count[first] == 6]
         far_steps.append(track[first + 5] - track[first])
-    steps, blocks, far_steps = np.concatenate(steps), np.concatenate(blocks), np.concatenate(far_steps)
+    steps, blocks, far_steps, first_steps = map(np.concatenate, (steps, blocks, far_steps, first_steps))
     own, problems = np.unique(blocks), []
     if len(own) < MIN_BLOCKS:
         problems.append(f"{len(own)} quiet blocks, {MIN_BLOCKS} needed")
-    if len(steps) < MIN_DIFFERENCES:
-        problems.append(f"{len(steps)} quiet differences, {MIN_DIFFERENCES} needed")
+    if len(steps) < needed:
+        problems.append(f"{len(steps)} quiet differences, {needed} needed")
     scale = np.array([_spread(column) for column in steps.T])
     variance = np.full(len(CHANNELS), np.nan)
     if not problems:
@@ -162,9 +256,11 @@ def measure(chroms, params):
             if not positive(variance).all():
                 problems.append("the variance of a noise scale is not finite and positive")
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.array([_spread(column) for column in far_steps.T]) / scale
+        first = scale if model.order == 1 else np.array([_spread(column) for column in first_steps.T])
+        ratio = np.array([_spread(column) for column in far_steps.T]) / first
+        rough = () if model.order == 1 else tuple(map(float, scale / first))
     return PairScale(tuple(map(float, scale)), tuple(map(float, variance)), int(sum(mask.sum() for mask in quiet.values())),
-                     len(steps), len(own), tuple(map(float, ratio)), tuple(problems))
+                     len(steps), len(own), tuple(map(float, ratio)), tuple(problems), needed, rough)
 
 
 # ── tau ──────────────────────────────────────────────────────────────────────
@@ -205,6 +301,7 @@ class Calibration:
         own = asdict(self.measured)
         for name in ("scale", "log_variance", "lag5_over_lag1"):
             own[name] = number(dict(zip(CHANNELS, own[name])))
+        own["second_over_first"] = number(dict(zip(CHANNELS, own["second_over_first"]))) or None
         return {"status": self.status, "reasons": list(self.reasons), "tau": self.tau, "hat_tau": number(self.hat),
                 "observed_ratio": number(self.observed), "measured": own}
 
@@ -226,8 +323,15 @@ def calibrate_measured(measured, reference):
     return Calibration(BLOCKED if reasons else "pass", tuple(reasons), tau, hat, observed, measured)
 
 
-def calibrate(chroms, params, reference):
-    return calibrate_measured(measure(chroms, params), reference)
+def unmeasured():
+    """The calibration of a variant without tau: 1 in every channel, by definition and not by measurement."""
+    unknown = (float("nan"),) * len(CHANNELS)
+    blank = dict(zip(CHANNELS, unknown))
+    return Calibration("pass", (), dict.fromkeys(CHANNELS, 1.0), blank, dict(blank), PairScale(unknown, unknown, 0, 0, 0, unknown, ()))
+
+
+def calibrate(chroms, params, reference, model=Model()):
+    return calibrate_measured(measure(chroms, params, model), reference) if model.order else unmeasured()
 
 
 def scaled(params, tau):
@@ -246,39 +350,80 @@ def with_tau(table, tau):
 
 # ── null parameters and threshold ────────────────────────────────────────────
 
-def _parameters(pairs):
+def _parameters(pairs, variant="lag1"):
+    """Null parameters of v3.1 without the 2D gate; with the correction, its lambda and the spread of the corrected tracks."""
     params, diagnostics = eg.fit_null_params(pairs)
-    return replace(params, gate="none", m0=None, tau_m=None), diagnostics
+    params = replace(params, gate="none", m0=None, tau_m=None)
+    if VARIANTS[variant].fraction:
+        params, found = valid_fraction.fit(pairs, params)
+        diagnostics = {**diagnostics, "valid_fraction": found, "warnings": [*diagnostics["warnings"], *found["warnings"]]}
+    return params, diagnostics
 
 
-def _scores(name, chroms, params, measured, reference, boundary):
-    found = calibrate_measured(measured, reference)
+def _model(variant, species, diagnostics):
+    return Model(variant, species, diagnostics["valid_fraction"]["shares"] if VARIANTS[variant].fraction else None)
+
+
+def _references(pairs, params, model):
+    """{pair: PairScale} of the tuning pairs; empty for a variant without tau."""
+    return {name: measure(chroms, params, model) for name, chroms in pairs.items()} if model.order else {}
+
+
+def call_peaks(chroms, params, model):
+    """The peaks of caller v3.1, on corrected tracks if the variant has the correction."""
+    if model.shares is None:
+        return eg.call_ebmg_gls_peaks(chroms, params, v31.GATE_MODE)
+    return valid_fraction.call_peaks(chroms, params, model.shares)
+
+
+def tuning_scores(chroms, params, boundary, model):
+    """v31.tuning_scores for the variant. A bin whose score was masked for its valid fraction is no unit of the calibration."""
+    if model.shares is None:
+        return v31.tuning_scores(chroms, params, boundary)
+    peaks, _ = call_peaks(chroms, params, model)
+    guards = {name: v31.guard_of(chrom) for name, chrom in chroms.items()}
+    guards = {name: replace(guard, eligible=guard.eligible & ~valid_fraction.view_of(chroms[name]).unscored) for name, guard in guards.items()}
+    keep = []
+    for peak in peaks.itertuples():
+        chrom = chroms[peak.chrom]
+        state = strength.summit_state(chrom.is_a, chrom.is_b, peak.bin, boundary.tau, boundary.delta)
+        keep.append(bool(guards[peak.chrom].eligible[peak.bin] and state["direction_evaluable"]
+                         and np.sign(state["delta_bs"]) == peak.caller_direction and state["boundary_state"] != "not_at_boundary"))
+    called = peaks[np.array(keep, dtype=bool)]
+    return v31.TuningScores(v31.best_per_bin(called["chrom"], called["bin"], called["z_1d"]), v31.unit_counts(guards)["eligible_20kb"])
+
+
+def _scores(name, chroms, params, measured, reference, boundary, model):
+    found = calibrate_measured(measured, reference) if model.order else unmeasured()
     if found.status == BLOCKED:
         raise ValueError(f"ERROR[REFERENCE_QC] tuning pair {name} is {BLOCKED}: {'; '.join(found.reasons)}")
-    return found, v31.tuning_scores(chroms, scaled(params, found.tau), boundary)
+    return found, tuning_scores(chroms, scaled(params, found.tau), boundary, model)
 
 
-def fit(pairs, boundary=strength.BoundaryStrengthSettings(), alpha=v31.ALPHA):
+def fit(pairs, boundary=strength.BoundaryStrengthSettings(), alpha=v31.ALPHA, variant="lag1", species=None):
     """(params, reference, diagnostics, default call).
 
-    A pair is never its own reference: t_j comes from the sigmas, correlations, r_0 and noise level of the OTHER pairs.
+    A pair is never its own reference: t_j comes from the sigmas, correlations, r_0, lambda and noise level of the OTHER pairs.
     The null rate of a left-out pair uses a threshold that was set without it at every step.
     """
     if len(pairs) < v31.MIN_TUNING_PAIRS:
         v31.combine_thresholds(dict.fromkeys(pairs, eg.PEAK_HEIGHT))
-    params, diagnostics = _parameters(pairs)
-    reference = reference_of({name: measure(chroms, params) for name, chroms in pairs.items()})
+    params, diagnostics = _parameters(pairs, variant)
+    model = _model(variant, species, diagnostics)
+    reference = reference_of(_references(pairs, params, model)) if model.order else {}
     rows, left_out = {}, {}
     for name, chroms in pairs.items():
         others = {other: own for other, own in pairs.items() if other != name}
-        reduced, _ = _parameters(others)
-        measured = {other: measure(own, reduced) for other, own in others.items()}
-        level = reference_of(measured)
-        found, own = _scores(name, chroms, reduced, measure(chroms, reduced), level, boundary)
+        reduced, notes = _parameters(others, variant)
+        inner_model = _model(variant, species, notes)
+        measured = _references(others, reduced, inner_model)
+        level = reference_of(measured) if model.order else {}
+        mine = measure(chroms, reduced, inner_model) if model.order else None
+        found, own = _scores(name, chroms, reduced, mine, level, boundary, inner_model)
         threshold, k = v31.pair_threshold(own, alpha)
         rows[name] = {"t_j": threshold, "k_j": k, "units_20kb": own.units, "candidates_20kb": len(own.scores),
                       "call_rate": None, "calibration": found.record()}
-        inner = max(v31.pair_threshold(_scores(other, chrom, reduced, measured[other], level, boundary)[1], alpha)[0]
+        inner = max(v31.pair_threshold(_scores(other, chrom, reduced, measured.get(other), level, boundary, inner_model)[1], alpha)[0]
                     for other, chrom in others.items())
         left_out[name] = {"call_threshold": inner, "call_rate": v31.call_rate(own, inner)}
         rows[name]["scores"] = own
@@ -291,16 +436,21 @@ def fit(pairs, boundary=strength.BoundaryStrengthSettings(), alpha=v31.ALPHA):
 
 # ── parameter file ───────────────────────────────────────────────────────────
 
-def locked_constants():
-    return {**v31.locked_constants(), "is_mask": {"mode": masked_is.JOINT, **masked_is.rules()}, "channels": list(CHANNELS),
+def locked_constants(variant="lag1"):
+    """Those of one variant, so that a file of another variant or of other constants is refused."""
+    own = VARIANTS[variant]
+    return {"variant": variant, "difference_order": own.order, **v31.locked_constants(),
+            "is_mask": {"mode": masked_is.JOINT, **masked_is.rules()}, "channels": list(CHANNELS),
             "peak_bs": PEAK_BS, "peak_guard_bins": PEAK_GUARD, "mask_guard_bins": MASK_GUARD, "min_run_bins": MIN_RUN,
             "block_bp": BLOCK_BP, "jackknife_groups": JACKKNIFE_GROUPS, "min_blocks": MIN_BLOCKS,
-            "min_differences": MIN_DIFFERENCES, "min_omega": MIN_OMEGA, "min_tau": 1.0, "max_tau": MAX_TAU}
+            "min_differences": MIN_DIFFERENCES, "min_omega": MIN_OMEGA, "min_tau": 1.0, "max_tau": MAX_TAU,
+            **({"floor_differences": FLOOR_DIFFERENCES, "genome_bp": dict(GENOME_BP)} if own.order == 2 else {}),
+            **({"valid_fraction": valid_fraction.locked_constants()} if own.fraction else {})}
 
 
 def code_sha256():
     from knn_background import sha256
-    return {Path(path).name: sha256(path) for path in (__file__, v31.__file__, eg.__file__, masked_is.__file__)}
+    return {Path(path).name: sha256(path) for path in (__file__, v31.__file__, eg.__file__, masked_is.__file__, valid_fraction.__file__)}
 
 
 def check_noise(path, reference, pairs):
@@ -321,6 +471,11 @@ def check_noise(path, reference, pairs):
         raise ValueError(f"ERROR[NOISE_SCALE] {path}: not finite and positive: {', '.join(wrong)}")
 
 
+def model_of(record):
+    """The variant of a parameter file, with the lambda that it froze."""
+    return Model(record["variant"], record["match"]["species"], (record["valid_fraction"] or {}).get("shares"))
+
+
 def load_null_params(path):
     """The frozen parameters and the whole record, after every check that caller v3.1 makes on its own file."""
     record = json.loads(Path(path).read_text())
@@ -330,7 +485,10 @@ def load_null_params(path):
         raise ValueError(f"{path}: null parameters must come from tuning pairs that are named")
     if record.get("code_sha256") != code_sha256():
         raise ValueError(f"{path} was written by another version of the caller; fit again")
-    if record.get("constants") != locked_constants():
+    variant = record.get("variant")
+    if variant not in VARIANTS:
+        raise ValueError(f"{path} does not name a variant of {CALLER_V32}: {', '.join(VARIANTS)}")
+    if record.get("constants") != locked_constants(variant):
         raise ValueError(f"{path} was fitted with other constants")
     match, protocols = record["match"], record.get("tuning_protocols")
     if not protocols or len(protocols) != 1 or record.get("target_protocol") != match["protocol"]:
@@ -341,9 +499,14 @@ def load_null_params(path):
     default = record["default_call"]
     threshold, ratio = v31.combine_thresholds({name: own["t_j"] for name, own in default["pairs"].items()})
     reference = record["reference"]
-    if set(reference) != set(CHANNELS):
+    if set(reference) != (set(CHANNELS) if VARIANTS[variant].order else set()):
         raise ValueError(f"{path} has other channels")
-    check_noise(path, reference, default["pairs"])
+    if reference:
+        check_noise(path, reference, default["pairs"])
+    shares = (record.get("valid_fraction") or {}).get("shares")
+    if VARIANTS[variant].fraction != (shares is not None) or shares is not None and not (
+            set(shares) == set(CHANNELS) and all(isinstance(value, (int, float)) and 0 <= value <= 1 for value in shares.values())):
+        raise ValueError(f"{path}: the valid-fraction correction needs one lambda from 0 to 1 per channel, and only variants with it have one")
     sound = (params.gate == "none" and v31.location_source(params) == match["location_source"]
              and np.allclose([threshold, ratio], [default["call_threshold"], default["max_over_median"]], rtol=1e-12)
              and all(own["omega2"] >= MIN_OMEGA ** 2 - 1e-15
@@ -398,12 +561,12 @@ def run_fit_null(args):
     pairs = {name: eg.load_chromosomes(own["is_a"][0], own["is_b"][0], own["cool_a"], own["cool_b"],
                                        own["meltron_tables"], sizes) for name, own in pairs.items()}
     boundary = strength.BoundaryStrengthSettings()
-    params, reference, diagnostics, default = fit(pairs, boundary)
+    params, reference, diagnostics, default = fit(pairs, boundary, variant=args.variant, species=kind["species"])
     warnings = [text for text in diagnostics["warnings"] if "M_0" not in text]
     atomic_json({
         "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "caller_mode": CALLER_V32, "pool_role": "tuning",
-        "code_sha256": code_sha256(), **git_state(), "constants": locked_constants(), "params": asdict(params),
-        "reference": reference, "is_mask": masks,
+        "variant": args.variant, "code_sha256": code_sha256(), **git_state(), "constants": locked_constants(args.variant), "params": asdict(params),
+        "reference": reference, "valid_fraction": diagnostics.pop("valid_fraction", None), "is_mask": masks,
         "match": v31.match_key(kind["species"], kind["protocol"], args.target_cis, v31.location_source(params), boundary),
         "cross_protocol_waiver": args.cross_protocol_waiver, "tuning_protocols": [tuning["protocol"]],
         "target_protocol": kind["protocol"], "default_call": default, "diagnostics": diagnostics, "warnings": warnings,
@@ -421,6 +584,7 @@ def main(argv=None):
         "fit-null", help="freeze null parameters, reference noise and t* from external tuning pairs")
     for option in ("--manifest", "--null-pairs", "--sample-units", "--chrom-sizes", "--out", "--pair-qc"):
         command.add_argument(option, required=True)
+    command.add_argument("--variant", required=True, choices=list(VARIANTS), help="see above; there is no default")
     command.add_argument("--target-cis", required=True, type=int, help="D*, the cis contacts every sample was thinned to")
     command.add_argument("--target-protocol", help="protocol of the query; default: that of the tuning pairs")
     command.add_argument("--cross-protocol-waiver", metavar="ID", help="as in ebmg_v31_caller.py")

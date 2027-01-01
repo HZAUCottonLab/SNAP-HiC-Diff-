@@ -229,7 +229,7 @@ def run(context, tool=TOOL):
             **{name: record.get(name) for name in ("caller_version", "null_params_sha256", "null_exclusion_units", "null_warnings",
                                                    "tuning_check", "guard", "alpha", "call_threshold", "location_source", "match",
                                                    "cross_protocol_waiver", "tuning_protocols", "target_protocol")},
-            **({name: record.get(name) for name in ("calibration", "is_mask")} if caller == v32.CALLER_V32 else {}),
+            **({name: record.get(name) for name in ("variant", "calibration", "is_mask", "valid_fraction")} if caller == v32.CALLER_V32 else {}),
             "units": domains, "candidates": len(calls), "default_calls": int(calls["called_default"].sum())}
     elif record:
         psi = calls["psi_m"].astype(float)

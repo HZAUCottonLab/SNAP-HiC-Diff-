@@ -33,6 +33,7 @@ from cworld_is_config import parse_cworld_is_settings
 import ebmg_gls_caller as ebmg
 import ebmg_v31_caller as v31
 import ebmg_v32_caller as v32
+import valid_fraction
 from is_change_config import parse_is_change_settings
 from is_change_detection import (
     build_consensus_track,
@@ -492,8 +493,10 @@ def v3_chromosomes(args, settings, track_a, track_b, sizes):
 
 
 def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
-                   gate_mode="ebmg", allow_terminal_end_mismatch=False, boundary=BoundaryStrengthSettings()):
+                   gate_mode="ebmg", allow_terminal_end_mismatch=False, boundary=BoundaryStrengthSettings(), call_peaks=None):
     """Peaks of whole chromosomes, plus the broad shifts and masks of the candidate regions.
+
+    ``call_peaks(chroms, params)`` replaces the peak caller of v3, for a v3.2 variant that corrects the tracks.
 
     A peak is primary when the direction rule can judge it and agrees with the direction it was
     called in. Otherwise it goes to the preliminary table, under the only other tier name that the
@@ -505,7 +508,7 @@ def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparis
     outside = 0 if numeric else "outside"
     if regions["region_id"].eq(outside).any():
         raise ValueError(f"region_id {outside} is reserved for peaks outside the candidate regions")
-    peaks, report = ebmg.call_ebmg_gls_peaks(chroms, params, gate_mode)
+    peaks, report = call_peaks(chroms, params) if call_peaks else ebmg.call_ebmg_gls_peaks(chroms, params, gate_mode)
     rows, masks, summaries = [], [], {}
     for _, region in regions.iterrows():
         clusters, region_masks, _ = _event_rows_for_region(region, settings, track_a, track_b, bins_a, bins_b)
@@ -603,7 +606,7 @@ def write_v3_extras(args, caller, null_record, primary, preliminary, report, siz
         "code_sha256": {name: sha256(Path(__file__).with_name(name))
                         for name in ("ebmg_gls_caller.py", "call_is_change_loci.py",
                                      *(("ebmg_v31_caller.py",) if caller.mode in THRESHOLD_CALLERS else ()),
-                                     *(("ebmg_v32_caller.py", "pair_masked_is.py") if caller.mode == v32.CALLER_V32 else ()))},
+                                     *(("ebmg_v32_caller.py", "pair_masked_is.py", "valid_fraction.py") if caller.mode == v32.CALLER_V32 else ()))},
         "inputs": {str(Path(path).resolve()): sha256(path) for path in (args.is_a, args.is_b, *meltron)},
         "outputs": {str(Path(path).resolve()): sha256(path) for path in outputs},
         "masked_bp": masked_bp,
@@ -623,7 +626,8 @@ def calibrate_v32(args, caller, chroms, params, null_record):
     from compute_knn_empirical_pvalue import atomic_json
     from knn_background import sha256
     mask = masked_is.require_joint(args.is_a, args.is_b, args.cool_a, args.cool_b, pair=args.is_pair, samples=args.samples, chroms=chroms)
-    found = v32.calibrate(chroms, params, null_record["reference"])
+    model = v32.model_of(null_record)
+    found = v32.calibrate(chroms, params, null_record["reference"], model)
     if found.status != v32.BLOCKED:
         return v32.scaled(params, found.tau), found, mask
     record = ebmg.run_record_path(args.out_primary)
@@ -631,7 +635,7 @@ def calibrate_v32(args, caller, chroms, params, null_record):
     if tables:
         raise ValueError(f"this pair is {v32.BLOCKED}, but tables of an earlier run exist: {', '.join(tables)}")
     record.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json({"caller_mode": caller.mode, "caller_version": v32.CALLER_VERSION, "status": v32.BLOCKED,
+    atomic_json({"caller_mode": caller.mode, "caller_version": v32.CALLER_VERSION, "variant": model.variant, "status": v32.BLOCKED,
                  "reasons": list(found.reasons), "calibration": found.record(), "is_mask": mask, "samples": args.samples,
                  "null_params_sha256": sha256(caller.null_params_json), "outputs": {}}, record)
     return None
@@ -711,16 +715,19 @@ def main():
                 log(f"[{v32.BLOCKED}] no call table was written, see {ebmg.run_record_path(args.out_primary)}", args.log)
                 return v32.BLOCKED_EXIT
             params, calibration, mask = calibrated
+        model = v32.model_of(null_record) if version is v32 else None
         primary, preliminary, masked, report = output_rows_v3(
             regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
             gate_mode=caller.gate_mode, allow_terminal_end_mismatch=args.allow_terminal_end_mismatch, boundary=boundary,
+            call_peaks=(lambda chroms, params: v32.call_peaks(chroms, params, model)) if model else None,
         )
         extras = ()
         if version is not ebmg:
             primary, preliminary, extras = apply_v31(args, primary, preliminary, report, chroms, params, null_record, version)
         if version is v32:
             primary, preliminary = (v32.with_tau(table, calibration.tau) for table in (primary, preliminary))
-            report.update(status="success", calibration=calibration.record(), is_mask=mask)
+            report.update(status="success", variant=model.variant, calibration=calibration.record(), is_mask=mask,
+                          valid_fraction=valid_fraction.record(chroms, model.shares) if model.shares else None)
     else:
         primary, preliminary, masked = output_rows(
             regions,
