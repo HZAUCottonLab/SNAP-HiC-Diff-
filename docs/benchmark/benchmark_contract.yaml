@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.2.4
+  version: 1.3.0
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -162,6 +162,7 @@ tools:
       v2_region_percentile: {status: default, ranking_score: "abs(delta_bs)"}
       v3_ebmg_gls: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
       v3_1_1d: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
+      v3_2_adaptive: {status: "candidate, unconfirmed", ranking_score: locus_score, sensitivity_ranking: "abs(delta_bs)"}
       rule: >-
         ranking_score and ranking_note above describe v2. One evaluation uses one caller for every comparison, split
         and null pair, and the unified tables state it in tool_version. v3 never replaces v2 before v3_confirmation.
@@ -224,6 +225,50 @@ tools:
       not_changed_in_v3_1: [peak search floor and truncation of z_1d, variance scale of z_1d]
       deferred_to_v3_2: [continuous ranking, variance calibration per pair with S6, silent centre without Meltron, Snakemake workflow]
       ablation: SNAP-HiC-Diff_1D does not apply; the caller has no psi
+    v3_2_adaptive:
+      specification: docs/benchmark/v3_2_adaptive_spec.md
+      implementation: scripts/ebmg_v32_caller.py and scripts/pair_masked_is.py, run by scripts/call_is_change_loci.py --caller-mode v3_2_adaptive
+      scope: caller v3.1 on jointly masked IS, in noise units of the query pair
+      score: "locus_score = z_1d of caller v3.1 with every sigma of channel c multiplied by tau_c"
+      order: "z = centred / (sigma * tau); per-scale support gate 0.5; band fusion; gap weight; smoothing; peak search at 1.5; gap mask; t*"
+      is_mask:
+        mode: bilateral_valid_mask      # legacy_zero_nan stays the default of v2, v3, v3.1 and the CWorld rule
+        valid_bin: finite ICE weight > 0 in A and in B; V_AB is fixed before any of the ten diamonds
+        valid_pixel: both bins in V_AB; a valid pixel without contacts counts as 0
+        mean: over valid pixels only; masked pixels are in neither the numerator nor the denominator
+        min_valid_pixel_share: 0.5
+        viewpoint: in V_AB, and both means positive, otherwise missing in both samples
+        normalization: "log2(mean / chromosome mean); the chromosome mean runs over the viewpoints kept in both samples"
+        smoothing: none
+        gaps: coordinates are never closed up over a gap
+        key: the mode is part of the table name and of its sidecar .mask.json with SHA-256; v3.2 refuses any other mode
+      channels: {bs: z_BS, short: [32, 60, 92], medium: [120, 152, 180], long: [212, 240, 272, 300]}     # kb
+      quiet_zone:
+        eligible: full gap rule of v3.1 and all four channels finite, every scale of a band included
+        level: "max(BS_A, BS_B) <= its median over the eligible bins of the whole pair"
+        boundary_guard_bins: 25         # from every local maximum of BS_A or BS_B with BS >= 0.1
+        mask_guard_bins: 5
+        min_run_bins: 5
+      noise_scale: "1.4826 * MAD of the lag-1 differences of a channel inside quiet runs, before gate, smoothing and tau"
+      minimum: {blocks_5mb: 20, differences: 2000}
+      log_variance: delete-group jackknife over 20 groups of 5 Mb blocks
+      reference:
+        centre: median noise scale of the reference pairs under the same parameters
+        omega2: "max(log(1.10)^2, var(log scale, ddof 1) - mean log variance)"
+        omega_floor_reason: with three pairs the spread between pairs is 0 by chance, and then no excess noise could ever be seen
+        min_pairs: 2
+      tau: "hat = exp(y * omega2 / (omega2 + v_query + mean(v_reference) / n)), y = log(scale / centre); tau = max(1, hat)"
+      max_tau: 3.0
+      qc_blocked:
+        when: any hat above 3.0, too few blocks or differences, or a scale or variance that is not finite and positive, in any channel
+        effect: the whole pair; run record with status qc_blocked and the reasons, no table, exit code 4
+        evaluator: shown as qc_blocked in every check that needs the pair; never zero calls, never a pass, never left out
+      reference_qc: a tuning pair that is blocked stops fit-null with ERROR[REFERENCE_QC]; every query of that run is then qc_blocked
+      leave_one_out: >-
+        A tuning pair is never its own reference. Its sigma, correlations, r_0, noise level and omega2 come from the other pairs;
+        the threshold of its left-out null rate is set without it as well.
+      default_call: as v3_1_1d, with t_j and t* fitted again in noise units; a t* of v3.1 is never used
+      diagnostic_only: [lag-5 over lag-1 noise ratio, covariate model of several protocols]
   SNAP-HiC-Diff_1D:
     role: ablation_baseline
     native_unit: boundary_point
@@ -421,7 +466,7 @@ resolution_tracks:
       parameters: physical window sizes in bp kept equal to the 20 kb run (TADCompare window 300000 bp = 75 bins)
       limits_per_tool_and_chromosome: {wall_hours: 24, peak_rss_gb: 256, cpus: 16, attempts: 1}
       outcome_required: true
-      outcome_values: [success, timeout, oom, error]
+      outcome_values: [success, timeout, oom, error, qc_blocked]     # qc_blocked: caller v3.2 refused the pair; no table, never zero calls
       record: [outcome, exit_code, wall_seconds, cpu_seconds, peak_rss_gb, tool_version, command, log_path]
       reporting: every cell is shown, including failures; a failure is never scored as zero calls
       not_in: [primary endpoints, holm_family, min_N]
@@ -802,7 +847,7 @@ v3_1_validation:
       rule: a pair may never be excluded for its scores, peak count, t_j or leave-one-out result
   cotton:
     status: pending_mainline_qc
-    pending: {calibration_pairs: 24, tuning_pairs: 6, confirmation_comparison: H1398_vs_L134}
+    pending: {calibration_pairs: 24, tuning_pairs: 6, confirmation_comparison: H1398_vs_L134}      # superseded by v3_2_validation.C3
     reason: >-
       The two-model QC of the mainline found inversions that differ between replicates on A08 and A01 in L319, L230, L158,
       L201, L211 and L134. No cotton pair list is locked, and nothing runs, before the whole-genome replicate QC is finished.
@@ -953,6 +998,111 @@ v3_1_validation:
         The report of the gate says so; no threshold changes.
     must_report: paired differences from cooltools_delta_BS in A1_auprc, equal_fpr 0.001 and 0.005 calls and top_200 ATA, with 95% CI
   replaces_v2_when: gate_R, gate_U1 and gate_U2 (arm primary_deep) all pass; until then v2 stays the default. aux_lowdepth never counts
+
+v3_2_validation:
+  status: locked in v1.3.0, before any v3.2 null parameter, tau, threshold or call existed on real data
+  specification: docs/benchmark/v3_2_adaptive_spec.md
+  disclosure: >-
+    Gates R, U1 and U2 chr2 had been opened when these rules were written. The mask, tau, its limit of 3.0 and the exact R5 test
+    were designed on them, so they are development data, and a pass there is a regression, never a confirmation.
+  R5:
+    implementation: scripts/benchmark/r5_exact.py
+    cells: the five primary tiers of v3_1_validation.gate_R.R5_rule, every query, operating point, domain and flank
+    exact:
+      applies_to: 0 < expected < 5
+      null: true fold <= 1.5
+      p: "P(Poisson(1.5 * expected) >= observed); 1 when observed = 0"
+      multiplicity: Holm at 0.05 over ALL cells with 0 < expected < 5 that the gate declares, cells without a hit included
+      family_is_fixed: a blocked query leaves the gate without a verdict; the family is never made smaller
+    bootstrap: {applies_to: expected >= 5, fail: 95% CI lower bound > 1.5}      # unchanged from v1.2.4
+    low_power:
+      rule: "P(Poisson(3 * expected) >= critical count at 0.05 / family size) < 0.80"
+      shown: critical count, power at 3-fold and smallest fold found with 80% power, for every exact cell
+      effect: a label, not a verdict; a pass of such a cell is not evidence that there is no enrichment
+    native_4kb: internal upgrade gate between v2, v3.1 and v3.2 with a Holm family of its own; never applied to an external 20 kb tool
+    history_unified_20kb:       # the archived tables under this rule; earlier verdicts stay as published
+      gate_R: {family: 137, failed: 0}
+      gate_U1: {family: 50, failed: 2, cells: {"K562 G4 0 kb": 0.0002811, "HAP1 G4 40 kb": 0.04464}}       # Holm p
+      gate_U2: {family: 52, failed: 0}
+      low_power: every exact cell of the three gates
+  tau_ratio: {max: 1.10, statistic: "tau_treat / tau_null per channel, the null pair from the same experiment", effect: hard fail}
+  baselines: >-
+    v2, v3.1 and cooltools_delta_BS keep their frozen results. ICE-NaN as 0 also reached the IS table that cooltools_delta_BS read in
+    gate U2; its effect on v2 and on that score is a separate task. Native cooltools calls never had this defect.
+  development:
+    implementation: scripts/benchmark/v32_dev.py, run by scripts/benchmark/v32_dev.sh
+    output: outputs/v3_2_dev_v1_3_0
+    data: gates R, U1 and U2 chr2 only
+    sealed: [confirm_v1_1_6, v3_1_human_v1_2_3, v3_1_human_v1_2_4, v3_1_u2_mouse_v1_2_3]      # only read
+    arms:
+      M0: {is: legacy_zero_nan, caller: v3_1_1d, threshold: archived t*, source: the archived run}
+      M1: {is: single_na, caller: v3_1_1d, threshold: archived t*}
+      M2: {is: bilateral_valid_mask, caller: v3_1_1d, threshold: archived t*}
+      M3: {is: bilateral_valid_mask, caller: v3_2_adaptive, threshold: fitted again}
+    legacy_is_check: the recomputed legacy IS agrees with the archive to 1e-4 and has the same missing viewpoints, otherwise the run stops
+    limits:
+      null_call_rate: 0.010
+      R6_floor: {R: 0.85, U1: 0.85, U2: 0.75}
+      R6_max_drop: 0.01             # from M0 on the same pair and chromosomes
+      A1_gain_over_v2: 0.03
+      A1_max_loss_to_M0: 0.01
+      ATA_noninferiority: -0.03
+      tau_ratio: 1.10
+  C1:
+    role: confirmation on unexposed chromosomes of the libraries of gate U2; not an independent experiment
+    status: not run; no IS, tau, score, call, boundary or ATA may be read before the freeze
+    data: the nine deep libraries of gate U2 on the 18 autosomes other than chr2
+    chromosomes: [chr1, chr3, chr4, chr5, chr6, chr7, chr8, chr9, chr10, chr11, chr12, chr13, chr14, chr15, chr16, chr17, chr18, chr19]
+    depth:
+      scope: per_chrom            # the driver of gate U2; the only rule, never the genome-wide minimum
+      target_cis:                 # smallest library on each chromosome
+        {chr1: 15996346, chr3: 10501656, chr4: 9993579, chr5: 10086710, chr6: 9771667, chr7: 9315350, chr8: 8370634, chr9: 8739473,
+         chr10: 7897571, chr11: 9417662, chr12: 7506266, chr13: 7545860, chr14: 8122671, chr15: 6849970, chr16: 6358170,
+         chr17: 5900178, chr18: 5755749, chr19: 4218144}
+      total: 152347656            # sum of the values above
+      not_used: 155469200         # smallest genome-wide total of one library (4DNFIU1X4LHS) on the same chromosomes
+    calibration: >-
+      Zero-shot across protocols: references are the in situ pairs of gate U2, the query is dilution Hi-C and has no independent
+      reference of its own protocol. This tests the tau of the query itself. The covariate model is reported and never decides.
+    checks:
+      - "null_call_rate <= 0.010, and its 95% CI upper bound <= 0.010"
+      - "A1_auprc >= v2 + 0.03"
+      - R5
+      - "R6 of every pair >= 0.75, and at most 0.01 below v3.1 with legacy_zero_nan on the same chromosomes"
+      - "top_200 ATA, paired difference from v2, 95% CI lower bound >= -0.03"
+      - tau_ratio
+  C2:
+    role: independent null confirmation on Micro-C
+    status: not run; 4DNES14CNC1I may be downloaded, human Micro-C may not yet
+    order:
+      - "first mouse mESC 4DNES14CNC1I, two biological replicates, zero-shot from the in situ pool"
+      - "second human H1-hESC 4DNES21D8SP8, zero-shot from the human in situ pool"
+    anchors: >-
+      Zero-shot is the rule for both. One Micro-C pair is a query, never its own anchor, and a single anchor pair never gives omega2.
+      References of the same protocol (two or more exclusion units) and a Micro-C pair of the other species are diagnostic only.
+    filter: "pairs with mapq1 >= 10 and mapq2 >= 10, applied on a compute node before binning; duplicates are removed by 4DN already"
+    checks: ["null_call_rate <= 0.010", R5, "tau not qc_blocked"]
+  C3:
+    role: applicability gate of cotton on exposed data; no confirmation
+    decides: only whether v3.2 gives default calls in cotton
+    exposure: >-
+      outputs/confirm_v1_1_6 holds a 1d_only calibration of all 26 cotton chromosomes, and HC04_A01 and HC04_A08 were inspected. Its
+      Q = 1.715 belongs to the earlier ablation with 24 pairs, not to a run of v3.1.
+    pairs: 21 replicate pairs; each is the query once, with the other 20 as references
+    provenance:
+      consistent: [H1394, H1396, H1397, H1398, H1406, H1409, H1436]
+      not_testable: 14
+      excluded: [L134, L158, L201, L211, L230, L251, L319, L289, L128, L282, H1410]
+      excluded_by: owner decision of 2026-12-31; no formal pair_qc rejection is on record
+      H1410: consistent in the inversion check; excluded by the owner for a mismatch of short-range P(s), 1.367-fold at 40 kb
+    comparisons:
+      primary: {pair: H1398_vs_H1409, reason: the replicates of both are consistent}
+      auxiliary: {pair: L209_vs_L339, reason: "ATAC, H3K4me3 and H3K27me3 for both; replicates not_testable"}
+    left_out_chromosomes: {HC04_A01: inspected, HC04_A08: inspected}
+    checks: ["pooled null_call_rate <= 0.010", "null_call_rate of every pair <= 0.020", "Q <= 1.25", "tau not qc_blocked"]
+  replaces_v2_when: >-
+    gate R and gate U1 pass as regressions of arm M3, R5 at native_4kb included, and C1 and C2 both pass. C3 never counts. Until then v2 stays the default.
+  after_a_result: no constant, chromosome, sample or estimator changes; a change needs a new version, and the data become development data
 
 background:
   status: locked
@@ -1466,3 +1616,12 @@ changelog:
       --downsampled-background for depth-matched runs. Only U1_meltron and U1_gate run, in outputs/v3_1_human_v1_2_4, on the
       upstream results of v1.2.3, which are bound by SHA-256. Gates R and U2 keep their results of v1.2.3, still unopened. No
       constant of the caller, no pass condition and no QC limit changes. v2 stays the default.
+  - version: 1.3.0
+    date: 2027-01-01
+    approved_by: owner, by dispatch of task_912dfcb0c402
+    note: >-
+      Registers caller v3.2 (v3_2_adaptive) as an unconfirmed candidate and v3_2_validation; the four decisions of the owner are in
+      docs/benchmark/DECISIONS.md. New: one bin mask for both samples of a pair, one noise factor per channel, the outcome
+      qc_blocked, and an exact Poisson test with a fixed Holm family for R5 cells with fewer than 5 expected calls. Gates R, U1 and
+      U2 chr2 are development data from now on. The cotton comparison H1398_vs_L134 is replaced by H1398_vs_H1409, and cotton becomes an
+      applicability gate. Frozen results, calls and verdicts of v2, v3, v3.1 and other tools do not change, and v2 stays the default.

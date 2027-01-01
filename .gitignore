@@ -43,3 +43,7 @@ rawdata/
 *.rds
 *.h5
 *.npz
+*.pairs
+*.part
+data/benchmarks/
+data/background_multispecies/

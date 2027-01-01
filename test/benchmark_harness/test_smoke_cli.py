@@ -202,7 +202,7 @@ def test_pilot_fills_every_cell_and_keeps_provenance(runs):
     assert outcomes.loc[("CHESS", "unified_20kb"), "reason"].startswith("the 8000000 bp window")
     assert not list((folder / "calls").glob("CHESS*boundary.tsv"))  # a failure is not zero calls
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["provenance"]["contract_version"] == "1.2.4" and len(manifest["provenance"]["commit"]) == 40
+    assert manifest["provenance"]["contract_version"] == "1.3.0" and len(manifest["provenance"]["commit"]) == 40
     assert manifest["matched_depth"]["depth_unit"] == "cis contacts"
     assert manifest["matched_depth"]["matched_ratio_on_chroms"] <= 1.10
     assert manifest["started"] < manifest["finished"]
