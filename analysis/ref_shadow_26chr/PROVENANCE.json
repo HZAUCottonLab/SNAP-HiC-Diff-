@@ -1,0 +1,331 @@
+{
+ "created": "2026-12-31T23:29:28",
+ "branch": "Nuturetree/ref-shadow-26chr",
+ "base_commit": "2120c8e2057a2c47d34d587ebd7fa9285e1d2fe5",
+ "python": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/python",
+ "python_version": "3.12.13",
+ "minimap2": {
+  "path": "/share/software/app/arm/minimap2/2.28/bin/minimap2",
+  "version": "2.28-r1209"
+ },
+ "zstd": {
+  "path": "/share/home/xhhuang24/biosoft/miniconda3/envs/snaphic/bin/zstd",
+  "version": "*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***"
+ },
+ "out_root": "/share/home/xhhuang24/orca/workspaces/SNAP-HiC-Diff/ref-shadow-26chr/outputs/ref_shadow_26chr",
+ "inputs": {
+  "CWORLD": {
+   "path": "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff/results/cworld_insulation",
+   "exists": true,
+   "is_dir": true,
+   "size": 86016,
+   "mtime": "2026-11-02T06:54:41"
+  },
+  "FEAT_TAD": {
+   "path": "/share/home/xhhuang24/biodata/PanGenome_3Dgenome/Features/TAD",
+   "exists": true,
+   "is_dir": true,
+   "size": 12288,
+   "mtime": "2026-02-08T03:32:16"
+  },
+  "S1_CHAIN": {
+   "path": "/share/home/xhhuang24/project/pan3Dgenome/Review/reviewer3_result/S1/results/chain",
+   "exists": true,
+   "is_dir": true,
+   "size": 8192,
+   "mtime": "2026-02-09T17:08:29"
+  },
+  "PAF_CACHE_RO": {
+   "path": "/share/home/xhhuang24/project/PanTE/Features/recompute_L129_L248_20261231/staged_outputs/paf_cache",
+   "exists": true,
+   "is_dir": true,
+   "size": 4096,
+   "mtime": "2026-12-31T13:57:10"
+  },
+  "LEGACY_JSON": {
+   "path": "/share/home/xhhuang24/project/PanTE/Features/recompute_L129_L248_20261231/staged_outputs/dual_coord_29samples.json",
+   "exists": true,
+   "is_dir": false,
+   "size": 12477,
+   "mtime": "2026-12-31T15:40:02"
+  },
+  "CHK": {
+   "path": "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff_backup_20261228/pan3d_checks_20261229",
+   "exists": true,
+   "is_dir": true,
+   "size": 24576,
+   "mtime": "2026-12-29T13:25:15"
+  },
+  "META": {
+   "path": "/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff_backup_20261228/pan3d_checks_20261229/metadata301.tsv",
+   "exists": true,
+   "is_dir": false,
+   "size": 26605,
+   "mtime": "2026-12-29T13:18:13"
+  },
+  "STAGE0": {
+   "path": "/share/home/xhhuang24/project/PanTE/pan3d_stage0",
+   "exists": true,
+   "is_dir": true,
+   "size": 12288,
+   "mtime": "2026-12-31T23:17:27"
+  },
+  "CLUSTERS": {
+   "path": "/share/home/xhhuang24/project/PanTE/pan3d_stage0/result_v1/events/clusters.tsv",
+   "exists": true,
+   "is_dir": false,
+   "size": 8223504,
+   "mtime": "2026-12-30T03:01:21"
+  },
+  "REARR_LD": {
+   "path": "/share/home/xhhuang24/project/PanTE/pan3d_stage0/result_v1/eaglec2/rearrangement_ld.tsv",
+   "exists": true,
+   "is_dir": false,
+   "size": 350824,
+   "mtime": "2026-12-30T14:01:15"
+  },
+  "INV_BED": {
+   "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/PanGenome/rawdata/INV_position.bed",
+   "exists": true,
+   "is_dir": false,
+   "size": 10889,
+   "mtime": "2025-05-15T17:29:17"
+  },
+  "TRA_BED": {
+   "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/PanGenome/rawdata/TRA_position.bed",
+   "exists": true,
+   "is_dir": false,
+   "size": 551330,
+   "mtime": "2025-05-15T17:29:34"
+  },
+  "PAV_VCF": {
+   "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/PAV/result/all_sample_merge_pav_GT.vcf.gz",
+   "exists": true,
+   "is_dir": false,
+   "size": 218891454,
+   "mtime": "2025-03-05T11:57:46"
+  },
+  "TE_DIR": {
+   "path": "/share/home/xhhuang24/biodata/genome/panGenome/TE/panEDTA2",
+   "exists": true,
+   "is_dir": true,
+   "size": 233472,
+   "mtime": "2026-03-29T10:03:40"
+  },
+  "TE_LIB": {
+   "path": "/share/home/xhhuang24/biodata/genome/panGenome/TE/panEDTA2/genome_list.panEDTA.txt.panEDTA.TElib.fa",
+   "exists": true,
+   "is_dir": false,
+   "size": 29552762,
+   "mtime": "2026-03-23T19:07:27"
+  },
+  "L128_FAI": {
+   "path": "/share/home/xhhuang24/biodata/genome/l128/l128.chr.fa.fai",
+   "exists": true,
+   "is_dir": false,
+   "size": 904,
+   "mtime": "2025-08-04T12:19:16"
+  },
+  "SNP_VCF": {
+   "A01": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A01_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 17507905,
+    "mtime": "2025-03-31T17:34:26"
+   },
+   "A02": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A02_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 9721588,
+    "mtime": "2025-03-31T17:24:31"
+   },
+   "A03": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A03_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 12246273,
+    "mtime": "2025-03-31T17:29:50"
+   },
+   "A04": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A04_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 6658181,
+    "mtime": "2025-03-31T17:18:12"
+   },
+   "A05": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A05_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 12873786,
+    "mtime": "2025-03-31T17:31:03"
+   },
+   "A06": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A06_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 20933966,
+    "mtime": "2025-03-31T17:28:30"
+   },
+   "A07": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A07_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 11438818,
+    "mtime": "2025-03-31T17:18:22"
+   },
+   "A08": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A08_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 17310938,
+    "mtime": "2025-03-31T17:39:24"
+   },
+   "A09": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A09_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 10545949,
+    "mtime": "2025-03-31T17:23:09"
+   },
+   "A10": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A10_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 15528744,
+    "mtime": "2025-03-31T17:33:19"
+   },
+   "A11": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A11_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 14793998,
+    "mtime": "2025-03-31T17:34:43"
+   },
+   "A12": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A12_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 10595769,
+    "mtime": "2025-03-31T17:20:34"
+   },
+   "A13": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_A13_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 16684058,
+    "mtime": "2025-03-31T17:33:07"
+   },
+   "D01": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D01_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 8970798,
+    "mtime": "2025-03-31T17:20:49"
+   },
+   "D02": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D02_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 10654825,
+    "mtime": "2025-03-31T17:22:10"
+   },
+   "D03": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D03_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 5067359,
+    "mtime": "2025-03-31T17:27:16"
+   },
+   "D04": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D04_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 5470827,
+    "mtime": "2025-03-31T17:23:52"
+   },
+   "D05": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D05_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 8330161,
+    "mtime": "2025-03-31T17:32:45"
+   },
+   "D06": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D06_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 9272720,
+    "mtime": "2025-03-31T17:34:07"
+   },
+   "D07": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D07_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 8249976,
+    "mtime": "2025-03-31T17:33:03"
+   },
+   "D08": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D08_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 9551383,
+    "mtime": "2025-03-31T17:38:53"
+   },
+   "D09": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D09_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 8626122,
+    "mtime": "2025-03-31T17:31:46"
+   },
+   "D10": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D10_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 9543860,
+    "mtime": "2025-03-31T17:42:53"
+   },
+   "D11": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D11_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 7966295,
+    "mtime": "2025-03-31T17:43:10"
+   },
+   "D12": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D12_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 6843504,
+    "mtime": "2025-03-31T17:34:32"
+   },
+   "D13": {
+    "path": "/share/home/xhhuang24/biodata/pan_3Dgenome/SNP/result/imputed/HC04_D13_impute.vcf.gz",
+    "exists": true,
+    "is_dir": false,
+    "size": 6619525,
+    "mtime": "2025-03-31T17:42:21"
+   }
+  }
+ },
+ "sha256": {
+  "SPEC.md": "bcdbe7f2a63bc9489699709bb090571cf8e67199e3862b514991feb05a7d9967",
+  "make_provenance.py": "4fdc2d819671237367052cc2ade7114507a15d10b917d8d7524bcbdab1d10937",
+  "rs_analysis.py": "6b845f107113f863cdf87c1ee4e293b9e25acbf4530e699687d693b368ba3200",
+  "rs_bridge.py": "1aad8f806def964333b398d97c30e9c32ffe9c3345824ddb0deedced0499a316",
+  "rs_common.py": "1cd0a62aa105382760c473fb209b3fd70a5759c285123a798587aeddf8325360",
+  "rs_events.py": "071122dc34fd25cab81afd803e27e87fb21aeef08353761af0f543f39c232d26",
+  "rs_figures.py": "d0b1233a7538f159bb71e9b8c7d2fa85b44dd192e82f99bca94e58ee57f7ad7e",
+  "rs_geno.py": "12227c708008c905b6dbdd15c4f3a4d5b2ab7dd7018d907cfe09225f1087f69a",
+  "rs_liftover.py": "fd037068490fb448871f02911a60061b1e1a7b30a232c0bc4f4df5b7db6c58e8",
+  "rs_pipeline.py": "d216e64bc24b7613ea19356eb0db33824034efedf5b537c63f585d5aca4dfa4c",
+  "rs_report.py": "42e64041c38b7f34dd0e341343709d5410f992ec143f158dcf37734e481b6a64",
+  "rs_stats.py": "b069fa85fbdee4e6d7ffc8477d6aa945b09217b627fc219d53cab30e91d35d5c",
+  "run_26chr_formal.sh": "f600eba87408690817acc9cfd5f5b3c5014a28f8d862d89bbef6868067842fca",
+  "run_selftest.sh": "a481c105736f80ca10042d1d08a1eecca357d146d1196dcea23101c8669fb43d",
+  "test_synthetic.py": "b07f1bc92dd43e6cd124e085fad0d253e752eb6db3b0f986fcbb308434aeccd6"
+ }
+}
