@@ -89,6 +89,8 @@ def test_the_dry_run_prints_three_jobs_and_sends_none(tmp_path):
     assert done.returncode == 0 and len(lines) == 3 and all(line.startswith("dsub ") and "mem=240000MB" in line for line in lines)
     assert [line.split()[-1] for line in lines] == ["R", "U1", "U2"]
     assert run("submit").returncode == 2 and run("job", "R").returncode == 2        # not frozen; not on a login node
+    run("freeze", "--dry-run")                             # refused on a dirty tree, and never writes
+    assert run("freeze", "--other").returncode == 2
     assert not (tmp_path / "sent").exists() and not (tmp_path / "dev").exists()
 
 

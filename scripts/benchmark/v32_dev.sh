@@ -2,7 +2,7 @@
 # Development runs M0-M3 of caller v3.2 on gates R, U1 and U2 (chr2); see v32_dev.py.
 #
 #   plan                login node: check that all archived inputs exist and print every command; nothing is written
-#   freeze              login node: export the committed code to $ROOT/code and write its provenance
+#   freeze [--dry-run]  login node: export the committed code to $ROOT/code and write its provenance
 #   submit [--dry-run]  login node: one 48-core job per gate; the three are independent. --dry-run only prints them
 #   job GATE            compute node: masks, caller, cells, evaluate (submitted by submit)
 #
@@ -26,9 +26,11 @@ plan() { local gate; for gate in $GATES; do "$SNAPENV/python" "$HERE/v32_dev.py"
 
 freeze() {
   local repo changes; repo=$(cd "$HERE/../.." && pwd)
+  case "${1:-}" in ""|--dry-run) ;; *) echo "freeze takes --dry-run only" >&2; exit 2 ;; esac
   [ ! -e "$ROOT" ] || { echo "$ROOT exists already" >&2; exit 2; }
   changes=$(git -C "$repo" status --porcelain)
   [ -z "$changes" ] || { echo "uncommitted changes" >&2; exit 2; }
+  if [ "${1:-}" = --dry-run ]; then echo "would freeze $(git -C "$repo" rev-parse HEAD) in $ROOT"; return; fi
   mkdir -p "$ROOT"/{code,logs}
   git -C "$repo" archive HEAD | tar -x -C "$ROOT/code"
   printf '{"commit": "%s", "uncommitted_changes": false}\n' "$(git -C "$repo" rev-parse HEAD)" > "$ROOT/code_provenance.json"
@@ -70,7 +72,7 @@ job() {
 
 case "${1:-}" in
   plan) plan ;;
-  freeze) freeze ;;
+  freeze) freeze "${@:2}" ;;
   submit) submit "${@:2}" ;;
   job) job "${2:-}" ;;
   *) sed -n '2,7p' "${BASH_SOURCE[0]}"; exit 2 ;;
