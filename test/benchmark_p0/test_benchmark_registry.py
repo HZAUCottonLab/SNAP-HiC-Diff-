@@ -80,11 +80,11 @@ def test_drosophila_background_pairs_avoid_the_tested_genotypes(rows):
         assert pair["exclusion_unit"] not in tested
 
 
-def test_the_contract_and_the_specification_are_both_v1_4_0():
+def test_the_contract_and_the_specification_are_both_v1_5_0():
     from benchmark.contract import SUPPORTED_VERSION
     text = (REPO / "docs/benchmark/p0_bugfix_and_background_spec.md").read_text()
-    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.4.0"
-    assert "- 版本：1.4.0" in text
+    assert CONTRACT["contract"]["version"] == CONTRACT["changelog"][-1]["version"] == SUPPORTED_VERSION == "1.5.0"
+    assert "- 版本：1.5.0" in text
     assert EXTERNAL["manifest_sha256"] in text
     assert CONTRACT["background"]["rebuild"]["status"] == "blocked"
 

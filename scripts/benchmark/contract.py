@@ -7,7 +7,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = REPO / "docs" / "benchmark" / "benchmark_contract.yaml"
 SAMPLE_UNITS_PATH = REPO / "config" / "benchmark_sample_units.tsv"
-SUPPORTED_VERSION = "1.4.0"
+SUPPORTED_VERSION = "1.5.0"
 
 
 @lru_cache(maxsize=1)

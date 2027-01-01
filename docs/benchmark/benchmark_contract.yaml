@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.4.0
+  version: 1.5.0
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -257,7 +257,7 @@ tools:
         lag1: {tau: "y[i+1] - y[i]", valid_fraction: false, arm: M3, status: failed gate R of v1.3.0; kept for comparison}
         second_order: {tau: "y[i+1] - 2 y[i] + y[i-1]", valid_fraction: false, arm: M4}
         valid_fraction: {tau: "1, not measured", valid_fraction: true, arm: M5}
-        second_order_valid_fraction: {tau: "y[i+1] - 2 y[i] + y[i-1]", valid_fraction: true, arm: M6, status: candidate of v1.4.0}
+        second_order_valid_fraction: {tau: "y[i+1] - 2 y[i] + y[i-1]", valid_fraction: true, arm: M6, status: candidate since v1.4.0}
       noise_scale: >-
         1.4826 * MAD of the differences of a channel inside quiet runs, before gate, smoothing and tau. All two (lag1) or three
         (second order) bins are quiet, and so valid and contiguous. Query and references are treated alike
@@ -265,7 +265,17 @@ tools:
         reason: >-
           a smooth change of period L bins enters first differences in proportion to 2 sin(pi/L) and second ones to 4 sin(pi/L)^2:
           0.126 times as much at 200 kb and 0.084 times at 300 kb
-        assumes: the noise of query and references has the same autocorrelation; second_over_first is recorded as a diagnostic
+        assumes: the noise of query and references has the same autocorrelation
+        limit: >-
+          Nothing enforces that. For AR(1) noise of equal variance, rho 0.95 of the query against 0.90 of the references gives tau 0.70
+          before the floor of 1, and rho 0.80 gives 1.45. second_over_first changes by 1 to 2 % there and does not reveal it
+        autocorrelation_check:      # recorded for M4 and M6, never a verdict and never a reason for qc_blocked
+          lags_bins: [1, 2, 3, 5, 10]
+          value: "1 - 0.5 * (scale of the lag-k differences / level)^2 per channel, in the quiet zones, for the query and every reference"
+          level: 1.4826 * MAD of the quiet bins themselves
+          tau_by_smoothness: "(scale / level of the query) / median over the references of the same ratio; the tau that smoothness alone would give"
+          differs: "|log(tau_by_smoothness)| > log(1.10), the floor of omega"
+          cannot: say why they differ; real broad changes raise level and autocorrelation together and push the factor below 1
         cannot: [tell a high-frequency change of the treatment from noise, see excess noise that is smooth]
       noise_track: >-
         delta BS, and for the bands -delta IS of the bin itself in units of sigma, without the flank boxes of the detrending: at
@@ -284,6 +294,13 @@ tools:
       valid_fraction:
         implementation: scripts/valid_fraction.py
         mask: {min_fraction: 0.64, reason: "0.8 of the rows times 0.8 of the columns, the finite share that flanks and detrending windows need already"}
+        masked_before: >-
+          A masked diamond is missing in is_a and is_b before anything is derived: boundary strength of centre and flanks, flank shares,
+          delta IS, detrending and the state of a summit. No later step reads the unmasked value
+        guard: >-
+          One function (ebmg_v32_caller.guard_of) for tuning pairs, query and benchmark adapter. A bin that lost its score, and every bin
+          within core_radius_bins (3) of it, is not eligible, with the reason LOW_VALID_FRACTION. evaluable keeps the domain before this
+          mask, so that R6 counts those bins as lost
         delta_bs: missing where a masked diamond leaves the viewpoint fewer than 8 scales
         gain: "P = sum(m) over the diamond / sum(m) over its valid pixels, m = 1 / distance; a track minus its flanks: (P_bin + mean P of the flanks / 2) / 1.5"
         inflation: "sigma * sqrt(1 + lambda * (P - 1))"
@@ -293,7 +310,8 @@ tools:
         lambda: from tuning pairs only, so that median |z| of the reduced diamonds equals that of the full ones in the same coverage stratum
         full_gain: 1.05
         min_bins: 200               # full and reduced, otherwise lambda = 1 with a warning
-        applies_to: references and query alike, to the score after the detrending and to the differences that give tau
+        applies_to: references and query alike, to the score after the detrending and to the differences that give tau, taken first and divided by the factor second
+        gain_of_tau_tracks: P of the diamond itself for the IS bands, because tau reads IS that is not detrended; BS keeps the average with its flanks
         decay_exponent: -1.0
         flank_weight: 0.5
         never_tuned_on: [gate_R, gate_U1, gate_U2]
@@ -1099,11 +1117,35 @@ v3_2_validation:
     gate U2; its effect on v2 and on that score is a separate task. Native cooltools calls never had this defect.
   development:
     implementation: scripts/benchmark/v32_dev.py, run by scripts/benchmark/v32_dev.sh
-    output: outputs/v3_2_dev_v1_4_0
+    output: outputs/v3_2_dev_v1_5_0       # v3_2_dev_v1_4_0 was never created
+    reuse:          # read only; any difference is ERROR[ARCHIVE] and stops the run
+      run: outputs/v3_2_dev_v1_3_0
+      commit: fbc937de48d15bb05f692aab7fe636fe50839c84
+      arms: [M1, M2, M3]
+      also: [bilateral IS tables, CHESS report of gate U2]
+      pins: config/v3_2_dev_v1_3_0.sha256
+      verified: provenance commit, file list, SHA-256 of every pinned file, scripts, parameters, inputs and outputs of the run records, and shared scripts identical to this commit
+      missing_variant: accepted for M3 of this run alone, after it was verified; it is lag1
+      not_available: autocorrelation_check, which did not exist when M3 ran
+    null_rate_denominators:
+      callable: units that pass the guard of the arm, as in the calibration of t*; the limit applies to this rate
+      baseline: units evaluable before the mask for valid pixels, equal in every arm; always reported beside it
+    truth: >-
+      A1 ranks the archived baseline boundaries in every arm. One that an arm cannot call ranks last and stays in the truth and in the
+      denominators of recall and AUPRC; different sets are ERROR[TRUTH_SET]
+    gap_diagnostic:
+      implementation: scripts/benchmark/gap_diagnostic.py
+      role: report; no verdict reads it
+      cells: default calls at native_4kb, every arm and query
+      zones: [within_20kb, ring_20_40kb, beyond_40kb]       # the last one is the control
+      factors: [gap_kind, gap_ice_ratio, local_ice_ratio, local_coverage]
+    expectation: >-
+      The native_4kb upgrade gate is expected to fail for M5 and M6 too. The audit puts the correction of the BS noise beside gaps at
+      1.5 to 5 %, against an excess of 1.89 to 4.56 times. No further correction is added and the gate is not relaxed.
     data: gates R, U1 and U2 chr2 only
     sealed: [confirm_v1_1_6, v3_1_human_v1_2_3, v3_1_human_v1_2_4, v3_1_u2_mouse_v1_2_3, v3_2_dev_v1_3_0]      # only read
     exposure: >-
-      Gates R, U1 and U2 chr2 were exposed before v1.3.0, and the results of M0-M3 in outputs/v3_2_dev_v1_3_0 led to v1.4.0. A pass of
+      Gates R, U1 and U2 chr2 were exposed before v1.3.0, and the results of M0-M3 in outputs/v3_2_dev_v1_3_0 led to v1.4.0 and v1.5.0. A pass of
       any arm here is a regression on development data and never a confirmation.
     attribution: {"M6 - M5": second-order tau, "M6 - M4": valid-pixel correction, "M4 - M3": order of the differences and scaled minimum, "M5 - M2": correction together with a new fit}
     arms:
@@ -1115,7 +1157,7 @@ v3_2_validation:
       M5: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: valid_fraction, threshold: fitted again}
       M6: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: second_order_valid_fraction, threshold: fitted again}
     tau_ratio_arms: [M3, M4, M6]       # M5 has no tau
-    legacy_is_check: the recomputed legacy IS agrees with the archive to 1e-4 and has the same missing viewpoints, otherwise the run stops
+    legacy_is_check: the recomputed legacy IS agrees with the archive to 1e-4 and has the same missing viewpoints; passed in the reused run on every gate, not repeated
     limits:
       null_call_rate: 0.010
       R6_floor: {R: 0.85, U1: 0.85, U2: 0.75}
@@ -1715,3 +1757,13 @@ changelog:
       for the valid pixels of each diamond. Arms M4, M5 and M6 test them alone and together; M0-M3 stay as they were. M6 takes the place of
       M3 in replaces_v2_when. Registered before any result of M4-M6 existed. Every limit of a gate, the limit 1.10 of the tau ratio and
       max_tau 3.0 stay. Both changes were chosen after seeing development data, so only C1 and C2 can confirm them. v2 stays the default.
+  - version: 1.5.0
+    date: 2027-01-01
+    approved_by: owner, by dispatch of task_6413df1b35a8
+    note: >-
+      Repairs the implementation of v1.4.0 after an independent audit of commit 3f451a1 and before any result of M4-M6. The mask of low
+      valid shares now precedes boundary strength, shares and summit state; tuning, query and adapter share one guard that also
+      leaves out the smoothing reach of a lost bin; tau of the IS bands uses the gain of the diamond itself. Null rates are
+      reported over callable and baseline units. New reports without a verdict: autocorrelation_check and gap_diagnostic. M1-M3 are
+      reused from outputs/v3_2_dev_v1_3_0 by hash, and only M4-M6 run. The estimator of tau, every limit, the mask of 0.64 and the floor
+      of 500 stay. v2 stays the default.
