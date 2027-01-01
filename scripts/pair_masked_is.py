@@ -17,8 +17,9 @@ y+1..y+w, for viewpoints y in [w, n-w). In the two masked modes
 In bilateral_valid_mask a viewpoint is kept in both samples or in neither, so both means run over the same pixels and
 both chromosome means over the same viewpoints. Nothing is smoothed, and coordinates are never closed up over a gap.
 
-Every table has a sidecar <table>.mask.json with the mode, the matrices and the SHA-256 of the table. The mode is also a
-part of the file name, so a masked table never takes the place of a legacy one.
+Every table has a sidecar <table>.mask.json with the mode, the rules, the pair, the side, the sample, the chromosomes, the
+matrices and the SHA-256 of the table. A reader names all of them itself (require_pair); a missing or another value is an
+error. The mode is also a part of the file name, so a masked table never takes the place of a legacy one.
 """
 import argparse
 import hashlib
@@ -33,7 +34,8 @@ SCALES = (32_000, 60_000, 92_000, 120_000, 152_000, 180_000, 212_000, 240_000, 2
 LEGACY, SINGLE, JOINT = "legacy_zero_nan", "single_na", "bilateral_valid_mask"
 MODES = (LEGACY, SINGLE, JOINT)
 MIN_VALID_SHARE = 0.5
-SCHEMA = "pair_masked_is/1"
+SCHEMA = "pair_masked_is/2"
+FIELDS = ("schema", "mask_mode", "rules", "pair", "side", "sample", "chroms", "cool_sha256", "table_sha256")       # all needed
 
 
 def half_width(scale_bp):
@@ -200,35 +202,64 @@ def write_pair(cools_a, cools_b, samples, pair, folder, mode, workers=1):
     with ProcessPoolExecutor(workers) as pool:
         parts = list(pool.map(_chromosome_job, jobs))
         unique = [sorted({str(path) for path in paths}) for paths in (cools_a, cools_b)]
-        hashes = [sorted(pool.map(sha256, paths)) for paths in unique]
+        hashes = [sorted(set(pool.map(sha256, paths))) for paths in unique]
     Path(folder).mkdir(parents=True, exist_ok=True)
     for number, target in enumerate(targets):
         partial = target.with_name(f".{target.name}.part")
         pd.concat([part[number] for part in parts], ignore_index=True).to_csv(partial, sep="\t", index=False)
         record = {"schema": SCHEMA, "mask_mode": mode, "rules": rules(), "pair": pair, "side": "ab"[number],
-                  "sample": samples[number], "cool_sha256": {"a": hashes[0], "b": hashes[1]}, "table_sha256": sha256(partial)}
+                  "sample": samples[number], "chroms": list(files[0]), "cool_sha256": {"a": hashes[0], "b": hashes[1]}, "table_sha256": sha256(partial)}
         sidecar(target).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
         partial.rename(target)
     return targets
 
 
-def require_joint(is_a, is_b, cools_a, cools_b):
-    """Refuse every IS pair that was not written in bilateral_valid_mask from exactly these matrices; returns the record."""
-    records = []
-    for side, table in zip("ab", (is_a, is_b)):
-        if not sidecar(table).is_file():
-            raise ValueError(f"ERROR[IS_MASK] {table} has no {sidecar(table).name}; a legacy table cannot serve caller v3.2")
-        record = json.loads(sidecar(table).read_text())
-        if (record.get("schema"), record.get("mask_mode")) != (SCHEMA, JOINT) or record.get("rules") != rules():
-            raise ValueError(f"ERROR[IS_MASK] {table}: mask mode {record.get('mask_mode')}, {JOINT} needed")
-        if record["side"] != side or record["table_sha256"] != sha256(table):
-            raise ValueError(f"ERROR[IS_MASK] {table} is not side {side} as it was written")
-        records.append(record)
-    found = {side: sorted(sha256(path) for path in paths) for side, paths in (("a", cools_a), ("b", cools_b))}
-    if any(record["cool_sha256"] != found for record in records):
-        raise ValueError("ERROR[IS_MASK] the two tables were not written together from the matrices of this query")
-    return {"mask_mode": JOINT, "pair": records[0]["pair"], "rules": records[0]["rules"],
+def read_record(table, *, mode, pair, side, sample, chroms):
+    """The sidecar of one table, after every field was compared with what the reader expects. Nothing has a default."""
+    path = sidecar(table)
+    if not path.is_file():
+        raise ValueError(f"ERROR[IS_MASK] {table} has no {path.name}; its mask mode, pair and sample are unknown")
+    record = json.loads(path.read_text())
+    absent = [name for name in FIELDS if not record.get(name)]
+    if absent:
+        raise ValueError(f"ERROR[IS_MASK] {path} does not state {', '.join(absent)}")
+    expected = {"schema": SCHEMA, "mask_mode": mode, "rules": rules(), "pair": pair, "side": side, "sample": sample}
+    unset = [name for name, value in expected.items() if not value] + ([] if chroms else ["chroms"])
+    if unset:
+        raise ValueError(f"ERROR[IS_MASK] {table}: the reader has to say which {', '.join(unset)} it needs")
+    wrong = [f"{name} {record[name]}, {value} needed" for name, value in expected.items() if record[name] != value]
+    missing = sorted(set(chroms) - set(record["chroms"]))
+    if missing:
+        wrong.append(f"no chromosome {', '.join(missing)}")
+    if wrong:
+        raise ValueError(f"ERROR[IS_MASK] {table}: {'; '.join(wrong)}")
+    if record["table_sha256"] != sha256(table):
+        raise ValueError(f"ERROR[IS_MASK] {table} was changed after it was written")
+    return record
+
+
+def require_pair(is_a, is_b, cools=None, *, mode, pair, samples, chroms):
+    """Refuse two IS tables that are not sides a and b of this pair in this mode; returns what was checked.
+
+    ``cools`` are the matrices (of A, of B) of the reader. Without them only the two tables are compared with each other.
+    """
+    if len(samples or ()) != 2:
+        raise ValueError("ERROR[IS_MASK] the two samples of the pair have to be named, A first")
+    records = [read_record(table, mode=mode, pair=pair, side=side, sample=sample, chroms=chroms)
+               for table, side, sample in zip((is_a, is_b), "ab", samples)]
+    found = records[0]["cool_sha256"] if cools is None else {
+        side: sorted({sha256(path) for path in paths}) for side, paths in zip("ab", cools)}
+    if set(found) != set("ab") or not all(found.values()) or any(record["cool_sha256"] != found for record in records):
+        raise ValueError(f"ERROR[IS_MASK] the tables of {pair} were not written together from the matrices of this query")
+    if records[0]["chroms"] != records[1]["chroms"]:
+        raise ValueError(f"ERROR[IS_MASK] the tables of {pair} hold different chromosomes")
+    return {"mask_mode": mode, "pair": pair, "samples": list(samples), "chroms": records[0]["chroms"], "rules": records[0]["rules"],
             "table_sha256": [record["table_sha256"] for record in records]}
+
+
+def require_joint(is_a, is_b, cools_a, cools_b, *, pair, samples, chroms):
+    """require_pair for caller v3.2: bilateral_valid_mask, and exactly these matrices."""
+    return require_pair(is_a, is_b, (cools_a, cools_b), mode=JOINT, pair=pair, samples=samples, chroms=chroms)
 
 
 def main(argv=None):

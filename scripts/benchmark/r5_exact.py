@@ -7,12 +7,19 @@
 The Holm family is fixed before any call is counted: EVERY cell 0 < E < 5 of one gate and one track, over its splits,
 primary tiers, flanks, operating points and domains. A cell without a hit stays in the family with p = 1.
 
+GRID lists every cell that a gate has to hold. The table is compared with it before anything else: a cell, split or track
+that is missing, unknown or listed twice is ERROR[R5_GRID], because a smaller family would be a weaker test.
+
+    scope external       a 20 kb tool: track unified_20kb alone
+    scope snap_upgrade   a caller of SNAP-HiC-Diff: gates R and U1 need native_4kb as well; gate U2 never had that track
+
 A passed test of few expected calls says little, so every exact cell also shows, at the first Holm step (0.05 / m):
 the smallest count that would fail, the power at a true fold of 3, and the fold that is found with a power of 0.80.
 
-    r5_exact.py evaluation/gap_enrichment.tsv --out r5.tsv
+    r5_exact.py evaluation/gap_enrichment.tsv --gate U1 --scope snap_upgrade --out r5.tsv
 """
 import argparse
+from itertools import product
 from pathlib import Path
 import sys
 
@@ -28,6 +35,44 @@ UNIFIED, NATIVE = "unified_20kb", "native_4kb"
 ALPHA, NULL_FOLD, EXACT_BELOW = 0.05, 1.5, 5.0
 POWER_FOLD, MIN_POWER = 3.0, 0.80
 KEY = ["split", "track", "tier", "flank_bp", "operating_point", "domain"]
+SUB_TIERS = tuple(f"{tier}.{part}" for tier in ("G3_raw_zero", "G4_ice_nan") for part in ("A_only", "B_only", "both"))    # shown, not judged
+FLANKS = (0, 20_000, 40_000)
+_BOTH, _FPR = ("v3_1", "v3_1d"), ("default", "top_200", "equal_fpr_0.005")
+GRID = {          # {gate: {track: (splits, operating points, domains)}}, fixed in contract v3_2_validation.R5.grid
+    "R": {UNIFIED: (("call_rep1", "call_rep2", "null"), _FPR, _BOTH), NATIVE: (("call_rep1", "call_rep2", "null"), ("default",), ("v3_1",))},
+    "U1": {UNIFIED: (("K562", "HAP1"), ("default",), _BOTH), NATIVE: (("K562", "HAP1"), ("default",), ("v3_1",))},
+    "U2": {UNIFIED: (("call_rep1", "null"), _FPR, _BOTH)},
+}
+SCOPES = ("external", "snap_upgrade")
+ROLES = {UNIFIED: "gate", NATIVE: "snap_internal_upgrade"}
+
+
+def tracks_of(gate, scope):
+    if gate not in GRID or scope not in SCOPES:
+        raise ValueError(f"ERROR[R5_GRID] no grid for gate {gate} and scope {scope}")
+    return [track for track in GRID[gate] if track == UNIFIED or scope == "snap_upgrade"]
+
+
+def expected_keys(gate, scope, tiers=PRIMARY_TIERS):
+    """Every cell that the table of this gate has to hold, in the order of KEY."""
+    return {(split, track, tier, flank, point, domain) for track in tracks_of(gate, scope)
+            for split, point, domain in product(*GRID[gate][track]) for tier in tiers for flank in FLANKS}
+
+
+def check_grid(rows, gate, scope):
+    """The primary-tier rows, once they are exactly the declared grid. Expected counts are not looked at here."""
+    absent = [name for name in KEY if name not in rows.columns]
+    if absent:
+        raise ValueError(f"ERROR[R5_GRID] gate {gate}: the table has no column {', '.join(absent)}")
+    if rows[KEY].isna().any().any():
+        raise ValueError(f"ERROR[R5_GRID] gate {gate}: a key is missing; a split called null must be read as text")
+    keys = pd.Series(list(rows[KEY].itertuples(index=False, name=None)), index=rows.index, dtype=object)
+    expected, shown = expected_keys(gate, scope), expected_keys(gate, scope, SUB_TIERS)
+    problems = {"missing": expected - set(keys), "unexpected": set(keys) - expected - shown, "listed twice": set(keys[keys.duplicated()])}
+    text = [f"{len(cells)} {name}, first {sorted(cells, key=str)[0]}" for name, cells in problems.items() if cells]
+    if text:
+        raise ValueError(f"ERROR[R5_GRID] gate {gate}, scope {scope}: {'; '.join(text)}")
+    return rows[rows["tier"].isin(PRIMARY_TIERS)].reset_index(drop=True)
 
 
 def holm(p):
@@ -48,17 +93,8 @@ def critical_count(expected, alpha):
     return count
 
 
-def judge(rows):
-    """The primary-tier rows of ONE gate and track with their exact test and verdict (pass or fail)."""
-    if rows["track"].nunique() != 1:
-        raise ValueError("one call judges one track; each track has its own family")
-    rows = rows[rows["tier"].isin(PRIMARY_TIERS)].reset_index(drop=True)
-    for split, own in rows.groupby("split"):
-        absent = sorted(set(PRIMARY_TIERS) - set(own["tier"]))
-        if absent:
-            raise ValueError(f"no row of {split} for {', '.join(absent)}")
-    if rows.duplicated(KEY).any():
-        raise ValueError("a cell is listed twice")
+def _judge_track(rows):
+    """The exact test and the verdict (pass or fail) of one complete track; judge_gate has checked the grid."""
     observed, expected = rows["observed"].to_numpy(int), rows["expected"].to_numpy(float)
     if not np.isfinite(expected).all() or ((expected <= 0) & (observed > 0)).any():
         raise ValueError("ERROR[R5_DOMAIN] calls were counted where none can be expected")
@@ -84,10 +120,11 @@ def judge(rows):
                        verdict=np.where(failed, "fail", "pass"))
 
 
-def judge_gate(rows):
-    """Both tracks of one gate. native_4kb is the internal upgrade gate of SNAP callers, never a rule for 20 kb tools."""
-    roles = {UNIFIED: "gate", NATIVE: "snap_internal_upgrade"}
-    return pd.concat([judge(own).assign(role=roles[track]) for track, own in rows.groupby("track")], ignore_index=True)
+def judge_gate(rows, gate, scope):
+    """All tracks of one gate. native_4kb is the internal upgrade gate of SNAP callers, never a rule for 20 kb tools."""
+    rows = check_grid(rows, gate, scope)
+    return pd.concat([_judge_track(rows[rows["track"].eq(track)].reset_index(drop=True)).assign(role=ROLES[track])
+                      for track in tracks_of(gate, scope)], ignore_index=True)
 
 
 def summary(judged):
@@ -99,13 +136,15 @@ def summary(judged):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("table", help="gap_enrichment.tsv of one whole gate")
+    parser.add_argument("--gate", required=True, choices=list(GRID))
+    parser.add_argument("--scope", required=True, choices=SCOPES)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     from benchmark import schema
     if Path(args.out).exists():
         parser.error(f"{args.out} exists already")
-    rows = pd.read_csv(args.table, sep="\t")
-    schema.write_table(judge_gate(rows.drop(columns=["verdict", "judged"], errors="ignore")), args.out)
+    rows = schema.read_table(args.table).drop(columns=["verdict", "judged"], errors="ignore")
+    schema.write_table(judge_gate(rows, args.gate, args.scope), args.out)
 
 
 if __name__ == "__main__":

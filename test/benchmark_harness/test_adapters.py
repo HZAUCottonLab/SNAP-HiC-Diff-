@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 import boundary_strength_state as strength
+import ebmg_v32_caller as v32
 from benchmark import schema
 from benchmark.adapters import (
     base, chess_adapter, diffdomain_adapter, hicdifferentialtad_adapter, is_tracks, neutral_tads, snap_adapter,
@@ -349,11 +350,22 @@ def test_a_blocked_pair_is_a_failed_cell_and_not_zero_calls(tmp_path):
     Path(blocked.parameters["snap_loci"]).unlink()
     with pytest.raises(ToolFailure, match="tau_bs = 3.400") as failure:
         snap_adapter.run(blocked)
-    assert failure.value.outcome == "qc_blocked"
+    assert (failure.value.outcome, failure.value.exit_code) == (base.BLOCKED, base.BLOCKED_EXIT) == (v32.BLOCKED, v32.BLOCKED_EXIT)
     record = dict.fromkeys(schema.OUTCOME_COLUMNS, "x") | {"outcome": "qc_blocked", "reason": "tau_bs = 3.400"}
     schema.record_outcome(tmp_path / "outcomes.tsv", record)
     with pytest.raises(ValueError, match="invalid outcome"):
         schema.record_outcome(tmp_path / "other.tsv", {**record, "outcome": "blocked"})
+
+
+@pytest.mark.parametrize("outcomes, code", [
+    (["success"], 0), (["success", "success"], 0), (["qc_blocked"], 4), (["success", "qc_blocked"], 4), (["qc_blocked", "qc_blocked"], 4),
+    (["error"], 1), (["timeout"], 1), (["qc_blocked", "error"], 1), ([], 1)])
+def test_the_exit_code_of_an_adapter_tells_a_block_from_a_failure(monkeypatch, outcomes, code):
+    left = list(outcomes)
+    monkeypatch.setattr(base, "run_cell", lambda adapter, context: left.pop(0))
+    with pytest.raises(SystemExit) as stop:
+        base.finish(SimpleNamespace(log_path="log"), *[SimpleNamespace(TOOL="x")] * len(outcomes))
+    assert stop.value.code == code
 
 
 def test_the_mask_of_the_caller_is_repeated_on_the_tracks():

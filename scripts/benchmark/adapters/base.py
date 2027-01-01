@@ -17,6 +17,7 @@ from benchmark.contract import load_contract
 from benchmark.runner import Limits, ToolFailure, run_command
 
 SAMPLES = ("A", "B")
+BLOCKED, BLOCKED_EXIT = "qc_blocked", 4          # as ebmg_v32_caller.py; never the generic failure 1
 
 
 @dataclass
@@ -267,11 +268,17 @@ def context_from(args, **parameters):
                    parameters=parameters)
 
 
+def exit_code(outcomes):
+    """0 when every cell succeeded, 4 when quality control blocked a pair and nothing else failed, otherwise 1."""
+    failed = {outcome for outcome in outcomes if outcome != "success"}
+    return 0 if outcomes and not failed else BLOCKED_EXIT if failed == {BLOCKED} else 1
+
+
 def finish(context, *adapters):
-    """Command-line end of the adapters: exit 1 after a recorded failure."""
-    failed = False
+    """Command-line end of the adapters; the exit code says what outcomes.tsv says, see exit_code."""
+    outcomes = []
     for adapter in adapters:
         outcome = run_cell(adapter, context)
-        failed |= outcome != "success"
+        outcomes.append(outcome)
         print(json.dumps({"tool": adapter.TOOL, "outcome": outcome, "log": str(context.log_path)}))
-    raise SystemExit(int(failed))
+    raise SystemExit(exit_code(outcomes))

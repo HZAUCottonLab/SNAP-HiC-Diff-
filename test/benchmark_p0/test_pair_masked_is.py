@@ -140,6 +140,9 @@ def written(tmp_path_factory):
     return root, cools, tables
 
 
+WANTED = {"pair": "P", "samples": ("A", "B"), "chroms": ["chr1"]}
+
+
 def test_every_mode_has_its_own_files_and_a_sidecar(written):
     _, cools, tables = written
     assert len({path for pair in tables.values() for path in pair}) == 6
@@ -150,7 +153,10 @@ def test_every_mode_has_its_own_files_and_a_sidecar(written):
             assert record["table_sha256"] == masked_is.sha256(path)
     a, b = (pd.read_csv(path, sep="\t") for path in tables[masked_is.JOINT])
     assert len(a) == 400 * 10 and a["IS"].isna().equals(b["IS"].isna())
-    assert masked_is.require_joint(*tables[masked_is.JOINT], [cools[0]], [cools[1]])["mask_mode"] == masked_is.JOINT
+    assert masked_is.require_joint(*tables[masked_is.JOINT], [cools[0]], [cools[1]], **WANTED)["mask_mode"] == masked_is.JOINT
+    for mode, pair in tables.items():
+        found = masked_is.require_pair(*pair, mode=mode, **WANTED)
+        assert (found["mask_mode"], found["pair"], found["samples"], found["chroms"]) == (mode, "P", ["A", "B"], ["chr1"])
     with pytest.raises(ValueError, match="exist already"):
         masked_is.write_pair([cools[0]], [cools[1]], ("A", "B"), "P", written[0], masked_is.JOINT)
 
@@ -160,14 +166,44 @@ def test_only_the_joint_tables_of_these_matrices_are_admitted(written, tmp_path)
     a, b = tables[masked_is.JOINT]
     for one, other, cool_a, cool_b, message in (
             (*tables[masked_is.LEGACY], *cools, "legacy_zero_nan"), (*tables[masked_is.SINGLE], *cools, "single_na"),
-            (b, a, *cools, "not side a"), (a, b, *cools[::-1], "not written together")):
+            (b, a, *cools, "side b, a needed"), (a, b, *cools[::-1], "not written together")):
         with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*{message}"):
-            masked_is.require_joint(one, other, [cool_a], [cool_b])
+            masked_is.require_joint(one, other, [cool_a], [cool_b], **WANTED)
     bare = tmp_path / "bare.tsv"
     bare.write_bytes(a.read_bytes())
     with pytest.raises(ValueError, match="has no bare.tsv.mask.json"):
-        masked_is.require_joint(bare, b, [cools[0]], [cools[1]])
+        masked_is.require_joint(bare, b, [cools[0]], [cools[1]], **WANTED)
     masked_is.sidecar(bare).write_bytes(masked_is.sidecar(a).read_bytes())
     bare.write_text(bare.read_text() + "\n")
-    with pytest.raises(ValueError, match="not side a as it was written"):
-        masked_is.require_joint(bare, b, [cools[0]], [cools[1]])
+    with pytest.raises(ValueError, match="was changed after it was written"):
+        masked_is.require_joint(bare, b, [cools[0]], [cools[1]], **WANTED)
+
+
+def test_every_field_of_the_sidecar_is_needed(written, tmp_path):
+    a, b = (tmp_path / path.name for path in written[2][masked_is.JOINT])
+    for copy, path in zip((a, b), written[2][masked_is.JOINT]):
+        copy.write_bytes(path.read_bytes())
+        masked_is.sidecar(copy).write_bytes(masked_is.sidecar(path).read_bytes())
+    cools, good = [[cool] for cool in written[1]], json.loads(masked_is.sidecar(a).read_text())
+    assert set(good) == set(masked_is.FIELDS)
+    masked_is.require_joint(a, b, *cools, **WANTED)
+    for name in masked_is.FIELDS:
+        for record in ({key: value for key, value in good.items() if key != name}, {**good, name: None}):
+            masked_is.sidecar(a).write_text(json.dumps(record))
+            with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*does not state {name}"):
+                masked_is.require_joint(a, b, *cools, **WANTED)
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"pair": "Q"}, "pair P, Q needed"), ({"samples": ("B", "A")}, "sample A, B needed"), ({"samples": ("A", "C")}, "sample B, C needed"),
+    ({"chroms": ["chr1", "chr2"]}, "no chromosome chr2"), ({"pair": None}, "which pair"), ({"samples": ("A", "")}, "which sample"),
+    ({"samples": None}, "have to be named"), ({"chroms": []}, "which chroms")])
+def test_tables_of_another_pair_sample_or_chromosome_are_refused(written, changes, message):
+    with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*{message}"):
+        masked_is.require_joint(*written[2][masked_is.JOINT], *([cool] for cool in written[1]), **{**WANTED, **changes})
+
+
+def test_the_tables_of_m1_and_m2_are_never_exchanged(written):
+    for mode, other in ((masked_is.SINGLE, masked_is.JOINT), (masked_is.JOINT, masked_is.SINGLE)):
+        with pytest.raises(ValueError, match=f"mask_mode {other}, {mode} needed"):
+            masked_is.require_pair(*written[2][other], mode=mode, **WANTED)

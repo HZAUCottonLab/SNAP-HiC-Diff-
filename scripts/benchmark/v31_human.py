@@ -274,8 +274,8 @@ def cell_command(gate, split, commit):
     return command
 
 
-def run_all(commands, folder, tolerate=False):
-    """Run named commands side by side; a failure is reported after all have ended. Returns the names that failed."""
+def run_codes(commands, folder):
+    """Run named commands side by side, each with its own log; {name: exit code} after all have ended."""
     folder.mkdir(parents=True, exist_ok=True)
 
     def one(item):
@@ -288,6 +288,12 @@ def run_all(commands, folder, tolerate=False):
     with ThreadPoolExecutor(len(commands)) as pool:
         codes = dict(pool.map(one, commands.items()))
     print(codes, flush=True)
+    return codes
+
+
+def run_all(commands, folder, tolerate=False):
+    """run_codes, where a failure is reported after all have ended. Returns the names that failed."""
+    codes = run_codes(commands, folder)
     failed = [name for name, code in codes.items() if code]
     if failed and not tolerate:
         raise SystemExit(f"failed, see {' '.join(f'{folder / name}.log' for name in failed)}")

@@ -114,6 +114,12 @@ def _spread(values):
     return eg._spread(values) if len(values) else float("nan")
 
 
+def positive(values):
+    """Finite and above 0, per value. A scale or a variance of 0 is a degenerate estimate, never a certain one."""
+    values = np.array([np.nan if value is None else value for value in np.atleast_1d(values)], dtype=float)
+    return np.isfinite(values) & (values > 0)
+
+
 def measure(chroms, params):
     """Scale of the lag-1 differences inside quiet runs. A block is 5 Mb of one chromosome."""
     tracks = {name: channel_tracks(chrom, params) for name, chrom in chroms.items()}
@@ -138,16 +144,17 @@ def measure(chroms, params):
     scale = np.array([_spread(column) for column in steps.T])
     variance = np.full(len(CHANNELS), np.nan)
     if not problems:
-        if not (np.isfinite(scale) & (scale > 0)).all():
+        if not positive(scale).all():
             problems.append("a channel has no finite positive noise scale")
         else:
             group = np.searchsorted(np.cumsum([len(part) for part in np.array_split(own, JACKKNIFE_GROUPS)]),
                                     np.searchsorted(own, blocks), side="right")
             with np.errstate(divide="ignore", invalid="ignore"):
                 left = np.log([[_spread(column[group != g]) for column in steps.T] for g in range(JACKKNIFE_GROUPS)])
+                left -= left[0]             # so that equal estimates give exactly 0, not the rounding error of their mean
                 variance = (JACKKNIFE_GROUPS - 1) / JACKKNIFE_GROUPS * np.square(left - left.mean(axis=0)).sum(axis=0)
-            if not np.isfinite(variance).all():
-                problems.append("the variance of a noise scale cannot be estimated")
+            if not positive(variance).all():
+                problems.append("the variance of a noise scale is not finite and positive")
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.array([_spread(column) for column in far_steps.T]) / scale
     return PairScale(tuple(map(float, scale)), tuple(map(float, variance)), int(sum(mask.sum() for mask in quiet.values())),
@@ -158,7 +165,11 @@ def measure(chroms, params):
 
 def reference_of(measured):
     """Level and spread of the reference pairs per channel, {channel: {...}}, from {pair: PairScale}."""
-    blocked = [f"{name}: {'; '.join(own.problems)}" for name, own in measured.items() if own.problems]
+    unusable = lambda own: [text for text, values in (("a noise scale is not finite and positive", own.scale),
+                                                      ("the variance of a noise scale is not finite and positive", own.log_variance))
+                            if not positive(values).all()]
+    found = {name: list(own.problems) or unusable(own) for name, own in measured.items()}
+    blocked = [f"{name}: {'; '.join(problems)}" for name, problems in found.items() if problems]
     if blocked:
         raise ValueError(f"ERROR[REFERENCE_QC] a reference pair has no noise scale: {' | '.join(blocked)}")
     if len(measured) < 2:
@@ -166,9 +177,10 @@ def reference_of(measured):
     result = {}
     for number, channel in enumerate(CHANNELS):
         scales = np.array([own.scale[number] for own in measured.values()])
-        noise = float(np.mean([own.log_variance[number] for own in measured.values()]))
-        result[channel] = {"scales": dict(zip(measured, map(float, scales))), "centre": float(np.median(scales)),
-                           "centre_log_variance": noise / len(scales),
+        variances = [float(own.log_variance[number]) for own in measured.values()]
+        noise = float(np.mean(variances))
+        result[channel] = {"scales": dict(zip(measured, map(float, scales))), "log_variances": dict(zip(measured, variances)),
+                           "centre": float(np.median(scales)), "centre_log_variance": noise / len(scales),
                            "omega2": max(MIN_OMEGA ** 2, float(np.var(np.log(scales), ddof=1)) - noise)}
     return result
 
@@ -196,7 +208,7 @@ def calibrate_measured(measured, reference):
     hat, observed, reasons = {}, {}, list(measured.problems)
     for number, channel in enumerate(CHANNELS):
         own, scale, variance = reference[channel], measured.scale[number], measured.log_variance[number]
-        usable = not measured.problems and np.isfinite([scale, variance]).all() and scale > 0
+        usable = not measured.problems and positive([scale, variance]).all()
         observed[channel] = scale / own["centre"] if usable else float("nan")
         hat[channel] = exp(log(observed[channel]) * own["omega2"] / (own["omega2"] + variance + own["centre_log_variance"])) \
             if usable else float("nan")
@@ -285,6 +297,24 @@ def code_sha256():
     return {Path(path).name: sha256(path) for path in (__file__, v31.__file__, eg.__file__, masked_is.__file__)}
 
 
+def check_noise(path, reference, pairs):
+    """Every frozen scale and variance, of each reference pair and of each left-out pair, is finite and positive."""
+    values = {}
+    for channel in CHANNELS:
+        own = reference[channel]
+        values.update({f"reference {channel} {name}": own.get(name) for name in ("centre", "centre_log_variance", "omega2")})
+        for kind in ("scales", "log_variances"):
+            if set(own.get(kind) or {}) != set(pairs):
+                raise ValueError(f"ERROR[NOISE_SCALE] {path}: reference {channel} {kind} do not name every tuning pair")
+            values.update({f"reference {channel} {kind} {name}": value for name, value in own[kind].items()})
+        for name, pair in pairs.items():
+            for kind in ("scale", "log_variance"):
+                values[f"{name} {kind} {channel}"] = pair["calibration"]["measured"][kind][channel]
+    wrong = [name for name, value in values.items() if not positive(value).all()]
+    if wrong:
+        raise ValueError(f"ERROR[NOISE_SCALE] {path}: not finite and positive: {', '.join(wrong)}")
+
+
 def load_null_params(path):
     """The frozen parameters and the whole record, after every check that caller v3.1 makes on its own file."""
     record = json.loads(Path(path).read_text())
@@ -305,12 +335,15 @@ def load_null_params(path):
     default = record["default_call"]
     threshold, ratio = v31.combine_thresholds({name: own["t_j"] for name, own in default["pairs"].items()})
     reference = record["reference"]
+    if set(reference) != set(CHANNELS):
+        raise ValueError(f"{path} has other channels")
+    check_noise(path, reference, default["pairs"])
     sound = (params.gate == "none" and v31.location_source(params) == match["location_source"]
              and np.allclose([threshold, ratio], [default["call_threshold"], default["max_over_median"]], rtol=1e-12)
-             and set(reference) == set(CHANNELS)
-             and all(own["omega2"] >= MIN_OMEGA ** 2 - 1e-15 and own["centre_log_variance"] >= 0 and own["centre"] > 0
-                     and set(own["scales"]) == set(default["pairs"])
+             and all(own["omega2"] >= MIN_OMEGA ** 2 - 1e-15
                      and np.isclose(own["centre"], np.median(list(own["scales"].values())), rtol=1e-12)
+                     and np.isclose(own["centre_log_variance"], np.mean(list(own["log_variances"].values())) / len(default["pairs"]),
+                                    rtol=1e-12, atol=0)
                      for own in reference.values()))
     if not sound:
         raise ValueError(f"{path} contradicts itself")
@@ -348,7 +381,8 @@ def run_fit_null(args):
         own = {name: [str(folder / part) for part in getattr(row, name).split(",") if part and part != "NA"] for name in columns[1:]}
         if len(own["is_a"]) != 1 or len(own["is_b"]) != 1 or not own["meltron_tables"]:
             raise ValueError(f"{row.pair_id} needs one insulation table per side and its Meltron tables")
-        masks[row.pair_id] = masked_is.require_joint(own["is_a"][0], own["is_b"][0], own["cool_a"], own["cool_b"])
+        masks[row.pair_id] = masked_is.require_joint(own["is_a"][0], own["is_b"][0], own["cool_a"], own["cool_b"], pair=row.pair_id,
+                                                     samples=tuple(chosen.loc[row.pair_id, ["sample_a", "sample_b"]]), chroms=sizes)
         files += [{"pair_id": row.pair_id, "kind": name, "path": path, "sha256": sha256(path)}
                   for name, paths in own.items() for path in paths]
         pairs[row.pair_id] = own

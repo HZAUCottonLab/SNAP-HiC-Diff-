@@ -15,6 +15,8 @@
 GATE is R, U1 or U2 (chr2 only). No other data is allowed: the 18 other autosomes of the mouse set (C1) and every Micro-C
 set (C2) stay unread. Archived folders are only read; all output goes to a new folder. A pair that v3.2 blocks is shown as
 qc_blocked in every check that needs it. It is never counted as zero calls, and never left out.
+Exit codes, outcomes.tsv and run records have to agree (4 if and only if qc_blocked), IS tables have to carry the mode, pair
+and samples of their arm, and the R5 table has to hold every declared cell; anything else stops the step.
 v32_dev.sh runs the steps.
 """
 import argparse
@@ -42,6 +44,7 @@ MASKS = {"M0": "legacy_zero_nan", "M1": "single_na", "M2": "bilateral_valid_mask
 NEW_ARMS = ("M1", "M2", "M3")
 MAX_IS_DIFFERENCE = 1e-4              # the archived matrices were written with 6 significant digits
 CPUS = 16                             # of one cell
+EXIT_CODES = {"success": 0, BLOCKED: 4}       # of the caller and of the harness cell; every other code stops the run
 TUNING_ERRORS = ("REFERENCE_QC", "TUNING_OUTLIER")          # v3.2 cannot be calibrated: qc_blocked, not a crash
 
 
@@ -86,19 +89,50 @@ class _Arm:
         table = pd.read_csv(self.archived / "chrom.sizes", sep="\t", header=None)
         return {chrom: int(size) for chrom, size in table.itertuples(index=False)}
 
+    def run_record(self, split):
+        return json.loads(self.loci(split).with_suffix(".ebmg.json").read_text())
+
+    def check_tables(self, pair, samples, cools=None):
+        """The IS tables of a pair carry the mode of this arm, this pair and these samples; see pair_masked_is.require_pair."""
+        import pair_masked_is as masked_is
+        return masked_is.require_pair(*self.tables(pair, samples), cools, mode=MASKS[self.arm], pair=pair, samples=samples, chroms=self.chroms)
+
+    def check_call(self, split, code):
+        """Exit code, run record and loci table of one call say the same, and the call read the tables of this arm."""
+        path, table = self.loci(split).with_suffix(".ebmg.json"), self.loci(split)
+        record = self.run_record(split) if path.is_file() else {}
+        outcome = BLOCKED if record.get("status") == BLOCKED else "success"
+        if not record or code != EXIT_CODES[outcome] or table.exists() != (outcome == "success"):
+            raise ValueError(f"ERROR[EXIT_CODE] call {self.gate} {self.arm} {split}: exit code {code}, run record "
+                             f"{record.get('status', 'success') if record else 'absent'}, loci table {'present' if table.exists() else 'absent'}")
+        if record.get("caller_mode") != CALLERS[self.arm]:
+            raise ValueError(f"ERROR[PROVENANCE] {path} is of caller {record.get('caller_mode')}, {CALLERS[self.arm]} needed")
+        masks = self.check_tables(split, self.queries[split])
+        if outcome == "success":
+            read = [record.get("inputs", {}).get(str(Path(own).resolve())) for own in self.tables(split, self.queries[split])]
+            if read != masks["table_sha256"]:
+                raise ValueError(f"ERROR[PROVENANCE] {path}: the call did not read the {MASKS[self.arm]} tables of {split}")
+        return outcome
+
+    def record_exit(self, split, code):
+        v31.write_json(self.cell(split) / "exit_code.json", {"exit_code": code})
+
     def status(self, split):
-        """success, or qc_blocked with its reasons; anything else has stopped the step that made it."""
+        """success, or qc_blocked with its reasons. Process, outcomes.tsv and run record have to agree, otherwise it stops."""
         if self.arm == "M0":
             return "success", ""
         from benchmark import schema
         own = schema.read_table(self.cell(split) / "calls/outcomes.tsv")
         own = own[own["tool"].eq("SNAP-HiC-Diff")]
-        if own.empty or own["outcome"].nunique() != 1 or own["outcome"].iloc[0] not in ("success", BLOCKED):
-            raise ValueError(f"{self.gate} {self.arm} {split}: no usable outcome")
-        return own["outcome"].iloc[0], "" if own["outcome"].iloc[0] == "success" else str(own["reason"].iloc[0])
-
-    def run_record(self, split):
-        return json.loads(self.loci(split).with_suffix(".ebmg.json").read_text())
+        code = json.loads((self.cell(split) / "exit_code.json").read_text())["exit_code"]
+        outcome = own["outcome"].iloc[0] if len(own) else "absent"
+        if sorted(own["track"]) != sorted(schema.TRACK_BP) or own["outcome"].nunique() != 1 or outcome not in EXIT_CODES:
+            raise ValueError(f"{self.gate} {self.arm} {split}: no usable outcome ({outcome})")
+        if code != EXIT_CODES[outcome] or not own["exit_code"].eq(EXIT_CODES[outcome]).all():
+            raise ValueError(f"ERROR[EXIT_CODE] cell {self.gate} {self.arm} {split}: outcome {outcome}, exit code {code} of the process "
+                             f"and {own['exit_code'].tolist()} in outcomes.tsv, {EXIT_CODES[outcome]} needed")
+        self.check_call(split, code)
+        return outcome, "" if outcome == "success" else str(own["reason"].iloc[0])
 
 
 class Human(_Arm, v31.Gate):
@@ -232,7 +266,7 @@ def fit_command(own):
 def call_command(own, split):
     a, b = own.tables(split, own.queries[split])
     command = swap(own.call_command(split), is_a=a, is_b=b, caller_mode=CALLERS[own.arm])
-    return swap(command, null_params_json=own.out / "null_params.v3_2.json") if own.arm == "M3" else command
+    return swap(command, null_params_json=own.out / "null_params.v3_2.json") + ["--is-pair", split] if own.arm == "M3" else command
 
 
 def cell_command(own, split, commit):
@@ -356,12 +390,22 @@ def block_all(own, reasons):
         v31.write_json(path, {"caller_mode": V32, "status": BLOCKED, "reasons": reasons, "calibration": None, "outputs": {}})
 
 
+def check_all_tables(own, arms):
+    """Every IS table that the calls and the fit will read, against the matrices of its pair."""
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = [(view, pair, samples, view.results) for view in arms.values() for pair, samples in view.queries.items()]
+    jobs += [(arms["M3"], pair, samples, own.tuning_results) for pair, samples in own.tuning.items()]
+    with ThreadPoolExecutor(8) as pool:          # hashing releases the GIL
+        list(pool.map(lambda job: job[0].check_tables(job[1], job[2], [job[0].balanced(job[3], sample) for sample in job[2]]), jobs))
+
+
 def caller(own):
     """Archived pair QC is checked again on the matrices themselves; M1 and M2 use the archived parameters unchanged."""
     logs = own.folder / "logs"
     for which in ("tuning", "null"):
         v31.check_pair_qc(own.archived, which)
     arms = {arm: own(arm) for arm in NEW_ARMS}
+    check_all_tables(own, arms)
     for view in arms.values():
         for split in view.queries:
             view.loci(split).parent.mkdir(parents=True)
@@ -369,38 +413,42 @@ def caller(own):
             shutil.copyfile(own.archived / name, view.out / name)
     write_manifest(arms["M3"])
     v31.run_all({f"call_{arm}_{split}": call_command(arms[arm], split) for arm in ("M1", "M2") for split in own.queries}, logs)
+    for arm in ("M1", "M2"):
+        for split in own.queries:
+            arms[arm].check_call(split, 0)
     last = arms["M3"]
-    if v31.run_all({"fit_null_M3": fit_command(last)}, logs, tolerate=True):
+    code = v31.run_codes({"fit_null_M3": fit_command(last)}, logs)["fit_null_M3"]
+    if code:
         lines = (logs / "fit_null_M3.log").read_text(errors="replace").splitlines()
         reasons = [line.split(": ", 1)[-1] for line in lines if any(f"ERROR[{name}]" in line for name in TUNING_ERRORS)]
-        if not reasons:
-            raise SystemExit(f"fit-null failed, see {logs / 'fit_null_M3.log'}")
+        if code != 1 or not reasons:             # a Python error that names its cause; never a killed process
+            raise SystemExit(f"fit-null failed with exit code {code}, see {logs / 'fit_null_M3.log'}")
         block_all(last, list(dict.fromkeys(reasons)))
         return
-    failed = v31.run_all({f"call_M3_{split}": call_command(last, split) for split in own.queries}, logs, tolerate=True)
-    for split in (name.removeprefix("call_M3_") for name in failed):
-        path = last.loci(split).with_suffix(".ebmg.json")
-        if not path.is_file() or last.run_record(split).get("status") != BLOCKED or last.loci(split).exists():
-            raise SystemExit(f"the call of {split} failed for a reason that is not QC, see {logs}/call_M3_{split}.log")
+    codes = v31.run_codes({f"call_M3_{split}": call_command(last, split) for split in own.queries}, logs)
+    for split in own.queries:
+        last.check_call(split, codes[f"call_M3_{split}"])          # 0 with a table or 4 with a blocked record; see the log of the call
 
 
 def cells(own):
     commit, logs = v31.clean_commit(), own.folder / "logs"
-    commands = {}
+    commands, cells_of = {}, {}
     for arm in NEW_ARMS:
         view = own(arm)
         for split in view.queries:
             view.cell(split).mkdir(parents=True)
             (view.cell(split) / "matched").symlink_to(view.matched(split))          # the evaluators look there; only read
             commands[f"cell_{arm}_{split}"] = cell_command(view, split, commit)
+            cells_of[f"cell_{arm}_{split}"] = view, split
         if own.gate == "U2":
             (view.out / "holdout").symlink_to(own.archived / "holdout")
     names = list(commands)
     for start in range(0, len(names), 3):           # three cells of CPUS cores fill the job
-        v31.run_all({name: commands[name] for name in names[start:start + 3]}, logs, tolerate=True)
-    for arm in NEW_ARMS:
-        for split in own.queries:
-            own(arm).status(split)                  # success or qc_blocked; anything else stops here
+        for name, code in v31.run_codes({name: commands[name] for name in names[start:start + 3]}, logs).items():
+            view, split = cells_of[name]
+            view.record_exit(split, code)
+    for view, split in cells_of.values():
+        view.status(split)                          # success or qc_blocked, by every witness; anything else stops here
     if own.gate == "U2":
         first, rest = chess_commands(own)
         if not v31.run_all({"chess_reference": first}, logs, tolerate=True):
@@ -412,6 +460,21 @@ def cells(own):
 def overall(verdicts):
     """fail, then qc_blocked, then undecidable, then pass; no verdict at all is undecidable."""
     return next((word for word in ("fail", BLOCKED, "undecidable") if word in verdicts), "pass" if verdicts else "undecidable")
+
+
+def judge_r5(gate, gaps):
+    """R5 rows of one arm, judged on the whole declared grid of the gate; a table with any other cells is refused."""
+    from benchmark import r5_exact
+    rows = gaps[gaps["operating_point"].ne("count_of_M0")] if len(gaps) else pd.DataFrame(columns=r5_exact.KEY)
+    return r5_exact.judge_gate(rows, gate, "snap_upgrade")
+
+
+def upgrade_verdict(gate, mine, internal):
+    """The gate together with R5 at native_4kb, which gates R and U1 need. Without that track there is no upgrade verdict."""
+    from benchmark import r5_exact
+    if r5_exact.NATIVE in r5_exact.tracks_of(gate, "snap_upgrade") and not internal and BLOCKED not in mine:
+        raise ValueError(f"ERROR[R5_GRID] gate {gate} has no native_4kb verdict, which an upgrade needs")
+    return overall(mine + internal)
 
 
 def tau_ratios(records, perturbed, null, limit):
@@ -457,7 +520,8 @@ def evaluate(own, workers):
     from concurrent.futures import ProcessPoolExecutor
     from benchmark import metrics_evaluator as me, r5_exact, schema
     from benchmark.contract import load_contract
-    rules = load_contract()["v3_2_validation"]["development"]["limits"]
+    validation = load_contract()["v3_2_validation"]
+    rules, history = validation["development"]["limits"], validation["R5"]
     folder, sizes, checks, r5, parts = own.folder / "evaluation", own.sizes(), [], [], []
     folder.mkdir()
     arms = {arm: own(arm) for arm in MASKS}
@@ -527,7 +591,7 @@ def evaluate(own, workers):
                 table = view.table(split, v31.V31, "boundary.tsv", "native_4kb").sort_values("rank")
                 native[split] = {"default": table[table["called_default"]], "count_of_M0": table.head(m0_native[split])}
         if arm == "M0":
-            gaps = pd.read_csv(own.archived / "evaluation/gap_enrichment.tsv", sep="\t").drop(columns=["judged", "verdict"])
+            gaps = schema.read_table(own.archived / "evaluation/gap_enrichment.tsv").drop(columns=["judged", "verdict"])
         else:
             jobs = [job for split in usable for job in view.gap_jobs(split, sizes, points[split], native.get(split))]
             jobs += [view.ata_job(split, points[split]["top_200"]) for split in own.perturbed
@@ -540,7 +604,7 @@ def evaluate(own, workers):
         if len(usable) < len(own.queries):           # the Holm family is fixed over all queries, so it cannot be judged
             note(arm, "R5", "all", BLOCKED, blocked=[split for split in own.queries if split not in usable])
         else:
-            judged = r5_exact.judge_gate(gaps[gaps["operating_point"].ne("count_of_M0")])
+            judged = judge_r5(own.gate, gaps)
             r5.append(judged.assign(gate=own.gate, arm=arm))
             for role, rows in judged.groupby("role"):
                 note(arm, "R5" if role == "gate" else "R5_native_4kb", "all", overall(list(rows["verdict"])), role=role, **r5_exact.summary(rows))
@@ -554,6 +618,11 @@ def evaluate(own, workers):
                 result = v31.two_fold([[v31.ata_values(path) for path in values], [own.ata_v2(split) for split in own.perturbed]], sizes)
                 note(arm, "top_200_ATA", "all", word(result["ci_low"] >= rules["ATA_noninferiority"]), **result)
         if arm == "M0":
+            for track, name in ((r5_exact.UNIFIED, "history_unified_20kb"), (r5_exact.NATIVE, "history_native_4kb")):
+                rows, known = judged[judged["track"].eq(track)], history[name].get(f"gate_{own.gate}")
+                if known:
+                    found = {"family": int(rows["family_size"].iloc[0]), "failed": int(rows["verdict"].eq("fail").sum())}
+                    note(arm, f"M0_reproduces_R5_{track}", "all", word(all(found[key] == known[key] for key in found)), archived=known, recomputed=found)
             made = {(row["check"], row["split"]): json.loads(row["detail"]).get("value") for row in checks if row["arm"] == "M0"}
             for (check, split), value in archived_numbers(own).items():
                 same = made.get((check, split)) is not None and np.isclose(made[check, split], value, rtol=1e-9, atol=0)
@@ -561,7 +630,7 @@ def evaluate(own, workers):
         mine = [row["verdict"] for row in checks if row["arm"] == arm and row["role"] == "gate"]
         note(arm, "gate", "all", overall(mine), role="summary", blocked=BLOCKED in mine)
         internal = [row["verdict"] for row in checks if row["arm"] == arm and row["role"] == "snap_internal_upgrade"]
-        note(arm, "upgrade", "all", overall(mine + internal), role="summary", internal=internal)      # gate plus R5 at native_4kb
+        note(arm, "upgrade", "all", upgrade_verdict(own.gate, mine, internal), role="summary", internal=internal)
 
     if own.gate == "U2":
         chess_report(own, sizes, note)

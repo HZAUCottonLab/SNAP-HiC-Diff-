@@ -109,6 +109,7 @@ def parse_args():
     v3.add_argument("--sample-units", help="exclusion map, needed with --samples")
     v3.add_argument("--out-20kb", help="calls per 20 kb bin and direction, input of locus_fdr.py")
     v3.add_argument("--out-evaluable-20kb", help="evaluable 20 kb bins, input of locus_fdr.py")
+    v3.add_argument("--is-pair", help=f"pair name in the .mask.json of both insulation tables, {v32.CALLER_V32} only (needed there)")
     v3.add_argument("--target-cis", type=int, help=f"D* of both samples, {' and '.join(THRESHOLD_CALLERS)} only")
     return parser.parse_args()
 
@@ -621,7 +622,7 @@ def calibrate_v32(args, caller, chroms, params, null_record):
     """
     from compute_knn_empirical_pvalue import atomic_json
     from knn_background import sha256
-    mask = masked_is.require_joint(args.is_a, args.is_b, args.cool_a, args.cool_b)
+    mask = masked_is.require_joint(args.is_a, args.is_b, args.cool_a, args.cool_b, pair=args.is_pair, samples=args.samples, chroms=chroms)
     found = v32.calibrate(chroms, params, null_record["reference"])
     if found.status != v32.BLOCKED:
         return v32.scaled(params, found.tau), found, mask
@@ -666,6 +667,8 @@ def main():
         config = yaml.safe_load(handle)
     settings = parse_is_change_settings(config, parse_cworld_is_settings(config))
     caller = caller_settings(args, config)
+    if args.is_pair and caller.mode != v32.CALLER_V32:
+        raise ValueError(f"--is-pair belongs to {v32.CALLER_V32}; caller {caller.mode} does not check the mask of its insulation")
     if args.allow_terminal_end_mismatch:
         terminal_ends = read_chrom_ends([*args.cool_a, *args.cool_b])
         regions = read_regions(

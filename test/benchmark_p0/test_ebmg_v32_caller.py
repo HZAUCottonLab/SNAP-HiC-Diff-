@@ -3,8 +3,11 @@ from dataclasses import replace
 import json
 from math import log
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
+import cooler
 import numpy as np
 import pandas as pd
 import pytest
@@ -96,7 +99,8 @@ def test_a_quiet_pair_never_lowers_the_threshold():
     (measured((1, 1, 1, 3.5)), "tau_long = 3.4"), (measured((3.5, 1, 1, 1)), "tau_bs = 3.4"),
     (measured(problems=["3 quiet blocks, 20 needed"]), "quiet blocks"),
     (measured((1, np.nan, 1, 1)), "tau_short cannot"), (measured((1, 1, 0, 1)), "tau_medium cannot"),
-    (measured(variance=(1e-4, 1e-4, np.nan, 1e-4)), "tau_medium cannot"),
+    (measured(variance=(1e-4, 1e-4, np.nan, 1e-4)), "tau_medium cannot"), (measured(variance=(0, 1e-4, 1e-4, 1e-4)), "tau_bs cannot"),
+    (measured(variance=(1e-4, 1e-4, 1e-4, -1e-9)), "tau_long cannot"), (measured(variance=(1e-4, np.inf, 1e-4, 1e-4)), "tau_short cannot"),
 ])
 def test_one_bad_channel_blocks_the_whole_pair(own, reason):
     found = v32.calibrate_measured(own, REFERENCE)
@@ -112,6 +116,28 @@ def test_the_reference_spread_has_a_floor_and_a_blocked_reference_stops():
     for pairs in ({"a": measured()}, {"a": measured(), "b": measured(problems=["no"])}):
         with pytest.raises(ValueError, match="REFERENCE_QC"):
             v32.reference_of(pairs)
+
+
+@pytest.mark.parametrize("bad", [dict(variance=(1e-4, 0, 1e-4, 1e-4)), dict(variance=(np.nan, 1e-4, 1e-4, 1e-4)), dict(scale=(1, 1, 1, 0))])
+def test_a_reference_pair_without_a_positive_variance_stops(bad):
+    """The mean over three pairs would hide one zero."""
+    with pytest.raises(ValueError, match=r"ERROR\[REFERENCE_QC\].*b: .*not finite and positive"):
+        v32.reference_of({"a": measured(), "b": measured(**bad), "c": measured()})
+
+
+@pytest.mark.parametrize("value", [0.1, 0.3, 1.7])           # the mean of 20 equal logarithms may differ from them in the last digit
+def test_twenty_equal_jackknife_scales_block_the_query(fitted, monkeypatch, value):
+    monkeypatch.setattr(v32, "_spread", lambda values: value)
+    own = v32.measure(quiet_pair(np.random.default_rng(1)), fitted[0])
+    assert own.log_variance == (0.0,) * 4 and own.problems == ("the variance of a noise scale is not finite and positive",)
+    found = v32.calibrate_measured(own, fitted[1])
+    assert found.status == "qc_blocked" and found.tau is None
+
+
+def test_twenty_equal_jackknife_scales_stop_the_fit(tuning, monkeypatch):
+    monkeypatch.setattr(v32, "_spread", lambda values: 0.1)
+    with pytest.raises(ValueError, match=r"ERROR\[REFERENCE_QC\].*T0: the variance of a noise scale is not finite and positive"):
+        v32.fit(tuning)
 
 
 def test_scaled_parameters_give_z_divided_by_tau():
@@ -192,14 +218,21 @@ def test_a_blocked_tuning_pair_stops_the_fit(tuning):
 
 # ── command line ─────────────────────────────────────────────────────────────
 
+def write_sidecar(table, pair, side, sample, hashes):
+    """The record that pair_masked_is.write_pair leaves beside a table."""
+    masked_is.sidecar(table).write_text(json.dumps({
+        "schema": masked_is.SCHEMA, "mask_mode": masked_is.JOINT, "rules": masked_is.rules(), "pair": pair, "side": side, "sample": sample,
+        "chroms": ["chr1"], "cool_sha256": hashes, "table_sha256": masked_is.sha256(table)}))
+
+
+def hashes_of(root, name):
+    return {side: [masked_is.sha256(root / f"{name}_{side}.cool")] for side in "ab"}
+
+
 def add_sidecars(root, name):
-    """The records that pair_masked_is.write_pair leaves beside its tables."""
-    hashes = {side: [masked_is.sha256(root / f"{name}_{side}.cool")] for side in "ab"}
-    for side in "ab":
-        table = root / f"{name}_{side}.tsv"
-        masked_is.sidecar(table).write_text(json.dumps({
-            "schema": masked_is.SCHEMA, "mask_mode": masked_is.JOINT, "rules": masked_is.rules(), "pair": name, "side": side,
-            "sample": f"{name}_{side}", "cool_sha256": hashes, "table_sha256": masked_is.sha256(table)}))
+    unit = "Q" if name == "LOUD" else name            # both queries are of the samples Q_rep1 and Q_rep2
+    for number, side in enumerate("ab", 1):
+        write_sidecar(root / f"{name}_{side}.tsv", name, side, f"{unit}_rep{number}", hashes_of(root, name))
 
 
 @pytest.fixture(scope="module")
@@ -242,7 +275,7 @@ def run(monkeypatch, project, out, query="Q", **changes):
         patch.setattr(caller, "main", lambda: codes.append(real()))
         call(patch, project, out, **{"caller-mode": "v3_2_adaptive", "is-a": project / f"{query}_a.tsv", "is-b": project / f"{query}_b.tsv",
                                      "cool-a": project / f"{query}_a.cool", "cool-b": project / f"{query}_b.cool",
-                                     "meltron-tables": project / f"{query}_m.tsv", **changes})
+                                     "meltron-tables": project / f"{query}_m.tsv", "is-pair": query, **changes})
     return codes[0]
 
 
@@ -267,9 +300,70 @@ def test_a_blocked_pair_leaves_a_record_and_no_table(project, tmp_path, monkeypa
     assert not [path.name for path in out.iterdir() if path.suffix in (".tsv", ".bed")]
 
 
-@pytest.mark.parametrize("change, message", [("no sidecar", r"ERROR\[IS_MASK\]"), ("v3.1 mode", "not a ebmg_v31_null"), ("gate", "no gate")])
+def test_a_degenerate_variance_ends_the_call_with_code_4(project, tmp_path, monkeypatch):
+    monkeypatch.setattr(v32, "_spread", lambda values: 0.1)
+    assert run(monkeypatch, project, tmp_path / "out") == 4
+    record = json.loads((tmp_path / "out/x_is_change_loci.ebmg.json").read_text())
+    assert record["status"] == "qc_blocked" and "the variance of a noise scale is not finite and positive" in record["reasons"]
+    assert not (tmp_path / "out/x_is_change_loci.tsv").exists()
+
+
+def write_mcool(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for number, size in enumerate((RES, 5 * RES)):
+        starts = np.arange(M * RES // size) * size
+        cooler.create_cooler(f"{path}::resolutions/{size}", pd.DataFrame({"chrom": "chr1", "start": starts, "end": starts + size, "weight": 1.0}),
+                             pd.DataFrame({"bin1_id": [0], "bin2_id": [0], "count": [1]}), mode="a" if number else "w")
+
+
+def test_code_4_goes_from_the_caller_through_the_harness_to_the_evaluation(project, tmp_path, monkeypatch):
+    """Caller, snap_adapter as its own process, outcomes.tsv, and the reader of v32_dev.py."""
+    from benchmark import schema, v32_dev as dev
+    monkeypatch.setattr(dev.v31, "CHROMS", ("chr1",))
+    view, split, samples = dev.arm_of("R", "M3", tmp_path / "dev", tmp_path / "outputs"), "call_rep1", ("Q_rep1", "Q_rep2")
+    view.queries = {split: samples}
+    tables = view.tables(split, samples)
+    tables[0].parent.mkdir(parents=True)
+    for side, sample, table in zip("ab", samples, tables):
+        shutil.copyfile(project / f"LOUD_{side}.tsv", table)
+        write_sidecar(table, split, side, sample, hashes_of(project, "LOUD"))
+        write_mcool(view.matched(split) / f"{side.upper()}.mcool")
+
+    code = run(monkeypatch, project, tmp_path / "call", "LOUD", **{
+        "is-a": tables[0], "is-b": tables[1], "is-pair": split, "out-primary": view.loci(split)})
+    assert code == 4 and view.check_call(split, code) == "qc_blocked"
+    for wrong in (0, 1):
+        with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
+            view.check_call(split, wrong)
+
+    done = subprocess.run([str(part) for part in dev.cell_command(view, split, "abc")], capture_output=True, text=True)
+    assert done.returncode == 4, done.stderr
+    path = view.cell(split) / "calls/outcomes.tsv"
+    rows = schema.read_table(path)
+    assert rows["outcome"].tolist() == ["qc_blocked"] * 2 and rows["exit_code"].tolist() == [4, 4]
+    assert not list(path.parent.glob("*.boundary.tsv"))
+    view.record_exit(split, done.returncode)
+    outcome, reason = view.status(split)
+    assert outcome == "qc_blocked" and reason and dev.overall(["pass", outcome]) == "qc_blocked"
+
+    for wrong in (0, 1):
+        view.record_exit(split, wrong)
+        with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
+            view.status(split)
+    view.record_exit(split, 4)
+    for changes in ({"exit_code": 1}, {"outcome": "success", "exit_code": 0}):
+        schema.write_table(rows.assign(**changes), path)
+        with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
+            view.status(split)
+
+
+@pytest.mark.parametrize("change, message", [("no sidecar", r"ERROR\[IS_MASK\]"), ("v3.1 mode", "not a ebmg_v31_null"), ("gate", "no gate"),
+    ("pair", r"ERROR\[IS_MASK\].*pair Q, T0 needed"), ("no pair", r"ERROR\[IS_MASK\].*which pair"),
+    ("samples", r"ERROR\[IS_MASK\].*sample Q_rep1, Q_rep2 needed"), ("pair for v3.1", "--is-pair belongs to")])
 def test_wrong_inputs_are_refused(project, tmp_path, monkeypatch, change, message):
-    changes = {"no sidecar": {"is-a": tmp_path / "legacy.tsv"}, "v3.1 mode": {"caller-mode": "v3_1_1d"}, "gate": {"gate-mode": "1d_only"}}[change]
+    changes = {"no sidecar": {"is-a": tmp_path / "legacy.tsv"}, "v3.1 mode": {"caller-mode": "v3_1_1d", "is-pair": None},
+               "pair": {"is-pair": "T0"}, "no pair": {"is-pair": None}, "samples": {"samples": ("Q_rep2", "Q_rep1")},
+               "pair for v3.1": {"caller-mode": "v3_1_1d"}, "gate": {"gate-mode": "1d_only"}}[change]
     (tmp_path / "legacy.tsv").write_bytes((project / "Q_a.tsv").read_bytes())
     with pytest.raises(ValueError, match=message):
         run(monkeypatch, project, tmp_path / "out", **changes)
@@ -279,9 +373,36 @@ def test_wrong_inputs_are_refused(project, tmp_path, monkeypatch, change, messag
 def test_an_edited_parameter_file_is_refused(project, tmp_path):
     record = json.loads((project / "null.json").read_text())
     v32.load_null_params(project / "null.json")
-    lower = {**record["reference"], "bs": {**record["reference"]["bs"], "omega2": 0.0}}
+    lower = {**record["reference"], "bs": {**record["reference"]["bs"], "omega2": 1e-6}}
     for change, message in (({"constants": {**record["constants"], "max_tau": 9}}, "other constants"), ({"reference": lower}, "contradicts"),
                             ({"schema": "ebmg_v31_null_params"}, "is not a"), ({"code_sha256": {}}, "another version")):
         (tmp_path / "edited.json").write_text(json.dumps({**record, **change}))
+        with pytest.raises(ValueError, match=message):
+            v32.load_null_params(tmp_path / "edited.json")
+
+
+@pytest.mark.parametrize("value", [0.0, -1e-9, None, float("nan"), float("inf")])
+@pytest.mark.parametrize("place", ["log_variances", "scales", "centre_log_variance", "centre", "omega2", "log_variance", "scale"])
+def test_frozen_noise_has_to_be_finite_and_positive(project, tmp_path, place, value):
+    record = json.loads((project / "null.json").read_text())
+    own = record["reference"]["short"]
+    if place in ("log_variances", "scales"):
+        own[place]["T1"] = value
+    elif place in ("log_variance", "scale"):
+        record["default_call"]["pairs"]["T1"]["calibration"]["measured"][place]["short"] = value
+    else:
+        own[place] = value
+    (tmp_path / "edited.json").write_text(json.dumps(record))
+    with pytest.raises(ValueError, match=r"ERROR\[NOISE_SCALE\].*not finite and positive"):
+        v32.load_null_params(tmp_path / "edited.json")
+
+
+def test_frozen_noise_names_every_pair_and_agrees_with_its_mean(project, tmp_path):
+    for change, message in ((lambda own: own.pop("log_variances"), "NOISE_SCALE.*do not name every tuning pair"),
+                            (lambda own: own["log_variances"].pop("T2"), "NOISE_SCALE.*do not name every tuning pair"),
+                            (lambda own: own["log_variances"].update(T2=own["log_variances"]["T2"] * 2), "contradicts")):
+        record = json.loads((project / "null.json").read_text())
+        change(record["reference"]["bs"])
+        (tmp_path / "edited.json").write_text(json.dumps(record))
         with pytest.raises(ValueError, match=message):
             v32.load_null_params(tmp_path / "edited.json")

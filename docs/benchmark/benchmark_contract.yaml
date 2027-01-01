@@ -241,7 +241,10 @@ tools:
         normalization: "log2(mean / chromosome mean); the chromosome mean runs over the viewpoints kept in both samples"
         smoothing: none
         gaps: coordinates are never closed up over a gap
-        key: the mode is part of the table name and of its sidecar .mask.json with SHA-256; v3.2 refuses any other mode
+        key: >-
+          The mode is part of the table name. The sidecar .mask.json states mode, rules (resolution, scales), pair, side, sample,
+          chromosomes, and the SHA-256 of the matrices and of the table. A reader names mode, pair, samples and chromosomes itself;
+          a missing field or any other value is ERROR[IS_MASK].
       channels: {bs: z_BS, short: [32, 60, 92], medium: [120, 152, 180], long: [212, 240, 272, 300]}     # kb
       quiet_zone:
         eligible: full gap rule of v3.1 and all four channels finite, every scale of a band included
@@ -262,8 +265,13 @@ tools:
       qc_blocked:
         when: any hat above 3.0, too few blocks or differences, or a scale or variance that is not finite and positive, in any channel
         effect: the whole pair; run record with status qc_blocked and the reasons, no table, exit code 4
+        variance_zero: a degenerate estimate, for example 20 equal leave-one-group-out scales; never read as certainty
+        exit_codes: >-
+          0 success, 4 qc_blocked, 1 any other failure, for the caller and for the harness cell. Exit code, outcomes.tsv and run
+          record have to agree; anything else stops the evaluation with ERROR[EXIT_CODE].
         evaluator: shown as qc_blocked in every check that needs the pair; never zero calls, never a pass, never left out
-      reference_qc: a tuning pair that is blocked stops fit-null with ERROR[REFERENCE_QC]; every query of that run is then qc_blocked
+      frozen_file: every scale and log variance of the references and of the left-out pairs is finite and positive, otherwise ERROR[NOISE_SCALE]
+      reference_qc: a tuning pair that is blocked, or whose scale or variance is not finite and positive, stops fit-null with ERROR[REFERENCE_QC]; every query of that run is then qc_blocked
       leave_one_out: >-
         A tuning pair is never its own reference. Its sigma, correlations, r_0, noise level and omega2 come from the other pairs;
         the threshold of its left-out null rate is set without it as well.
@@ -1008,6 +1016,19 @@ v3_2_validation:
   R5:
     implementation: scripts/benchmark/r5_exact.py
     cells: the five primary tiers of v3_1_validation.gate_R.R5_rule, every query, operating point, domain and flank
+    grid:       # one key = (split, track, tier, flank_bp, operating_point, domain); compared with the table before 0 < E < 5 is looked at
+      rule: a missing, unknown or doubled key, a missing split or a missing track is ERROR[R5_GRID]; there is no verdict without the whole grid
+      tiers: [G1_sequence, G2_mappability, G3_raw_zero, G4_ice_nan, G1_4_union]
+      flanks_bp: [0, 20000, 40000]
+      scopes: {external: [unified_20kb], snap_upgrade: [unified_20kb, native_4kb]}         # gate U2 never had native_4kb
+      gate_R:
+        unified_20kb: {splits: [call_rep1, call_rep2, "null"], operating_points: [default, top_200, equal_fpr_0.005], domains: [v3_1, v3_1d]}
+        native_4kb: {splits: [call_rep1, call_rep2, "null"], operating_points: [default], domains: [v3_1]}
+      gate_U1:
+        unified_20kb: {splits: [K562, HAP1], operating_points: [default], domains: [v3_1, v3_1d]}
+        native_4kb: {splits: [K562, HAP1], operating_points: [default], domains: [v3_1]}
+      gate_U2:
+        unified_20kb: {splits: [call_rep1, "null"], operating_points: [default, top_200, equal_fpr_0.005], domains: [v3_1, v3_1d]}
     exact:
       applies_to: 0 < expected < 5
       null: true fold <= 1.5
@@ -1025,6 +1046,9 @@ v3_2_validation:
       gate_U1: {family: 50, failed: 2, cells: {"K562 G4 0 kb": 0.0002811, "HAP1 G4 40 kb": 0.04464}}       # Holm p
       gate_U2: {family: 52, failed: 0}
       low_power: every exact cell of the three gates
+    history_native_4kb:         # archived v3.1; internal only
+      gate_R: {family: 15, failed: 0}
+      gate_U1: {family: 19, failed: 8}        # 1 by the exact test, 7 by the bootstrap
   tau_ratio: {max: 1.10, statistic: "tau_treat / tau_null per channel, the null pair from the same experiment", effect: hard fail}
   baselines: >-
     v2, v3.1 and cooltools_delta_BS keep their frozen results. ICE-NaN as 0 also reached the IS table that cooltools_delta_BS read in
@@ -1625,3 +1649,5 @@ changelog:
       qc_blocked, and an exact Poisson test with a fixed Holm family for R5 cells with fewer than 5 expected calls. Gates R, U1 and
       U2 chr2 are development data from now on. The cotton comparison H1398_vs_L134 is replaced by H1398_vs_H1409, and cotton becomes an
       applicability gate. Frozen results, calls and verdicts of v2, v3, v3.1 and other tools do not change, and v2 stays the default.
+      After an independent audit and before any run (task_92eb5415c829): a variance of 0 blocks a pair, the R5 grid is declared key by key,
+      exit codes and mask sidecars are checked against every other record. No constant, limit or family size changed.

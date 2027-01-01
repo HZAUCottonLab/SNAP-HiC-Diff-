@@ -1,16 +1,19 @@
 """Development runs M0-M3: nothing sealed or unexposed is touched, and a blocked pair never looks like a good one."""
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from benchmark import v32_dev as dev
+from benchmark import r5_exact, schema, v32_dev as dev
 from benchmark.contract import load_contract
 from benchmark.adapters import chess_adapter
 from benchmark.runner import ToolFailure
+import pair_masked_is as masked_is
 
 REPO = Path(__file__).resolve().parents[2]
 SHELL = REPO / "scripts/benchmark/v32_dev.sh"
@@ -89,9 +92,161 @@ def test_the_dry_run_prints_three_jobs_and_sends_none(tmp_path):
     assert done.returncode == 0 and len(lines) == 3 and all(line.startswith("dsub ") and "mem=240000MB" in line for line in lines)
     assert [line.split()[-1] for line in lines] == ["R", "U1", "U2"]
     assert run("submit").returncode == 2 and run("job", "R").returncode == 2        # not frozen; not on a login node
-    run("freeze", "--dry-run")                             # refused on a dirty tree, and never writes
     assert run("freeze", "--other").returncode == 2
     assert not (tmp_path / "sent").exists() and not (tmp_path / "dev").exists()
+
+
+@pytest.mark.parametrize("changes, code", [("", 0), (" M scripts/x.py", 2)])
+def test_the_dry_run_of_freeze_succeeds_on_a_clean_tree_and_writes_nothing(tmp_path, changes, code):
+    """git is a stand-in, because compute nodes have none."""
+    commit, root = "0123456789abcdef0123456789abcdef01234567", tmp_path / "dev"
+    git = f"""echo "$@" >> {tmp_path}/git.log
+case "$*" in *"status --porcelain"*) printf '%s' '{changes}' ;; *"rev-parse HEAD"*) echo {commit} ;; *) exit 9 ;; esac"""
+    env = {**fake(tmp_path / "bin", git=git, dsub=f"touch {tmp_path}/sent"), "ROOT": str(root)}
+    done = subprocess.run(["bash", str(SHELL), "freeze", "--dry-run"], env=env, capture_output=True, text=True)
+    assert done.returncode == code, done.stderr
+    if code == 0:
+        assert done.stdout.strip() == f"would freeze {commit} in {root}"
+    else:
+        assert "uncommitted changes" in done.stderr and "would freeze" not in done.stdout
+    assert not root.exists() and not (tmp_path / "sent").exists() and "archive" not in (tmp_path / "git.log").read_text()
+
+
+# ── R5 on the declared grid ──────────────────────────────────────────────────
+
+def gaps_of(gate):
+    """A table as the gap jobs leave it: every declared cell, one part that is only shown, and the extra native operating point."""
+    rows = pd.DataFrame(sorted(r5_exact.expected_keys(gate, "snap_upgrade")), columns=r5_exact.KEY).assign(
+        observed=0, expected=1.0, obs_exp_ci_low=np.nan)
+    extra = [rows.head(1).assign(tier="G4_ice_nan.both")]
+    if gate != "U2":
+        extra.append(rows[rows["track"].eq(r5_exact.NATIVE)].assign(operating_point="count_of_M0"))
+    return pd.concat([rows, *extra], ignore_index=True)
+
+
+@pytest.mark.parametrize("gate", ["R", "U1", "U2"])
+def test_r5_of_an_arm_needs_every_declared_cell(gate):
+    gaps = gaps_of(gate)
+    assert dev.judge_r5(gate, gaps)["verdict"].eq("pass").all()
+    partial = [gaps.drop(index=0), gaps[gaps["split"].ne(gaps["split"].iloc[0])], pd.DataFrame()]
+    if gate != "U2":
+        native = gaps["track"].eq(r5_exact.NATIVE)
+        partial += [gaps[~native], gaps[~(native & gaps["split"].eq(gaps["split"].iloc[0]))]]
+    for rows in partial:
+        with pytest.raises(ValueError, match=r"ERROR\[R5_GRID\]"):
+            dev.judge_r5(gate, rows)
+
+
+def test_an_upgrade_without_a_native_verdict_is_refused():
+    for gate in ("R", "U1"):
+        with pytest.raises(ValueError, match=r"ERROR\[R5_GRID\].*native_4kb"):
+            dev.upgrade_verdict(gate, ["pass"], [])
+        assert dev.upgrade_verdict(gate, ["pass"], ["fail"]) == "fail" and dev.upgrade_verdict(gate, ["pass"], ["pass"]) == "pass"
+        assert dev.upgrade_verdict(gate, ["pass", "qc_blocked"], []) == "qc_blocked"
+    assert dev.upgrade_verdict("U2", ["pass"], []) == "pass"           # gate U2 never had that track
+
+
+# ── exit codes and provenance ────────────────────────────────────────────────
+
+SAMPLES, SPLIT = ("HAP1_bio2", "HAP1_bio3"), "call_rep1"
+
+
+def write_arm(tmp_path, monkeypatch, arm="M3", blocked=False, code=None, rows=None, sidecar=None, drop=(), record=None):
+    """One finished cell of an arm on disk. The options spoil one witness each."""
+    monkeypatch.setattr(dev.v31, "CHROMS", ("chr1",))
+    view = dev.arm_of("R", arm, tmp_path / "dev", tmp_path / "outputs")
+    view.queries = {SPLIT: SAMPLES}
+    tables = view.tables(SPLIT, SAMPLES)
+    tables[0].parent.mkdir(parents=True)
+    for side, sample, table in zip("ab", SAMPLES, tables):
+        table.write_text(f"IS of {sample}\n")
+        own = {"schema": masked_is.SCHEMA, "mask_mode": dev.MASKS[arm], "rules": masked_is.rules(), "pair": SPLIT, "side": side, "sample": sample,
+               "chroms": ["chr1"], "cool_sha256": {"a": ["x"], "b": ["y"]}, "table_sha256": masked_is.sha256(table), **(sidecar or {})}
+        masked_is.sidecar(table).write_text(json.dumps({key: value for key, value in own.items() if key not in drop}))
+    expected = 4 if blocked else 0
+    loci = view.loci(SPLIT)
+    loci.parent.mkdir(parents=True)
+    if not blocked:
+        loci.write_text("loci\n")
+    inputs = {} if blocked else {str(table.resolve()): masked_is.sha256(table) for table in tables}
+    loci.with_suffix(".ebmg.json").write_text(json.dumps({"caller_mode": dev.CALLERS[arm], "status": "qc_blocked" if blocked else "success",
+                                                          "inputs": inputs, **(record or {})}))
+    for track in schema.TRACK_BP:
+        schema.record_outcome(view.cell(SPLIT) / "calls/outcomes.tsv", {
+            **dict.fromkeys(schema.OUTCOME_COLUMNS, "x"), "tool": "SNAP-HiC-Diff", "track": track,
+            "outcome": "qc_blocked" if blocked else "success", "exit_code": expected, "reason": "tau_bs" if blocked else "", **(rows or {})})
+    view.record_exit(SPLIT, expected if code is None else code)
+    return view
+
+
+def test_agreeing_witnesses_give_the_outcome(tmp_path, monkeypatch):
+    for arm in dev.NEW_ARMS:
+        assert write_arm(tmp_path / arm, monkeypatch, arm).status(SPLIT) == ("success", "")
+    assert write_arm(tmp_path / "blocked", monkeypatch, blocked=True).status(SPLIT) == ("qc_blocked", "tau_bs")
+
+
+@pytest.mark.parametrize("options", [
+    dict(blocked=True, code=0), dict(blocked=True, code=1), dict(blocked=True, code=-9), dict(code=4), dict(code=1), dict(code=137),
+    dict(blocked=True, rows={"exit_code": 1}), dict(blocked=True, rows={"exit_code": 0}), dict(rows={"exit_code": 4}),
+    dict(blocked=True, code=0, rows={"outcome": "success", "exit_code": 0}),          # only the run record says that the pair is blocked
+    dict(code=4, rows={"outcome": "qc_blocked", "exit_code": 4, "reason": "r"}),        # a block that the caller never made
+])
+def test_an_exit_code_that_disagrees_stops_the_evaluation(tmp_path, monkeypatch, options):
+    view = write_arm(tmp_path, monkeypatch, **options)
+    with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
+        view.status(SPLIT)
+
+
+def test_a_failed_or_absent_cell_is_no_outcome(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="no usable outcome"):
+        write_arm(tmp_path / "error", monkeypatch, code=1, rows={"outcome": "error", "exit_code": 1, "reason": "r"}).status(SPLIT)
+    view = write_arm(tmp_path / "half", monkeypatch)
+    path = view.cell(SPLIT) / "calls/outcomes.tsv"
+    schema.write_table(schema.read_table(path).head(1), path)
+    with pytest.raises(ValueError, match="no usable outcome"):
+        view.status(SPLIT)
+    (view.cell(SPLIT) / "exit_code.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        view.status(SPLIT)
+
+
+@pytest.mark.parametrize("arm", dev.NEW_ARMS)
+@pytest.mark.parametrize("sidecar, text", [
+    ({"mask_mode": "legacy_zero_nan"}, "mask_mode legacy_zero_nan"), ({"pair": "call_rep2"}, "pair call_rep2"),
+    ({"sample": "K562_bio1"}, "sample K562_bio1"), ({"side": "b"}, "side b, a needed"), ({"chroms": ["chr2"]}, "no chromosome chr1"),
+    ({"rules": {**masked_is.rules(), "resolution_bp": 10_000}}, "rules"), ({"schema": "pair_masked_is/1"}, "schema"),
+    ({"table_sha256": "0"}, "was changed")])
+def test_tables_of_another_mode_pair_or_sample_are_refused(tmp_path, monkeypatch, arm, sidecar, text):
+    with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*{text}"):
+        write_arm(tmp_path, monkeypatch, arm, sidecar=sidecar).status(SPLIT)
+
+
+@pytest.mark.parametrize("name", masked_is.FIELDS)
+def test_a_sidecar_without_one_field_is_refused(tmp_path, monkeypatch, name):
+    with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*does not state {name}"):
+        write_arm(tmp_path, monkeypatch, "M2", drop=(name,)).status(SPLIT)
+
+
+def test_tables_of_m2_cannot_serve_m1(tmp_path, monkeypatch):
+    """The same bytes and sidecars under the file names of the other arm."""
+    m2, m1 = write_arm(tmp_path, monkeypatch, "M2"), dev.arm_of("R", "M1", tmp_path / "dev", tmp_path / "outputs")
+    for old, new in zip(m2.tables(SPLIT, SAMPLES), m1.tables(SPLIT, SAMPLES)):
+        new.write_bytes(old.read_bytes())
+        masked_is.sidecar(new).write_bytes(masked_is.sidecar(old).read_bytes())
+    with pytest.raises(ValueError, match="mask_mode bilateral_valid_mask, single_na needed"):
+        m1.check_tables(SPLIT, SAMPLES)
+
+
+@pytest.mark.parametrize("record", [{"inputs": {}}, {"caller_mode": "v3_1_1d"}])
+def test_a_call_of_other_tables_or_another_caller_is_refused(tmp_path, monkeypatch, record):
+    with pytest.raises(ValueError, match=r"ERROR\[PROVENANCE\]"):
+        write_arm(tmp_path, monkeypatch, record=record).status(SPLIT)
+
+
+def test_the_call_of_m3_names_its_pair():
+    command = dev.call_command(dev.arm_of("U1", "M3", dev.DEFAULT_ROOT), "K562")
+    assert command[command.index("--is-pair") + 1] == "K562"
+    assert "--is-pair" not in dev.call_command(dev.arm_of("U1", "M2", dev.DEFAULT_ROOT), "K562")
 
 
 # ── TMPDIR ───────────────────────────────────────────────────────────────────
