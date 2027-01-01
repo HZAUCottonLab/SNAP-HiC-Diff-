@@ -99,6 +99,7 @@ preflight_submit() {
 preflight() {
   compute_only
   source "$ROOT/driver/env.sh"
+  source "$HERE/job_tmpdir.sh"; job_tmpdir v31_preflight
   PATH=$SNAPENV/bin:$PATH python "$HERE/v31_human.py" preflight U1 --root "$ROOT" --archive "$ARCHIVE" --workers 16
 }
 
@@ -107,6 +108,7 @@ compute_only() { case "$(hostname)" in cli-*) echo "compute nodes only; use r-su
 gate() {      # gate NAME [resumed]: the four steps; each stops the job when it fails
   compute_only
   source "$ROOT/driver/env.sh"
+  source "$HERE/job_tmpdir.sh"; job_tmpdir "v31_gate_$1" "$BENCH/python"
   local step=$ROOT/code/scripts/benchmark/v31_human.py
   local common=("$1" --root "$ROOT" --archive "$ARCHIVE")
   echo "node $(hostname) start $(date)"

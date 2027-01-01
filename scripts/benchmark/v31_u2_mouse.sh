@@ -125,9 +125,11 @@ case "${1:-}" in
   dry-run) compute_only; source "$ARCHIVE/driver/env.sh"; exec "$SNAPENV/bin/python" "$STEP" --dry-run --root "$ROOT" ;;
   freeze) freeze ;;
   preflight-submit) preflight_submit ;;
-  preflight) compute_only; source "$ROOT/$ARM/driver/env.sh"; PATH=$SNAPENV/bin:$PATH exec "$SNAPENV/bin/python" "$STEP" preflight $ARM --root "$ROOT" ;;
+  preflight) compute_only; source "$ROOT/$ARM/driver/env.sh"; source "$HERE/job_tmpdir.sh"; job_tmpdir v31_u2_preflight
+    PATH=$SNAPENV/bin:$PATH "$SNAPENV/bin/python" "$STEP" preflight $ARM --root "$ROOT" ;;
   chain) chain ;;
   manifest) compute_only; export MAXJOBS=2 GATE=gate_b_human; exec bash "$ROOT/$ARM/driver/snap.sh" main t_manifest.txt ;;
-  gate) compute_only; source "$ROOT/$ARM/driver/env.sh"; echo "node $(hostname) start $(date)"; steps; echo "DONE $(date)" ;;
+  gate) compute_only; source "$ROOT/$ARM/driver/env.sh"; source "$HERE/job_tmpdir.sh"; job_tmpdir v31_u2_gate "$BENCH/python"
+    echo "node $(hostname) start $(date)"; steps; echo "DONE $(date)" ;;
   *) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

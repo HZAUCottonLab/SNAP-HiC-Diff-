@@ -1,8 +1,9 @@
 #!/bin/bash
 # The whole test suite on one compute node, one pytest per folder side by side (locus_heatmap: per file, it is slow).
 #
-#   run_full_pytest.sh submit    login node: export the commit to $LOGS/<commit>/repo and submit one job on it
-#   run_full_pytest.sh run       compute node: run the tests of that copy (submitted by "submit")
+#   run_full_pytest.sh submit [--dry-run]   login node: export the commit to $LOGS/<commit>/repo and submit one job on it;
+#                                           --dry-run does the same checks, prints the job and writes nothing
+#   run_full_pytest.sh run                  compute node: run the tests of that copy (submitted by "submit")
 #
 # The copy is needed for three reasons. Compute nodes have no git, so the commit is written down beforehand. The cotton
 # manifests of this branch name links that are gone, so the copy takes the ones of commit 25a7ca4 (on master). And the
@@ -22,9 +23,19 @@ BENCH=/share/home/xhhuang24/biosoft/diff_tad_bench/py/bin
 BASE=/share/home/xhhuang24/biosoft/miniconda3/bin      # conda, and the Snakemake that production runs
 
 submit() {
+  local dry=""
+  case "${1:-}" in "") ;; --dry-run) dry=1 ;; *) echo "submit takes --dry-run only" >&2; exit 2 ;; esac
   [ -z "$(git -C "$HERE" status --porcelain)" ] || { echo "uncommitted changes" >&2; exit 2; }
   local commit out name uri; commit=$(git -C "$HERE" rev-parse HEAD); out=$LOGS/${commit:0:7}
   [ ! -e "$out" ] || { echo "$out exists already" >&2; exit 2; }
+  local command=(dsub -n v31_pytest -q arm -aa -R "cpu=16,mem=80000MB" -o "$out/job_%J.out" -e "$out/job_%J.err" bash "$out/repo/test/run_full_pytest.sh" run)
+  if [ -n "$dry" ]; then
+    for name in manifest manifest_mcool; do
+      while read -r uri; do [ -e "$uri" ] || { echo "$name.tsv names the missing $uri" >&2; exit 3; }; done \
+        < <(git -C "$HERE" show "$MANIFESTS:data/$name.tsv" | awk -F'\t' 'NR > 1 {print $2}')
+    done
+    printf '%q ' "${command[@]}"; echo; return
+  fi
   mkdir -p "$out/repo"
   git -C "$HERE" archive HEAD | tar -x -C "$out/repo"
   printf '{"commit": "%s", "uncommitted_changes": false}\n' "$commit" > "$out/code_provenance.json"
@@ -33,7 +44,7 @@ submit() {
     while read -r uri; do [ -e "$uri" ] || { echo "$name.tsv names the missing $uri" >&2; exit 3; }; done \
       < <(awk -F'\t' 'NR > 1 {print $2}' "$out/repo/data/$name.tsv")
   done
-  dsub -n v31_pytest -q arm -aa -R "cpu=16,mem=80000MB" -o "$out/job_%J.out" -e "$out/job_%J.err" bash "$out/repo/test/run_full_pytest.sh" run
+  "${command[@]}"
 }
 
 run_all() {
@@ -50,8 +61,10 @@ run_all() {
     PATH=${4:+$4:}$2:$PATH:$BASE "$2/python" -m pytest "${options[@]}" -p no:cacheprovider -W ignore --basetemp="$TMP_ROOT/$1" "$3" > "$out/$1.log" 2>&1 &
     jobs[$1]=$!
   }
-  TMP_ROOT=$(mktemp -d /tmp/v31_pytest.XXXXXX)
-  mkdir "$TMP_ROOT/production"; ln -s "$BASE/snakemake" "$TMP_ROOT/production/snakemake"
+  source "$HERE/scripts/benchmark/job_tmpdir.sh"
+  job_tmpdir v31_pytest "$BENCH/python"
+  TMP_ROOT=$TMPDIR/tests
+  mkdir -p "$TMP_ROOT/production"; ln -s "$BASE/snakemake" "$TMP_ROOT/production/snakemake"
   echo "node $(hostname), git: $(command -v git || echo none), commit $(cut -d'"' -f4 "$SNAP_CODE_PROVENANCE"), temporary files $TMP_ROOT"
   start harness "$BENCH" test/benchmark_harness
   start p0_bench "$BENCH" test/benchmark_p0
@@ -69,4 +82,4 @@ run_all() {
   exit $failed
 }
 
-case "${1:-}" in submit) submit ;; run) run_all ;; *) sed -n '2,5p' "${BASH_SOURCE[0]}"; exit 2 ;; esac
+case "${1:-}" in submit) submit "${@:2}" ;; run) run_all ;; *) sed -n '2,6p' "${BASH_SOURCE[0]}"; exit 2 ;; esac

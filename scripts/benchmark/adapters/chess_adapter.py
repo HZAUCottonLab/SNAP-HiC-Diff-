@@ -12,6 +12,7 @@ over pairs. For a null comparison, pass all other null pairs (leave one out).
 reference; it makes no call. z_ssim is normalised within a run and is not used.
 """
 import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -76,8 +77,26 @@ def window_size(context):
     return window
 
 
+def preflight():
+    """TMPDIR exists, can be written, and hictkpy loads. hictk fails late and obscurely when the folder is absent."""
+    folder = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder) as probe:
+            probe.write(b"1")
+            probe.flush()
+    except OSError as problem:
+        raise ToolFailure("error", 1, f"TMPDIR {folder} cannot be written: {problem}") from problem
+    tempfile.tempdir = None          # an earlier fallback to /tmp must not survive the repair
+    try:
+        import hictkpy  # noqa: F401
+    except ImportError as problem:
+        raise ToolFailure("error", 1, f"CHESS needs hictkpy: {problem}") from problem
+
+
 def compare(context):
     """Run CHESS on the sliding windows of the pair; returns its table, the windows and their geometry."""
+    preflight()
     window, step = window_size(context), context.parameters.get("chess_step") or STEP_BP
     sizes, pairs, output = (context.scratch / name for name in ("chrom.sizes", "pairs.bedpe", "chess.tsv"))
     sizes.write_text("".join(f"{chrom}\t{size}\n" for chrom, size in context.chrom_sizes.items()))
