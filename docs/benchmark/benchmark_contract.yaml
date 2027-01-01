@@ -5,7 +5,7 @@
 
 contract:
   name: snap_hic_diff_differential_tad_benchmark
-  version: 1.3.0
+  version: 1.4.0
   base_commit: a09cc62
   amendment_policy:
     approver: [owner, tianshu_coordinator]
@@ -253,11 +253,50 @@ tools:
         boundary_guard_bins: 25         # from every local maximum of BS_A or BS_B with BS >= 0.1
         mask_guard_bins: 5
         min_run_bins: 5
-      noise_scale: "1.4826 * MAD of the lag-1 differences of a channel inside quiet runs, before gate, smoothing and tau"
+      variants:       # one per development arm; fit-null --variant names it, the null file and every run record state it, no default
+        lag1: {tau: "y[i+1] - y[i]", valid_fraction: false, arm: M3, status: failed gate R of v1.3.0; kept for comparison}
+        second_order: {tau: "y[i+1] - 2 y[i] + y[i-1]", valid_fraction: false, arm: M4}
+        valid_fraction: {tau: "1, not measured", valid_fraction: true, arm: M5}
+        second_order_valid_fraction: {tau: "y[i+1] - 2 y[i] + y[i-1]", valid_fraction: true, arm: M6, status: candidate of v1.4.0}
+      noise_scale: >-
+        1.4826 * MAD of the differences of a channel inside quiet runs, before gate, smoothing and tau. All two (lag1) or three
+        (second order) bins are quiet, and so valid and contiguous. Query and references are treated alike
+      second_order:
+        reason: >-
+          a smooth change of period L bins enters first differences in proportion to 2 sin(pi/L) and second ones to 4 sin(pi/L)^2:
+          0.126 times as much at 200 kb and 0.084 times at 300 kb
+        assumes: the noise of query and references has the same autocorrelation; second_over_first is recorded as a diagnostic
+        cannot: [tell a high-frequency change of the treatment from noise, see excess noise that is smooth]
       noise_track: >-
         delta BS, and for the bands -delta IS of the bin itself in units of sigma, without the flank boxes of the detrending: at
         300 kb those reach 76 bins, past the boundary guard, and a lost boundary would count as noise. The score stays detrended.
       minimum: {blocks_5mb: 20, differences: 2000}
+      scaled_minimum:       # second order only; lag1 keeps 2000
+        rule: "min(2000, max(500, ceil(2000 * evaluated bp / genome bp)))"
+        evaluated_bp: 4 kb bins of the chromosomes that were given, masked ones included, times 4000
+        genome_bp: {human: 2875001522, mouse: 2462745373, cotton: 2297180987}      # hg38 chr1-22; mm10 chr1-19; HC04 A01-A13 and D01-D13
+        floor: 500
+        floor_reason: >-
+          the relative error of a MAD is about 1.16 / sqrt(n): 5 % for 500 independent values, 8 to 10 % with the autocorrelation of
+          wide diamonds, which is the floor of omega, log(1.10)
+        other_species: ERROR[GENOME_SIZE]
+        disclosure: set after gate U2 had shown 1376, 1601 and 1835 quiet differences on mouse chr2
+      valid_fraction:
+        implementation: scripts/valid_fraction.py
+        mask: {min_fraction: 0.64, reason: "0.8 of the rows times 0.8 of the columns, the finite share that flanks and detrending windows need already"}
+        delta_bs: missing where a masked diamond leaves the viewpoint fewer than 8 scales
+        gain: "P = sum(m) over the diamond / sum(m) over its valid pixels, m = 1 / distance; a track minus its flanks: (P_bin + mean P of the flanks / 2) / 1.5"
+        inflation: "sigma * sqrt(1 + lambda * (P - 1))"
+        why_one_lambda: >-
+          var = c0 + cP P + cR R; R, the noise of whole rows and columns, obeys 0 <= R - 1 <= (P - 1) / 2 in a uniform diamond, so P and R
+          cannot be told apart. lambda in [0, 1] per channel; 1 is independent Poisson pixels, 0 is noise shared by all pixels
+        lambda: from tuning pairs only, so that median |z| of the reduced diamonds equals that of the full ones in the same coverage stratum
+        full_gain: 1.05
+        min_bins: 200               # full and reduced, otherwise lambda = 1 with a warning
+        applies_to: references and query alike, to the score after the detrending and to the differences that give tau
+        decay_exponent: -1.0
+        flank_weight: 0.5
+        never_tuned_on: [gate_R, gate_U1, gate_U2]
       log_variance: delete-group jackknife over 20 groups of 5 Mb blocks
       reference:
         centre: median noise scale of the reference pairs under the same parameters
@@ -1060,14 +1099,22 @@ v3_2_validation:
     gate U2; its effect on v2 and on that score is a separate task. Native cooltools calls never had this defect.
   development:
     implementation: scripts/benchmark/v32_dev.py, run by scripts/benchmark/v32_dev.sh
-    output: outputs/v3_2_dev_v1_3_0
+    output: outputs/v3_2_dev_v1_4_0
     data: gates R, U1 and U2 chr2 only
-    sealed: [confirm_v1_1_6, v3_1_human_v1_2_3, v3_1_human_v1_2_4, v3_1_u2_mouse_v1_2_3]      # only read
+    sealed: [confirm_v1_1_6, v3_1_human_v1_2_3, v3_1_human_v1_2_4, v3_1_u2_mouse_v1_2_3, v3_2_dev_v1_3_0]      # only read
+    exposure: >-
+      Gates R, U1 and U2 chr2 were exposed before v1.3.0, and the results of M0-M3 in outputs/v3_2_dev_v1_3_0 led to v1.4.0. A pass of
+      any arm here is a regression on development data and never a confirmation.
+    attribution: {"M6 - M5": second-order tau, "M6 - M4": valid-pixel correction, "M4 - M3": order of the differences and scaled minimum, "M5 - M2": correction together with a new fit}
     arms:
       M0: {is: legacy_zero_nan, caller: v3_1_1d, threshold: archived t*, source: the archived run}
       M1: {is: single_na, caller: v3_1_1d, threshold: archived t*}
       M2: {is: bilateral_valid_mask, caller: v3_1_1d, threshold: archived t*}
-      M3: {is: bilateral_valid_mask, caller: v3_2_adaptive, threshold: fitted again}
+      M3: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: lag1, threshold: fitted again}
+      M4: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: second_order, threshold: fitted again}
+      M5: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: valid_fraction, threshold: fitted again}
+      M6: {is: bilateral_valid_mask, caller: v3_2_adaptive, variant: second_order_valid_fraction, threshold: fitted again}
+    tau_ratio_arms: [M3, M4, M6]       # M5 has no tau
     legacy_is_check: the recomputed legacy IS agrees with the archive to 1e-4 and has the same missing viewpoints, otherwise the run stops
     limits:
       null_call_rate: 0.010
@@ -1130,7 +1177,7 @@ v3_2_validation:
     left_out_chromosomes: {HC04_A01: inspected, HC04_A08: inspected}
     checks: ["pooled null_call_rate <= 0.010", "null_call_rate of every pair <= 0.020", "Q <= 1.25", "tau not qc_blocked"]
   replaces_v2_when: >-
-    gate R and gate U1 pass as regressions of arm M3, R5 at native_4kb included, and C1 and C2 both pass. C3 never counts. Until then v2 stays the default.
+    gate R and gate U1 pass as regressions of arm M6, R5 at native_4kb included, and C1 and C2 both pass. C3 never counts. Until then v2 stays the default.
   after_a_result: no constant, chromosome, sample or estimator changes; a change needs a new version, and the data become development data
 
 background:
@@ -1658,3 +1705,13 @@ changelog:
       exit codes and mask sidecars are checked against every other record. No constant, limit or family size changed.
       Before any run as well (task_1d4222b8baf8): the noise of the IS bands is measured without the flank boxes of the detrending,
       because these carried boundaries from outside the guard of 25 bins into tau. The guard and the limit of 1.10 stay.
+  - version: 1.4.0
+    date: 2027-01-01
+    approved_by: owner, by dispatch of task_9a81319edb8c
+    note: >-
+      Revises caller v3.2 after the development runs of v1.3.0: M3 failed gate R (tau ratio 1.529 and 1.490 on the long band, R3 of 2.15
+      and 2.09 times v2), was blocked on mouse chr2, and no arm passed R5 at native_4kb. New: tau from second-order differences,
+      a minimum of quiet differences that follows the evaluated part of the genome with a floor of 500, and a variance correction and mask
+      for the valid pixels of each diamond. Arms M4, M5 and M6 test them alone and together; M0-M3 stay as they were. M6 takes the place of
+      M3 in replaces_v2_when. Registered before any result of M4-M6 existed. Every limit of a gate, the limit 1.10 of the tau ratio and
+      max_tau 3.0 stay. Both changes were chosen after seeing development data, so only C1 and C2 can confirm them. v2 stays the default.
