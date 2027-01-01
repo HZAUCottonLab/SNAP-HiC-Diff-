@@ -81,3 +81,48 @@ def test_cli_reports_bin_size_mismatch(monkeypatch, capsys, tmp_path):
 
     assert exc_info.value.code == 2
     assert "expected 4000 bp, found 20000 bp" in capsys.readouterr().err
+
+
+def masked_pair(monkeypatch):
+    """Two 3-bin coolers; ICE rejected bin 1 in A and bin 2 in B. The pixel (0, 0) of A has no contacts."""
+    nan = np.nan
+    maps = {"a.cool": ([[0, nan, 2], [nan, nan, nan], [2, nan, 1]], [1.0, nan, 1.0]),
+            "b.cool": ([[1, 1, nan], [1, 1, nan], [nan, nan, nan]], [1.0, 1.0, nan])}
+
+    def cooler_of(path):
+        values, weight = maps[path]
+        bins = pd.DataFrame({"chrom": "c", "start": [0, 4000, 8000], "end": [4000, 8000, 12000], "weight": weight})
+
+        class Bins(pd.DataFrame):
+            def fetch(self, chrom):
+                return bins
+
+        return SimpleNamespace(chromnames=["c"], info={"bin-size": 4000}, bins=lambda: Bins(bins),
+                               matrix=lambda balance: SimpleNamespace(fetch=lambda chrom: np.array(values, dtype=float)))
+
+    monkeypatch.setattr(converter.cooler, "Cooler", cooler_of)
+
+
+def rows_of(path):
+    with gzip.open(path, "rt") as handle:
+        return [line.split("\t")[1:] for line in handle.read().splitlines()[1:]]
+
+
+def test_the_joint_mask_writes_na_for_either_gap_and_keeps_true_zeros(monkeypatch, tmp_path):
+    masked_pair(monkeypatch)
+    converter.convert_cool_to_cworld("a.cool", "c", tmp_path / "legacy.gz")
+    assert rows_of(tmp_path / "legacy.gz") == [["0", "0", "2"], ["0", "0", "0"], ["2", "0", "1"]]
+    out = tmp_path / "a.bilateral_valid_mask.gz"
+    converter.convert_cool_to_cworld("a.cool", "c", out, mask_mode="bilateral_valid_mask", partner_cool="b.cool")
+    assert rows_of(out) == [["0", "NA", "NA"], ["NA"] * 3, ["NA"] * 3]
+
+
+@pytest.mark.parametrize("name, options, message", [
+    ("m.gz", {"mask_mode": "bilateral_valid_mask", "partner_cool": "b.cool"}, "name of a masked matrix"),
+    ("bilateral_valid_mask.gz", {"mask_mode": "bilateral_valid_mask"}, "partner"), ("m.gz", {"partner_cool": "b.cool"}, "partner"),
+    ("m.gz", {"mask_mode": "other"}, "mask mode")])
+def test_a_masked_matrix_never_takes_a_legacy_name(monkeypatch, tmp_path, name, options, message):
+    masked_pair(monkeypatch)
+    with pytest.raises(ValueError, match=message):
+        converter.convert_cool_to_cworld("a.cool", "c", tmp_path / name, **options)
+    assert not (tmp_path / name).exists()
