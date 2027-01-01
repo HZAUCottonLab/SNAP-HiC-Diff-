@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Development runs M0-M3 of caller v3.2 on data that is already exposed (contract v3_2_validation.development).
+"""Development runs M0-M6 of caller v3.2 on data that is already exposed (contract v3_2_validation.development).
 
   M0  caller v3.1 as archived: IS in legacy_zero_nan, fixed t*. Its calls and cells are only read.
   M1  IS in single_na, parameters and t* of M0: what skipping rejected bins alone does to the artefact beside gaps
   M2  IS in bilateral_valid_mask, parameters and t* of M0: the effect of the joint mask alone
-  M3  caller v3.2: joint mask, tau per channel, its own t* from jointly masked tuning pairs
+  M3  caller v3.2, variant lag1: joint mask, tau per channel, its own t* from jointly masked tuning pairs
+  M4  as M3, tau from second-order differences and a minimum number of them that follows the evaluated part of the genome
+  M5  as M3, tau = 1, correction and mask for the valid pixels of each diamond
+  M6  both changes of M4 and M5: the candidate of contract v1.4.0
+
+M3-M6 fit their own parameters and t*. So M6 against M5 is the effect of the second-order tau alone, and M6 against M4 that of
+the valid-pixel correction alone; M5 against M2 also holds the new fit.
 
   plan GATE      check that every input exists and print the commands; computes nothing and writes nothing
-  masks GATE     IS tables of M1-M3, and a legacy table that has to agree with the archived one
-  caller GATE    calls of M1 and M2, then fit-null and the calls of M3
+  masks GATE     IS tables of M1-M6, and a legacy table that has to agree with the archived one
+  caller GATE    calls of M1 and M2, then fit-null and the calls of M3-M6
   cells GATE     the harness tables of every call set; for U2 also CHESS with a job-local TMPDIR
-  evaluate GATE  the same checks for all four arms: checks.tsv, r5.tsv, attribution.tsv
+  evaluate GATE  the same checks for all arms: checks.tsv, r5.tsv, attribution.tsv
 
 GATE is R, U1 or U2 (chr2 only). No other data is allowed: the 18 other autosomes of the mouse set (C1) and every Micro-C
 set (C2) stay unread. Archived folders are only read; all output goes to a new folder. A pair that v3.2 blocks is shown as
@@ -35,15 +41,18 @@ from benchmark import v31_human as v31, v31_u2_mouse as u2
 
 REPO, PROJECT = v31.REPO, u2.PROJECT
 OUTPUTS = PROJECT / "outputs"
-DEFAULT_ROOT = OUTPUTS / "v3_2_dev_v1_3_0"
-SEALED = (*v31.KEPT_FOLDERS, "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3")          # no output may go there
+DEFAULT_ROOT = OUTPUTS / "v3_2_dev_v1_4_0"
+SEALED = (*v31.KEPT_FOLDERS, "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3", "v3_2_dev_v1_3_0")          # no output may go there
 ARCHIVED = {"R": "v3_1_human_v1_2_3/gate_R", "U1": "v3_1_human_v1_2_4/gate_U1", "U2": "v3_1_u2_mouse_v1_2_3/primary_deep/gate_U2"}
 V32, BLOCKED = "v3_2_adaptive", "qc_blocked"
-CALLERS = {"M0": v31.V31, "M1": v31.V31, "M2": v31.V31, "M3": V32}
-MASKS = {"M0": "legacy_zero_nan", "M1": "single_na", "M2": "bilateral_valid_mask", "M3": "bilateral_valid_mask"}
-NEW_ARMS = ("M1", "M2", "M3")
+VARIANTS = {"M3": "lag1", "M4": "second_order", "M5": "valid_fraction", "M6": "second_order_valid_fraction"}       # of caller v3.2
+CALLERS = {"M0": v31.V31, "M1": v31.V31, "M2": v31.V31, **dict.fromkeys(VARIANTS, V32)}
+MASKS = {"M0": "legacy_zero_nan", "M1": "single_na", **dict.fromkeys(("M2", *VARIANTS), "bilateral_valid_mask")}
+NEW_ARMS = ("M1", "M2", *VARIANTS)
+TAU_ARMS = ("M3", "M4", "M6")         # M5 sets tau to 1, so its ratio would pass without having been tested
 MAX_IS_DIFFERENCE = 1e-4              # the archived matrices were written with 6 significant digits
 CPUS = 16                             # of one cell
+CALLS_AT_ONCE = 6                     # as many as M1 and M2 always ran side by side in one job
 EXIT_CODES = {"success": 0, BLOCKED: 4}       # of the caller and of the harness cell; every other code stops the run
 TUNING_ERRORS = ("REFERENCE_QC", "TUNING_OUTLIER")          # v3.2 cannot be calibrated: qc_blocked, not a crash
 
@@ -104,13 +113,15 @@ class _Arm:
         path, table = self.loci(split).with_suffix(".ebmg.json"), self.loci(split)
         record = self.run_record(split) if path.is_file() else {}
         # Records of v3.1 have no status and v3.1 never blocks a pair. v3.2 always states its status.
-        outcome = record.get("status", "without status" if self.arm == "M3" else "success") if record else "absent"
-        known = ("success", BLOCKED) if self.arm == "M3" else ("success",)
+        outcome = record.get("status", "without status" if self.arm in VARIANTS else "success") if record else "absent"
+        known = ("success", BLOCKED) if self.arm in VARIANTS else ("success",)
         if outcome not in known or code != EXIT_CODES[outcome] or table.exists() != (outcome == "success"):
             raise ValueError(f"ERROR[EXIT_CODE] call {self.gate} {self.arm} {split}: exit code {code}, run record {outcome}, "
                              f"loci table {'present' if table.exists() else 'absent'}")
         if record.get("caller_mode") != CALLERS[self.arm]:
             raise ValueError(f"ERROR[PROVENANCE] {path} is of caller {record.get('caller_mode')}, {CALLERS[self.arm]} needed")
+        if record.get("variant") != VARIANTS.get(self.arm):
+            raise ValueError(f"ERROR[PROVENANCE] {path} is of variant {record.get('variant')}, {VARIANTS.get(self.arm)} needed")
         masks = self.check_tables(split, self.queries[split])
         if outcome == "success":
             read = [record.get("inputs", {}).get(str(Path(own).resolve())) for own in self.tables(split, self.queries[split])]
@@ -266,13 +277,13 @@ def swap(command, **options):
 def fit_command(own):
     command = swap(own.fit_command(), out=own.out / "null_params.v3_2.json")
     command[1] = str(REPO / "scripts/ebmg_v32_caller.py")
-    return command
+    return command + ["--variant", VARIANTS[own.arm]]
 
 
 def call_command(own, split):
     a, b = own.tables(split, own.queries[split])
     command = swap(own.call_command(split), is_a=a, is_b=b, caller_mode=CALLERS[own.arm])
-    return swap(command, null_params_json=own.out / "null_params.v3_2.json") + ["--is-pair", split] if own.arm == "M3" else command
+    return swap(command, null_params_json=own.out / "null_params.v3_2.json") + ["--is-pair", split] if own.arm in VARIANTS else command
 
 
 def cell_command(own, split, commit):
@@ -334,7 +345,8 @@ def plan(own):
           f"{'  EXISTS, a run would refuse it' if own.folder.exists() else ''}")
     show = lambda name, command: print(f"  {name}\t{shlex.join(str(part) for part in command)}")
     print(f"  masks\t{', '.join(sorted(set(MASKS.values())))} for {', '.join(own.queries)}; {MASKS['M3']} for {', '.join(own.tuning)}")
-    show("M3.fit_null", fit_command(own("M3")))
+    for arm in VARIANTS:
+        show(f"{arm}.fit_null", fit_command(own(arm)))
     for arm in NEW_ARMS:
         for split in own.queries:
             show(f"{arm}.call_{split}", call_command(own(arm), split))
@@ -374,7 +386,7 @@ def masks(own, workers):
         masked_is.write_pair(*(own.balanced(own.tuning_results, sample) for sample in samples), samples, pair, folder, masked_is.JOINT, workers)
     schema.write_table(pd.DataFrame(checks), own.folder / "legacy_is_check.tsv")
     wrong = [row["sample"] for row in checks if row["verdict"] != "pass"]
-    if wrong:          # M1-M3 differ from M0 in the mask only if the legacy rule is reproduced
+    if wrong:          # M1-M6 differ from M0 in the mask only if the legacy rule is reproduced
         raise SystemExit(f"ERROR[LEGACY_IS] the recomputed legacy IS differs from the archive for {', '.join(wrong)}")
 
 
@@ -389,11 +401,11 @@ def write_manifest(own):
 
 
 def block_all(own, reasons):
-    """v3.2 has no parameters, so every query of the gate is blocked; each gets its own record."""
+    """This arm has no parameters, so every query of the gate is blocked; each gets its own record."""
     from ebmg_gls_caller import run_record_path
     for split in own.queries:
         path = run_record_path(own.loci(split))
-        v31.write_json(path, {"caller_mode": V32, "status": BLOCKED, "reasons": reasons, "calibration": None, "outputs": {}})
+        v31.write_json(path, {"caller_mode": V32, "variant": VARIANTS[own.arm], "status": BLOCKED, "reasons": reasons, "calibration": None, "outputs": {}})
 
 
 def check_all_tables(own, arms):
@@ -405,6 +417,17 @@ def check_all_tables(own, arms):
         list(pool.map(lambda job: job[0].check_tables(*job[1:]), jobs))
 
 
+def tuning_error(log):
+    """The message of the exception that ended fit-null, if it is one of TUNING_ERRORS, else None.
+
+    Only the last line that starts with an exception counts. A traceback also prints the source of the ``raise``, where the same
+    words stand in an f-string that was never filled in.
+    """
+    ends = [line for line in log.splitlines() if re.match(r"[A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt)\b", line)]
+    found = re.match(rf"ValueError: (ERROR\[(?:{'|'.join(TUNING_ERRORS)})\].*)", ends[-1]) if ends else None
+    return found.group(1) if found else None
+
+
 def caller(own):
     """Archived pair QC is checked again on the matrices themselves; M1 and M2 use the archived parameters unchanged."""
     logs = own.folder / "logs"
@@ -412,28 +435,33 @@ def caller(own):
         v31.check_pair_qc(own.archived, which)
     arms = {arm: own(arm) for arm in NEW_ARMS}
     check_all_tables(own, arms)
-    for view in arms.values():
+    for arm, view in arms.items():
         for split in view.queries:
             view.loci(split).parent.mkdir(parents=True)
         for name in ("chrom.sizes", "pair_qc.tuning.json", "null_params.v3_1.json"):
             shutil.copyfile(own.archived / name, view.out / name)
-    write_manifest(arms["M3"])
+        if arm in VARIANTS:
+            write_manifest(view)
     v31.run_all({f"call_{arm}_{split}": call_command(arms[arm], split) for arm in ("M1", "M2") for split in own.queries}, logs)
     for arm in ("M1", "M2"):
         for split in own.queries:
             arms[arm].check_call(split, 0)
-    last = arms["M3"]
-    code = v31.run_codes({"fit_null_M3": fit_command(last)}, logs)["fit_null_M3"]
-    if code:
-        lines = (logs / "fit_null_M3.log").read_text(errors="replace").splitlines()
-        reasons = [line.split(": ", 1)[-1] for line in lines if any(f"ERROR[{name}]" in line for name in TUNING_ERRORS)]
-        if code != 1 or not reasons:             # a Python error that names its cause; never a killed process
-            raise SystemExit(f"fit-null failed with exit code {code}, see {logs / 'fit_null_M3.log'}")
-        block_all(last, list(dict.fromkeys(reasons)))
-        return
-    codes = v31.run_codes({f"call_M3_{split}": call_command(last, split) for split in own.queries}, logs)
-    for split in own.queries:
-        last.check_call(split, codes[f"call_M3_{split}"])          # 0 with a table or 4 with a blocked record; see the log of the call
+    fitted = []
+    for name, code in v31.run_codes({f"fit_null_{arm}": fit_command(arms[arm]) for arm in VARIANTS}, logs).items():
+        arm, log = name.rsplit("_", 1)[-1], logs / f"{name}.log"
+        reason = tuning_error(log.read_text(errors="replace")) if code == 1 else None
+        if code == 0:
+            fitted.append(arm)
+        elif reason:             # a Python error that names its cause; never a killed process
+            block_all(arms[arm], [reason])
+        else:
+            raise SystemExit(f"fit-null of {arm} failed with exit code {code}, see {log}")
+    jobs = [(arm, split) for arm in fitted for split in own.queries]
+    for start in range(0, len(jobs), CALLS_AT_ONCE):
+        batch = jobs[start:start + CALLS_AT_ONCE]
+        codes = v31.run_codes({f"call_{arm}_{split}": call_command(arms[arm], split) for arm, split in batch}, logs)
+        for arm, split in batch:
+            arms[arm].check_call(split, codes[f"call_{arm}_{split}"])          # 0 with a table or 4 with a blocked record; see its log
 
 
 def cells(own):
@@ -581,7 +609,7 @@ def evaluate(own, workers):
                      for tool, table, at in ((arm, calls[split], strict), ("v2", view.table(split, v31.V2, "boundary.tsv"), baseline))}
             verdict = BLOCKED if null not in usable else "undecidable" if None in count.values() else word(count[arm] >= 2.5 * count["v2"])
             note(arm, "R3_calls_at_fpr_0.001", split, verdict, role="gate" if own.gate == "R" else "report", **count)
-        if arm == "M3":
+        if arm in TAU_ARMS:
             for split, verdict, detail in tau_ratios({name: view.run_record(name) for name in own.queries}, own.perturbed, null, rules["tau_ratio"]):
                 note(arm, "tau_treat_over_null", split, verdict, **detail)
 

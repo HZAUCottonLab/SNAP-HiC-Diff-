@@ -1,4 +1,4 @@
-"""Development runs M0-M3: nothing sealed or unexposed is touched, and a blocked pair never looks like a good one."""
+"""Development runs M0-M6: nothing sealed or unexposed is touched, and a blocked pair never looks like a good one."""
 import json
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ SHELL = REPO / "scripts/benchmark/v32_dev.sh"
 TAU = {"bs": 1.0, "short": 1.2, "medium": 1.0, "long": 1.0}
 
 
-@pytest.mark.parametrize("name", ["confirm_v1_1_6", "v3_1_human_v1_2_3", "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3"])
+@pytest.mark.parametrize("name", ["confirm_v1_1_6", "v3_1_human_v1_2_3", "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3", "v3_2_dev_v1_3_0"])
 def test_sealed_folders_take_no_output(name):
     for root in (dev.OUTPUTS / name, dev.OUTPUTS / name / "again"):
         with pytest.raises(ValueError, match=r"ERROR\[SEALED\]"):
@@ -42,6 +42,32 @@ def test_unexposed_data_are_refused():
 def test_the_arms_differ_in_mask_and_caller_as_registered():
     arms = load_contract()["v3_2_validation"]["development"]["arms"]
     assert {arm: (own["is"], own["caller"]) for arm, own in arms.items()} == {arm: (dev.MASKS[arm], dev.CALLERS[arm]) for arm in dev.MASKS}
+    assert {arm: own["variant"] for arm, own in arms.items() if "variant" in own} == dev.VARIANTS
+    assert load_contract()["v3_2_validation"]["development"]["tau_ratio_arms"] == list(dev.TAU_ARMS)
+    assert load_contract()["v3_2_validation"]["development"]["output"] == f"outputs/{dev.DEFAULT_ROOT.name}"
+
+
+def test_the_limits_are_those_of_v1_3_0():
+    rules = load_contract()["v3_2_validation"]
+    assert rules["tau_ratio"]["max"] == 1.10 and rules["development"]["limits"] == {
+        "null_call_rate": 0.010, "R6_floor": {"R": 0.85, "U1": 0.85, "U2": 0.75}, "R6_max_drop": 0.01, "A1_gain_over_v2": 0.03,
+        "A1_max_loss_to_M0": 0.01, "ATA_noninferiority": -0.03, "tau_ratio": 1.10}
+
+
+TRACEBACK = """Traceback (most recent call last):
+  File "ebmg_v32_caller.py", line 300, in reference_of
+    raise ValueError(f"ERROR[REFERENCE_QC] a reference pair has no noise scale: {' | '.join(blocked)}")
+"""
+
+
+@pytest.mark.parametrize("end, expected", [
+    ("ValueError: ERROR[REFERENCE_QC] a reference pair has no noise scale: T0: 499 quiet differences, 500 needed",
+     "ERROR[REFERENCE_QC] a reference pair has no noise scale: T0: 499 quiet differences, 500 needed"),
+    ("ValueError: ERROR[TUNING_OUTLIER] t_j", "ERROR[TUNING_OUTLIER] t_j"),
+    ("MemoryError", None), ("KeyError: 'bs'", None), ("numpy.linalg.LinAlgError: ERROR[REFERENCE_QC]", None), ("ValueError: other", None), ("", None)])
+def test_only_the_final_exception_gives_a_reason(end, expected):
+    """The source line of a raise holds the same words; it once entered the reasons of a blocked arm."""
+    assert dev.tuning_error(TRACEBACK + end + "\n") == expected
 
 
 @pytest.mark.parametrize("verdicts, expected", [
@@ -174,7 +200,7 @@ def write_arm(tmp_path, monkeypatch, arm="M3", blocked=False, code=None, rows=No
     if not blocked:
         loci.write_text("loci\n")
     inputs = {} if blocked else {str(table.resolve()): masked_is.sha256(table) for table in tables}
-    stated = {"status": "qc_blocked" if blocked else "success"} if arm == "M3" else {}          # v3.1 writes no status
+    stated = {"status": "qc_blocked" if blocked else "success", "variant": dev.VARIANTS[arm]} if arm in dev.VARIANTS else {}          # v3.1 writes neither
     own = {"caller_mode": dev.CALLERS[arm], **stated, "inputs": inputs, **(record or {})}
     loci.with_suffix(".ebmg.json").write_text(json.dumps({key: value for key, value in own.items() if key not in drop}))
     comparison, split = view.harness_name(SPLIT)
@@ -277,15 +303,17 @@ def test_tables_of_m2_cannot_serve_m1(tmp_path, monkeypatch):
         m1.check_tables(SPLIT, SAMPLES)
 
 
-@pytest.mark.parametrize("record", [{"inputs": {}}, {"caller_mode": "v3_1_1d"}])
+@pytest.mark.parametrize("record", [{"inputs": {}}, {"caller_mode": "v3_1_1d"}, {"variant": "second_order"}, {"variant": None}])
 def test_a_call_of_other_tables_or_another_caller_is_refused(tmp_path, monkeypatch, record):
     with pytest.raises(ValueError, match=r"ERROR\[PROVENANCE\]"):
         write_arm(tmp_path, monkeypatch, record=record).status(SPLIT)
 
 
-def test_the_call_of_m3_names_its_pair():
-    command = dev.call_command(dev.arm_of("U1", "M3", dev.DEFAULT_ROOT), "K562")
-    assert command[command.index("--is-pair") + 1] == "K562"
+@pytest.mark.parametrize("arm", dev.VARIANTS)
+def test_an_arm_of_v3_2_names_its_pair_and_its_variant(arm):
+    own = dev.arm_of("U1", arm, dev.DEFAULT_ROOT)
+    command, fit = dev.call_command(own, "K562"), dev.fit_command(own)
+    assert command[command.index("--is-pair") + 1] == "K562" and fit[fit.index("--variant") + 1] == dev.VARIANTS[arm]
     assert "--is-pair" not in dev.call_command(dev.arm_of("U1", "M2", dev.DEFAULT_ROOT), "K562")
 
 
