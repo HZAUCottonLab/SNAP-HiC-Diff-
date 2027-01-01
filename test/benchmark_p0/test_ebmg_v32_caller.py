@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import cooler
 import numpy as np
@@ -76,6 +77,7 @@ def test_constants_are_those_of_the_contract():
     zone = RULES["quiet_zone"]
     assert (zone["boundary_guard_bins"], zone["mask_guard_bins"], zone["min_run_bins"]) == (v32.PEAK_GUARD, v32.MASK_GUARD, v32.MIN_RUN)
     assert RULES["max_tau"] == v32.MAX_TAU == 3.0 and v32.MIN_OMEGA == log(1.10) and RULES["minimum"]["blocks_5mb"] == v32.MIN_BLOCKS
+    assert {name: own["valid_fraction"] for name, own in RULES["variants"].items()} == {name: own.fraction for name, own in v32.VARIANTS.items()}
     assert RULES["minimum"]["differences"] == 2000 and RULES["reference"]["min_pairs"] == 2
     assert list(RULES["channels"]) == list(v32.CHANNELS) and RULES["is_mask"]["mode"] == masked_is.JOINT
     assert RULES["is_mask"]["min_valid_pixel_share"] == masked_is.MIN_VALID_SHARE
@@ -146,6 +148,99 @@ def test_scaled_parameters_give_z_divided_by_tau():
     tau = dict(zip(v32.CHANNELS, (1.5, 2.0, 1.25, 3.0)))
     before, after = (v32.channel_tracks(chrom, own) for own in (params, v32.scaled(params, tau)))
     assert np.allclose(before, after * np.array(list(tau.values())), equal_nan=True)
+
+
+# ── tau from second-order differences ────────────────────────────────────────
+
+SECOND = v32.Model("second_order", "human")
+X = np.arange(12_000)
+
+
+def structured(rng, n=len(X), factor=1.0, change=0.0):
+    """Replicates over one shared landscape. It sets the quiet zones in every pair, so that the noise does not choose them."""
+    is_a = 0.06 * np.sin(2 * np.pi * X[:n, None] / 97) + noise(rng, n, SD)
+    return {"chr1": eg.ChromInput(is_a, is_a + factor * noise(rng, n, SD) + np.broadcast_to(change, n)[:, None], np.zeros(n), quiet_meltron(rng, n))}
+
+
+@pytest.fixture(scope="module")
+def levels():
+    """(parameters, {variant: reference}) of three structured tuning pairs."""
+    rng = np.random.default_rng(21)
+    pairs = {f"T{k}": structured(rng) for k in range(3)}
+    params, _ = v32._parameters(pairs)
+    return params, {model: v32.reference_of(v32._references(pairs, params, v32.Model(model, "human"))) for model in ("lag1", "second_order")}
+
+
+def hats(levels, model, **options):
+    found = v32.calibrate(structured(np.random.default_rng(22), **options), levels[0], levels[1][model.variant], model)
+    return np.array([found.hat[channel] for channel in v32.CHANNELS])
+
+
+@pytest.mark.parametrize("period", [50, 60, 75])          # 200 to 300 kb
+def test_a_broad_smooth_change_raises_lag1_but_not_second_order_tau(levels, period):
+    change = 0.03 * np.sin(2 * np.pi * X / period)
+    lag1, second = (np.maximum(hats(levels, model, change=change), 1) / np.maximum(hats(levels, model), 1) for model in (v32.Model(), SECOND))
+    assert lag1[1:].min() > 1.2                           # the failure of arm M3, on purpose
+    assert second.max() <= CONTRACT["v3_2_validation"]["tau_ratio"]["max"]
+
+
+@pytest.mark.parametrize("factor", [1.5, 2.0])
+def test_pure_noise_is_recovered(levels, factor):
+    one, more = (v32.measure(structured(np.random.default_rng(22), factor=own), levels[0], SECOND) for own in (1.0, factor))
+    assert np.divide(more.scale, one.scale) == pytest.approx([factor] * 4, rel=0.1)
+    assert ((1.2 < hats(levels, SECOND, factor=factor)) & (hats(levels, SECOND, factor=factor) < 1.15 * factor)).all()
+
+
+def test_a_high_frequency_change_is_taken_for_noise(levels):
+    """A known limit, not a wish: a treatment that alternates from bin to bin raises tau, and the check tau_treat / tau_null has to see it.
+
+    The other limit is in the test above: excess noise that is as smooth as that change stays unseen.
+    """
+    ratio = hats(levels, SECOND, change=0.0007 * (-1.0) ** X) / hats(levels, SECOND)
+    assert (ratio > CONTRACT["v3_2_validation"]["tau_ratio"]["max"]).all()
+
+
+def test_second_differences_need_three_neighbours_in_one_quiet_run(levels, monkeypatch):
+    chroms, zone = structured(np.random.default_rng(22)), np.zeros(len(X), dtype=bool)
+    zone[100:107] = zone[110:115] = True
+    monkeypatch.setattr(v32, "quiet_zones", lambda chroms, tracks: {"chr1": zone})
+    assert v32.measure(chroms, levels[0], SECOND).differences == 5 + 3
+    assert v32.measure(chroms, levels[0]).differences == 6 + 4
+    y = v32.channel_tracks(chroms["chr1"], levels[0])
+    assert np.allclose(v32.second_differences(chroms["chr1"], levels[0])[1:-1], y[2:] - 2 * y[1:-1] + y[:-2], equal_nan=True)
+
+
+def bins(number):
+    return {"all": SimpleNamespace(is_a=range(number))}
+
+
+def test_the_minimum_follows_the_evaluated_part_of_the_genome(monkeypatch):
+    monkeypatch.setattr(v32, "MIN_DIFFERENCES", 2000)
+    rules = RULES["scaled_minimum"]
+    assert rules["genome_bp"] == v32.GENOME_BP and rules["floor"] == v32.FLOOR_DIFFERENCES == 500
+    for species, size in v32.GENOME_BP.items():
+        whole = -(-size // 4000)
+        needed = lambda number: v32.needed_differences(bins(number), v32.Model("second_order", species))
+        assert needed(whole) == needed(2 * whole) == 2000 and needed(whole // 2) in (1000, 1001) and needed(1) == 500
+    mouse = v32.Model("second_order", "mouse")
+    assert [v32.needed_differences(bins(number), mouse) for number in (153_921, 153_922, 45_529)] == [500, 501, 500]      # last: chr2
+    assert v32.needed_differences(bins(704_096), SECOND) == 1960                        # the 21 chromosomes of gates R and U1
+    assert v32.needed_differences(bins(45_529), v32.Model("lag1", "mouse")) == 2000     # arm M3 stays as it was
+    for species in ("drosophila", None):
+        with pytest.raises(ValueError, match=r"ERROR\[GENOME_SIZE\]"):
+            v32.needed_differences(bins(10), v32.Model("second_order", species))
+
+
+@pytest.mark.parametrize("quiet, blocked", [(501, True), (502, False)])
+def test_499_differences_block_a_small_genome_and_500_do_not(levels, monkeypatch, quiet, blocked):
+    monkeypatch.setattr(v32, "MIN_DIFFERENCES", 2000)
+    monkeypatch.setattr(v32, "BLOCK_BP", 25 * eg.RESOLUTION)
+    zone = np.zeros(len(X), dtype=bool)
+    zone[1000:1000 + quiet] = True
+    monkeypatch.setattr(v32, "quiet_zones", lambda chroms, tracks: {"chr1": zone})
+    found = v32.calibrate(structured(np.random.default_rng(22)), levels[0], levels[1]["second_order"], SECOND)
+    assert found.measured.needed == 500 and (found.status == "qc_blocked") is blocked
+    assert ("499 quiet differences, 500 needed" in found.reasons) is blocked
 
 
 # ── quiet zones ──────────────────────────────────────────────────────────────
@@ -285,14 +380,14 @@ def project(tuning, tmp_path_factory):
     for name in ("caller_mode", "ebmg_gls"):
         config["is_change"].pop(name, None)
     (root / "config.yaml").write_text(yaml.safe_dump(config))
-    fit_null(root, "null.json")
+    fit_null(root, "null.json", "lag1")
     return root
 
 
-def fit_null(root, out):
+def fit_null(root, out, variant):
     v32.main(["fit-null", *map(str, ("--manifest", root / "manifest.tsv", "--null-pairs", root / "pairs.tsv",
               "--sample-units", root / "units.tsv", "--chrom-sizes", root / "sizes", "--pair-qc", root / "qc.json",
-              "--target-cis", 300, "--out", root / out))])
+              "--target-cis", 300, "--variant", variant, "--out", root / out))])
 
 
 def run(monkeypatch, project, out, query="Q", **changes):
@@ -317,6 +412,22 @@ def test_a_call_carries_its_tau_and_its_mask(project, tmp_path, monkeypatch):
         assert tau > 1 and np.allclose(loci[f"tau_{channel}"], tau)
     called = set((loci.loc[loci["called_default"], "summit"] // RES).astype(int))
     assert {500, 1500, 2500} <= called
+
+
+@pytest.mark.parametrize("variant", ["second_order", "valid_fraction", "second_order_valid_fraction"])
+def test_every_variant_runs_from_the_fit_to_the_call(project, tmp_path, monkeypatch, variant):
+    fit_null(project, f"{variant}.json", variant)
+    params, null = v32.load_null_params(project / f"{variant}.json")
+    assert null["variant"] == variant and bool(null["reference"]) == ("second_order" in variant)
+    assert (null["valid_fraction"] is not None) == ("valid_fraction" in variant)
+    assert not run(monkeypatch, project, tmp_path / "out", **{"null-params-json": project / f"{variant}.json"})
+    record = json.loads((tmp_path / "out/x_is_change_loci.ebmg.json").read_text())
+    assert (record["variant"], record["status"]) == (variant, "success")
+    assert (record["valid_fraction"] is not None) == ("valid_fraction" in variant)
+    tau = set(record["calibration"]["tau"].values())
+    assert min(tau) > 1 if "second_order" in variant else tau == {1.0}
+    loci = pd.read_csv(tmp_path / "out/x_is_change_loci.tsv", sep="\t")
+    assert {500, 1500, 2500} <= set((loci.loc[loci["called_default"], "summit"] // RES).astype(int))
 
 
 def test_a_blocked_pair_leaves_a_record_and_no_table(project, tmp_path, monkeypatch):
@@ -405,7 +516,9 @@ def test_an_edited_parameter_file_is_refused(project, tmp_path):
     v32.load_null_params(project / "null.json")
     lower = {**record["reference"], "bs": {**record["reference"]["bs"], "omega2": 1e-6}}
     for change, message in (({"constants": {**record["constants"], "max_tau": 9}}, "other constants"), ({"reference": lower}, "contradicts"),
-                            ({"schema": "ebmg_v31_null_params"}, "is not a"), ({"code_sha256": {}}, "another version")):
+                            ({"variant": "second_order"}, "other constants"), ({"variant": None}, "does not name a variant"),
+                            ({"valid_fraction": {"shares": dict.fromkeys(v32.CHANNELS, 1.0)}}, "needs one lambda"),
+                            ({"schema": "ebmg_v31_null_params"}, "is not a"), ({"schema_version": 1}, "is not a"), ({"code_sha256": {}}, "another version")):
         (tmp_path / "edited.json").write_text(json.dumps({**record, **change}))
         with pytest.raises(ValueError, match=message):
             v32.load_null_params(tmp_path / "edited.json")
