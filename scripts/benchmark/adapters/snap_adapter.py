@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SNAP-HiC-Diff calls from {comparison}_is_change_loci.tsv of caller v2, v3 (EBMG-GLS) or v3.1.
+"""SNAP-HiC-Diff calls from {comparison}_is_change_loci.tsv of caller v2, v3 (EBMG-GLS), v3.1 or v3.2.
 
 The call set is the locked filter: primary tier, a summit (broad_shift has none), a direction
 that can be evaluated, and a boundary (BS >= tau) in A or in B. Every such locus is kept
@@ -10,9 +10,10 @@ loci, is not applied.
     v2        ranked by |delta_bs|          recorded as an error, v2 has no 1D score
     v3        ranked by locus_score         ranked by z_1d
     v3.1      ranked by locus_score = z_1d  recorded as an error, v3.1 has no psi to remove
+    v3.2      as v3.1, in noise units of the query; a pair that the caller blocked is recorded as qc_blocked
 
-v3.1 is the only one whose called_default is not true for every row: the table keeps all candidates for
-the rankings, and called_default marks those above the calibrated threshold. Its units are the 4 kb bins
+v3.1 and v3.2 are the only ones whose called_default is not true for every row: their table keeps all candidates for
+the rankings, and called_default marks those above the calibrated threshold. Their units are the 4 kb bins
 that pass the gap mask; the wider domain of v3 is reported beside them.
 
 Peaks are called before the 2D gate, so both v3 tracks hold the same loci and only the order differs.
@@ -31,6 +32,7 @@ import pandas as pd
 import boundary_strength_state as strength
 from ebmg_gls_caller import CALLER_V2, CALLER_V3, V3_COLUMNS, ChromInput
 import ebmg_v31_caller as v31
+import ebmg_v32_caller as v32
 from knn_background import sha256
 from benchmark import schema
 from benchmark.adapters import base, is_tracks
@@ -40,23 +42,37 @@ from benchmark.runner import ToolFailure
 
 TOOL, ABLATION_TOOL = "SNAP-HiC-Diff", "SNAP-HiC-Diff_1D"
 TRACKS = ("unified_20kb", "native_4kb")
-NAMES = {CALLER_V3: "v3", v31.CALLER_V31: "v3.1"}
+NAMES = {CALLER_V3: "v3", v31.CALLER_V31: "v3.1", v32.CALLER_V32: "v3.2"}
+THRESHOLD_CALLERS = (v31.CALLER_V31, v32.CALLER_V32)       # gap mask, no psi, called_default by threshold
 REQUIRED = ["comparison", "region_id", "chrom", "summit", "is_change_type", "confidence_tier",
             *strength.BOUNDARY_STATE_COLUMNS]
 
 
 def caller_of(loci):
-    """The caller that wrote the table; v2 has no score columns, and v3.1 marks its default calls."""
+    """The caller that wrote the table; v2 has no score columns, v3.1 marks its default calls, v3.2 adds its tau."""
     own = set(v31.V31_COLUMNS) - set(V3_COLUMNS)
     if own & set(loci.columns):
         missing, foreign = set(v31.V31_COLUMNS) - set(loci.columns), (set(V3_COLUMNS) - set(v31.V31_COLUMNS)) & set(loci.columns)
         if missing or foreign:
             raise ValueError(f"not a table of caller v3.1: missing {sorted(missing)}, unexpected {sorted(foreign)}")
-        return v31.CALLER_V31
+        return _with_tau(loci)
     present = [name for name in V3_COLUMNS if name in loci.columns]
     if present and len(present) < len(V3_COLUMNS):
         raise ValueError(f"the table has only some columns of caller v3: {present}")
     return CALLER_V3 if present else CALLER_V2
+
+
+def _with_tau(loci):
+    """v3.1 or v3.2 for a table with the columns of v3.1; the four factors of v3.2 are one value per table."""
+    present = [name for name in v32.TAU_COLUMNS if name in loci.columns]
+    if not present:
+        return v31.CALLER_V31
+    if len(present) < len(v32.TAU_COLUMNS):
+        raise ValueError(f"the table has only some columns of caller v3.2: {present}")
+    tau = loci[present].astype(float)
+    if len(tau) and (tau.nunique(dropna=False).ne(1).any() or not tau.iloc[0].between(1, v32.MAX_TAU).all()):
+        raise ValueError(f"every tau of caller v3.2 is one value from 1 to {v32.MAX_TAU} for the whole table")
+    return v32.CALLER_V32
 
 
 def ranking_score(calls, column=None):
@@ -65,12 +81,12 @@ def ranking_score(calls, column=None):
         if column:
             raise ValueError(f"a table of caller v2 has no 1D score ({column})")
         return calls["delta_bs"].astype(float).abs()
-    if caller_of(calls) == v31.CALLER_V31:
+    if caller_of(calls) in THRESHOLD_CALLERS:
         if column:
-            raise ValueError("caller v3.1 has no psi, so there is no second 1D score")
+            raise ValueError(f"caller {NAMES[caller_of(calls)]} has no psi, so there is no second 1D score")
         score, z_1d = (calls[name].astype(float) for name in ("locus_score", "z_1d"))
         if not (np.isfinite(z_1d) & (z_1d > 0)).all() or not score.eq(z_1d).all():
-            raise ValueError("locus_score of caller v3.1 must equal a positive z_1d")
+            raise ValueError(f"locus_score of caller {NAMES[caller_of(calls)]} must equal a positive z_1d")
         return score
     score, z_1d, psi = (calls[name].astype(float) for name in ("locus_score", "z_1d", "psi_m"))
     if not (np.isfinite(z_1d) & (z_1d > 0)).all():
@@ -81,8 +97,8 @@ def ranking_score(calls, column=None):
 
 
 def default_calls(calls):
-    """Every call of v2 and v3; for v3.1 the calls above its calibrated threshold."""
-    if caller_of(calls) != v31.CALLER_V31:
+    """Every call of v2 and v3; for v3.1 and v3.2 the calls above the calibrated threshold."""
+    if caller_of(calls) not in THRESHOLD_CALLERS:
         return pd.Series(True, index=calls.index)
     flag = calls["called_default"].astype(str).str.lower().map({"true": True, "false": False})
     if flag.isna().any():
@@ -106,7 +122,7 @@ def guarded_units(tracks, masked_bp):
 
 
 def read_run_record(loci_path, caller=CALLER_V3):
-    """The .ebmg.json beside a v3 or v3.1 table: which null, which gate, and that the null is not the query."""
+    """The .ebmg.json beside a table of v3, v3.1 or v3.2: which null, which gate, and that the null is not the query."""
     path = Path(loci_path).with_suffix(".ebmg.json")
     if not path.is_file():
         raise ToolFailure("error", 1, f"caller {NAMES[caller]} needs its run record {path.name} beside the loci table")
@@ -120,6 +136,14 @@ def read_run_record(loci_path, caller=CALLER_V3):
     if "masked_bp" not in record:
         raise ToolFailure("error", 1, f"{path.name} does not list the masked bins; run the caller again")
     return record
+
+
+def refuse_blocked(loci_path):
+    """A pair that caller v3.2 blocked has a run record and no table. It is a failed cell, never zero calls."""
+    path = Path(loci_path).with_suffix(".ebmg.json")
+    record = json.loads(path.read_text()) if path.is_file() else {}
+    if record.get("status") == v32.BLOCKED:
+        raise ToolFailure(v32.BLOCKED, v32.BLOCKED_EXIT, "; ".join(record.get("reasons") or ["no reason recorded"]))
 
 
 def apply_mask(track, masked_bp):
@@ -170,13 +194,14 @@ def run(context, tool=TOOL):
     paths = [context.parameters.get(name) for name in ("snap_loci", "snap_is_a", "snap_is_b")]
     if not all(paths):
         raise ToolFailure("error", 1, "no SNAP-HiC-Diff result was given (loci table and both insulation tables)")
+    refuse_blocked(paths[0])
     loci = pd.read_csv(paths[0], sep="\t", dtype={"chrom": str})
     outside = set(loci["chrom"]) - set(context.chroms)
     caller = caller_of(loci)
     if tool == ABLATION_TOOL and caller == CALLER_V2:
         raise ToolFailure("error", 1, "a table of caller v2 has no 1D score; the ablation needs caller v3")
-    if tool == ABLATION_TOOL and caller == v31.CALLER_V31:
-        raise ToolFailure("error", 1, "caller v3.1 has no psi; the ablation needs caller v3")
+    if tool == ABLATION_TOOL and caller in THRESHOLD_CALLERS:
+        raise ToolFailure("error", 1, f"caller {NAMES[caller]} has no psi; the ablation needs caller v3")
     record = {} if caller == CALLER_V2 else read_run_record(paths[0], caller)
     if tool == TOOL and caller == CALLER_V3 and record["gate_mode"] != "ebmg":
         raise ToolFailure("error", 1, "the main track needs a table made with gate_mode ebmg")
@@ -188,11 +213,11 @@ def run(context, tool=TOOL):
         if not np.allclose(own, [call.bs_a, call.bs_b], atol=1e-6):
             raise ValueError(f"the insulation tables do not reproduce BS at {call.chrom}:{call.point_bp}; A and B may be swapped")
     units, domains = is_tracks.evaluable_units(*tracks), None
-    if caller == v31.CALLER_V31:
+    if caller in THRESHOLD_CALLERS:
         units, domains = guarded_units(tracks, record["masked_bp"])
         at = pd.MultiIndex.from_arrays([calls["chrom"], calls["point_bp"] // is_tracks.RESOLUTION * is_tracks.RESOLUTION])
         if not at.isin(pd.MultiIndex.from_frame(units)).all():
-            raise ValueError("a call of caller v3.1 lies in a bin that fails the gap mask")
+            raise ValueError(f"a call of caller {NAMES[caller]} lies in a bin that fails the gap mask")
     ranking = "z_1d" if tool == ABLATION_TOOL else "abs(delta_bs)" if caller == CALLER_V2 else "locus_score"
     commit = context.parameters.get("snap_commit") or "commit not given"
     parameters = {"loci_table": str(paths[0]), "filter_counts": counts, "other_chromosomes": sorted(outside),
@@ -200,10 +225,11 @@ def run(context, tool=TOOL):
                   "repository": str(REPO), "caller_mode": caller,
                   "ranking_score": ranking}
     if domains:
-        parameters["v3_1_1d"] = {
+        parameters[caller] = {
             **{name: record.get(name) for name in ("caller_version", "null_params_sha256", "null_exclusion_units", "null_warnings",
                                                    "tuning_check", "guard", "alpha", "call_threshold", "location_source", "match",
                                                    "cross_protocol_waiver", "tuning_protocols", "target_protocol")},
+            **({name: record.get(name) for name in ("calibration", "is_mask")} if caller == v32.CALLER_V32 else {}),
             "units": domains, "candidates": len(calls), "default_calls": int(calls["called_default"].sum())}
     elif record:
         psi = calls["psi_m"].astype(float)

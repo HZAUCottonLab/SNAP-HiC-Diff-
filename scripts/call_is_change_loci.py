@@ -6,12 +6,15 @@ is_change.caller_mode selects the caller:
   v3_ebmg_gls           whole-chromosome peaks in units of an external null, see ebmg_gls_caller.py
   v3_1_1d               v3 without psi, with a gap mask and a calibrated default call, see ebmg_v31_caller.py;
                         available through --caller-mode only
+  v3_2_adaptive         v3.1 in noise units of the pair itself, on IS with one bin mask for both samples, see
+                        ebmg_v32_caller.py and pair_masked_is.py; exit code 4 = qc_blocked, no table written
 """
 
 import argparse
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 import cooler
@@ -29,6 +32,7 @@ from boundary_strength_state import (
 from cworld_is_config import parse_cworld_is_settings
 import ebmg_gls_caller as ebmg
 import ebmg_v31_caller as v31
+import ebmg_v32_caller as v32
 from is_change_config import parse_is_change_settings
 from is_change_detection import (
     build_consensus_track,
@@ -40,6 +44,10 @@ from is_change_detection import (
     residual_extrema,
     score_scale,
 )
+import pair_masked_is as masked_is
+
+
+THRESHOLD_CALLERS = (v31.CALLER_V31, v32.CALLER_V32)       # gap mask, no psi, default call by a calibrated threshold
 
 
 REFINEMENT_COLUMNS = [
@@ -92,8 +100,8 @@ def parse_args():
             "The strict chromosome-length check is the default."
         ),
     )
-    v3 = parser.add_argument_group(f"options of {ebmg.CALLER_V3} and {v31.CALLER_V31}")
-    v3.add_argument("--caller-mode", choices=(*ebmg.CALLER_MODES, v31.CALLER_V31), help="default: is_change.caller_mode, else v2")
+    v3 = parser.add_argument_group(f"options of {ebmg.CALLER_V3}, {v31.CALLER_V31} and {v32.CALLER_V32}")
+    v3.add_argument("--caller-mode", choices=(*ebmg.CALLER_MODES, *THRESHOLD_CALLERS), help="default: is_change.caller_mode, else v2")
     v3.add_argument("--null-params-json", help="output of fit-null of the same caller")
     v3.add_argument("--meltron-tables", nargs="+", help="*_meltron_merged.tsv of all window scales")
     v3.add_argument("--gate-mode", choices=ebmg.GATE_MODES, help="1d_only sets psi = 1 (ablation)")
@@ -101,7 +109,7 @@ def parse_args():
     v3.add_argument("--sample-units", help="exclusion map, needed with --samples")
     v3.add_argument("--out-20kb", help="calls per 20 kb bin and direction, input of locus_fdr.py")
     v3.add_argument("--out-evaluable-20kb", help="evaluable 20 kb bins, input of locus_fdr.py")
-    v3.add_argument("--target-cis", type=int, help=f"D* of both samples, {v31.CALLER_V31} only")
+    v3.add_argument("--target-cis", type=int, help=f"D* of both samples, {' and '.join(THRESHOLD_CALLERS)} only")
     return parser.parse_args()
 
 
@@ -434,10 +442,10 @@ def caller_settings(args, config):
     options = {name: getattr(args, name) for name in (
         "null_params_json", "meltron_tables", "gate_mode", "samples", "sample_units", "out_20kb", "out_evaluable_20kb",
         "target_cis")}
-    if mode == v31.CALLER_V31:
-        return v31_settings(args)
+    if mode in THRESHOLD_CALLERS:
+        return v31_settings(args, mode)
     if args.target_cis is not None:
-        raise ValueError(f"--target-cis needs caller_mode {v31.CALLER_V31}")
+        raise ValueError(f"--target-cis needs caller_mode {' or '.join(THRESHOLD_CALLERS)}")
     if mode != ebmg.CALLER_V3:
         given = [f"--{name.replace('_', '-')}" for name, value in options.items() if value]
         if given:
@@ -455,15 +463,15 @@ def caller_settings(args, config):
     return ebmg.CallerSettings(mode, str(path), args.gate_mode or configured.gate_mode)
 
 
-def v31_settings(args):
+def v31_settings(args, mode):
     """Everything that decides whether the default threshold applies must be stated."""
     if args.gate_mode:
-        raise ValueError(f"{v31.CALLER_V31} has no gate, so --gate-mode does not apply")
+        raise ValueError(f"{mode} has no gate, so --gate-mode does not apply")
     needed = ("null_params_json", "meltron_tables", "samples", "sample_units", "target_cis")
     missing = [f"--{name.replace('_', '-')}" for name in needed if not getattr(args, name)]
     if missing:
-        raise ValueError(f"{v31.CALLER_V31} needs {', '.join(missing)}")
-    return ebmg.CallerSettings(v31.CALLER_V31, str(args.null_params_json), v31.GATE_MODE)
+        raise ValueError(f"{mode} needs {', '.join(missing)}")
+    return ebmg.CallerSettings(mode, str(args.null_params_json), v31.GATE_MODE)
 
 
 def v3_chromosomes(args, settings, track_a, track_b, sizes):
@@ -550,7 +558,7 @@ def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparis
     return finish(frame[primary]), finish(frame[~primary]), masked, report
 
 
-def apply_v31(args, primary, preliminary, report, chroms, params, null_record):
+def apply_v31(args, primary, preliminary, report, chroms, params, null_record, version=v31):
     """Gap mask and default call on the finished tables of v3 1d_only, and the two files that document them."""
     guards = {name: v31.guard_of(chrom) for name, chrom in chroms.items()}
     default = null_record["default_call"]
@@ -561,7 +569,7 @@ def apply_v31(args, primary, preliminary, report, chroms, params, null_record):
     extras = [(excluded, f"{base}.excluded_peaks.tsv", True), (v31.domain_table(guards), f"{base}.domains.tsv.gz", True)]
     report.update(
         evaluable={name: guard.eligible for name, guard in guards.items()},
-        caller_version=v31.CALLER_VERSION, location_source=null_record["match"]["location_source"],
+        caller_version=version.CALLER_VERSION, location_source=null_record["match"]["location_source"],
         guard={"core_radius_bins": v31.CORE_RADIUS, "near_width_bins": v31.NEAR_WIDTH, "min_near_valid": v31.MIN_NEAR_VALID},
         alpha=default["alpha"], call_threshold=default["call_threshold"], match=null_record["match"],
         **{name: null_record.get(name) for name in ("cross_protocol_waiver", "tuning_protocols", "target_protocol")},
@@ -593,7 +601,8 @@ def write_v3_extras(args, caller, null_record, primary, preliminary, report, siz
         "null_warnings": null_record["warnings"], "tuning_check": "pass" if args.samples else "not checked",
         "code_sha256": {name: sha256(Path(__file__).with_name(name))
                         for name in ("ebmg_gls_caller.py", "call_is_change_loci.py",
-                                     *(("ebmg_v31_caller.py",) if caller.mode == v31.CALLER_V31 else ()))},
+                                     *(("ebmg_v31_caller.py",) if caller.mode in THRESHOLD_CALLERS else ()),
+                                     *(("ebmg_v32_caller.py", "pair_masked_is.py") if caller.mode == v32.CALLER_V32 else ()))},
         "inputs": {str(Path(path).resolve()): sha256(path) for path in (args.is_a, args.is_b, *meltron)},
         "outputs": {str(Path(path).resolve()): sha256(path) for path in outputs},
         "masked_bp": masked_bp,
@@ -603,6 +612,28 @@ def write_v3_extras(args, caller, null_record, primary, preliminary, report, siz
         **report}
     for table in filter(None, (args.out_20kb, args.out_primary)):
         atomic_json(record, ebmg.run_record_path(table))
+
+
+def calibrate_v32(args, caller, chroms, params, null_record):
+    """(params in noise units of this pair, calibration, mask record), or None for a pair without a usable tau.
+
+    A blocked pair gets a run record and no table: no call set exists, so nothing can be read as zero calls.
+    """
+    from compute_knn_empirical_pvalue import atomic_json
+    from knn_background import sha256
+    mask = masked_is.require_joint(args.is_a, args.is_b, args.cool_a, args.cool_b)
+    found = v32.calibrate(chroms, params, null_record["reference"])
+    if found.status != v32.BLOCKED:
+        return v32.scaled(params, found.tau), found, mask
+    record = ebmg.run_record_path(args.out_primary)
+    tables = [path for path in (args.out_primary, args.out_preliminary, args.out_20kb, args.out_evaluable_20kb) if path and Path(path).exists()]
+    if tables:
+        raise ValueError(f"this pair is {v32.BLOCKED}, but tables of an earlier run exist: {', '.join(tables)}")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json({"caller_mode": caller.mode, "caller_version": v32.CALLER_VERSION, "status": v32.BLOCKED,
+                 "reasons": list(found.reasons), "calibration": found.record(), "is_mask": mask, "samples": args.samples,
+                 "null_params_sha256": sha256(caller.null_params_json), "outputs": {}}, record)
+    return None
 
 
 def atomic_write(primary, preliminary, masked, paths):
@@ -654,11 +685,11 @@ def main():
     comparison = f"{Path(args.is_a).stem}__vs__{Path(args.is_b).stem}"
     boundary = parse_boundary_strength(config)
     columns = PRIMARY_COLUMNS
-    version = v31 if caller.mode == v31.CALLER_V31 else ebmg
+    version = {v31.CALLER_V31: v31, v32.CALLER_V32: v32}.get(caller.mode, ebmg)
     if caller.mode != ebmg.CALLER_V2:
-        columns = PRIMARY_COLUMNS + list(ebmg.V3_COLUMNS if version is ebmg else v31.V31_COLUMNS)
+        columns = PRIMARY_COLUMNS + list({ebmg: ebmg.V3_COLUMNS, v31: v31.V31_COLUMNS, v32: v32.V32_COLUMNS}[version])
         params, null_record = version.load_null_params(caller.null_params_json)
-        if version is v31:
+        if version is not ebmg:
             v31.refuse_mismatch(null_record, v31.match_key(
                 **v31.sample_kind(args.sample_units, args.samples), target_cis=args.target_cis,
                 source="meltron_silent", boundary=boundary))
@@ -671,13 +702,22 @@ def main():
             for chrom, length in cooler.Cooler(str(path)).chromsizes.items():
                 sizes[chrom] = max(sizes.get(chrom, 0), int(length))
         chroms, sizes = v3_chromosomes(args, settings, track_a, track_b, sizes)
+        if version is v32:
+            calibrated = calibrate_v32(args, caller, chroms, params, null_record)
+            if calibrated is None:
+                log(f"[{v32.BLOCKED}] no call table was written, see {ebmg.run_record_path(args.out_primary)}", args.log)
+                return v32.BLOCKED_EXIT
+            params, calibration, mask = calibrated
         primary, preliminary, masked, report = output_rows_v3(
             regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
             gate_mode=caller.gate_mode, allow_terminal_end_mismatch=args.allow_terminal_end_mismatch, boundary=boundary,
         )
         extras = ()
-        if version is v31:
-            primary, preliminary, extras = apply_v31(args, primary, preliminary, report, chroms, params, null_record)
+        if version is not ebmg:
+            primary, preliminary, extras = apply_v31(args, primary, preliminary, report, chroms, params, null_record, version)
+        if version is v32:
+            primary, preliminary = (v32.with_tau(table, calibration.tau) for table in (primary, preliminary))
+            report.update(status="success", calibration=calibration.record(), is_mask=mask)
     else:
         primary, preliminary, masked = output_rows(
             regions,
@@ -703,4 +743,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

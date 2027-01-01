@@ -1,6 +1,7 @@
 """Adapter logic on hand-made tool output; the real programs run in test_smoke_cli.py."""
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import cooler
@@ -328,6 +329,31 @@ def test_v31_result_reports_both_domains_and_has_no_ablation(tmp_path):
         snap_adapter.run(v31_context(tmp_path, caller_mode="v3_ebmg_gls"))
     with pytest.raises(ValueError, match="gap mask"):
         snap_adapter.run(v31_context(tmp_path, masked_bp={"chr1": [[412000, 416000]]}))
+
+
+V32_TAU = {"tau_bs": 1.5, "tau_short": 1.0, "tau_medium": 1.2, "tau_long": 2.0}
+
+
+def test_v32_tables_are_known_by_their_tau():
+    assert snap_adapter.caller_of(v31_loci(**V32_TAU)) == "v3_2_adaptive"
+    assert snap_adapter.select(v31_loci(**V32_TAU), 0.1, 0.05)[0]["called_default"].tolist() == [False, True]
+    for changes, message in (({"tau_bs": 1.5}, "only some columns"), ({**V32_TAU, "tau_bs": 0.9}, "one value from 1"),
+                             ({**V32_TAU, "tau_bs": [1, 1, 1, 1, 1, 2]}, "one value from 1"), ({**V32_TAU, "tau_long": 3.1}, "one value from 1")):
+        with pytest.raises(ValueError, match=message):
+            snap_adapter.caller_of(v31_loci(**changes))
+
+
+def test_a_blocked_pair_is_a_failed_cell_and_not_zero_calls(tmp_path):
+    """The caller leaves a record without a table; the cell must say qc_blocked, which the contract allows."""
+    blocked = v31_context(tmp_path, caller_mode="v3_2_adaptive", status="qc_blocked", reasons=["tau_bs = 3.400, above 3.0"])
+    Path(blocked.parameters["snap_loci"]).unlink()
+    with pytest.raises(ToolFailure, match="tau_bs = 3.400") as failure:
+        snap_adapter.run(blocked)
+    assert failure.value.outcome == "qc_blocked"
+    record = dict.fromkeys(schema.OUTCOME_COLUMNS, "x") | {"outcome": "qc_blocked", "reason": "tau_bs = 3.400"}
+    schema.record_outcome(tmp_path / "outcomes.tsv", record)
+    with pytest.raises(ValueError, match="invalid outcome"):
+        schema.record_outcome(tmp_path / "other.tsv", {**record, "outcome": "blocked"})
 
 
 def test_the_mask_of_the_caller_is_repeated_on_the_tracks():
