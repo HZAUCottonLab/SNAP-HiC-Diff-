@@ -33,6 +33,7 @@ import boundary_strength_state as strength
 from ebmg_gls_caller import CALLER_V2, CALLER_V3, V3_COLUMNS, ChromInput
 import ebmg_v31_caller as v31
 import ebmg_v32_caller as v32
+import valid_fraction
 from knn_background import sha256
 from benchmark import schema
 from benchmark.adapters import base, is_tracks
@@ -109,14 +110,30 @@ def default_calls(calls):
     return flag
 
 
-def guarded_units(tracks, masked_bp):
-    """4 kb bins that pass the gap mask, recomputed from the masked insulation, and the counts of both domains."""
-    guards = {}
+def low_share_model(record):
+    """The model of a v3.2 record that masked diamonds of low valid share; otherwise one that masks nothing."""
+    own = record.get("valid_fraction")
+    if not own:
+        return v32.Model()
+    if own.get("min_fraction") != valid_fraction.MIN_FRACTION:
+        raise ToolFailure("error", 1, f"the record masks diamonds below {own.get('min_fraction')}, this code below {valid_fraction.MIN_FRACTION}")
+    return v32.Model(shares=own["shares"])
+
+
+def masked_chromosomes(tracks, masked_bp):
+    """The two insulation tracks with the ICE mask of the run, as the caller held them."""
+    chroms = {}
     for chrom, is_a in tracks[0].items():
         coverage = np.zeros(len(is_a))
         for start, end in masked_bp.get(chrom, ()):
             coverage[start // is_tracks.RESOLUTION:end // is_tracks.RESOLUTION] = np.nan
-        guards[chrom] = v31.guard_of(ChromInput(is_a, tracks[1][chrom], coverage))
+        chroms[chrom] = ChromInput(is_a, tracks[1][chrom], coverage)
+    return chroms
+
+
+def guarded_units(chroms, model):
+    """4 kb bins that the guard of the caller keeps, recomputed from the masked insulation, and the counts of both domains."""
+    guards = {name: v32.guard_of(chrom, model) for name, chrom in chroms.items()}
     table = v31.domain_table(guards)
     return table.loc[table["eligible"].eq(1), ["chrom", "start"]].reset_index(drop=True), v31.unit_counts(guards)
 
@@ -208,13 +225,17 @@ def run(context, tool=TOOL):
     calls, counts = select(loci[loci["chrom"].isin(context.chroms)], *direction_settings(),
                            "z_1d" if tool == ABLATION_TOOL else None)
     tracks = [apply_mask(is_tracks.from_pipeline(path, context.chrom_sizes), record.get("masked_bp", {})) for path in paths[1:]]
+    chroms, model = (masked_chromosomes(tracks, record["masked_bp"]), low_share_model(record)) if caller in THRESHOLD_CALLERS else (None, None)
+    if chroms:
+        sides = {name: v32.sides(chrom, model) for name, chrom in chroms.items()}
+        tracks = [{name: own[number] for name, own in sides.items()} for number in (0, 1)]
     for call in calls.itertuples():
         own = [strength.boundary_strength(track[call.chrom], call.point_bp // is_tracks.RESOLUTION) for track in tracks]
         if not np.allclose(own, [call.bs_a, call.bs_b], atol=1e-6):
             raise ValueError(f"the insulation tables do not reproduce BS at {call.chrom}:{call.point_bp}; A and B may be swapped")
     units, domains = is_tracks.evaluable_units(*tracks), None
     if caller in THRESHOLD_CALLERS:
-        units, domains = guarded_units(tracks, record["masked_bp"])
+        units, domains = guarded_units(chroms, model)
         at = pd.MultiIndex.from_arrays([calls["chrom"], calls["point_bp"] // is_tracks.RESOLUTION * is_tracks.RESOLUTION])
         if not at.isin(pd.MultiIndex.from_frame(units)).all():
             raise ValueError(f"a call of caller {NAMES[caller]} lies in a bin that fails the gap mask")

@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 
 import cooler
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -23,6 +24,7 @@ import ebmg_v32_caller as v32
 import knn_background as kb
 import pair_masked_is as masked_is
 import pair_qc
+import valid_fraction as vf
 from test_ebmg_gls_caller import NARROW, flat_params, noise, quiet_meltron
 from test_ebmg_v31_caller import RES, call, write_pair
 
@@ -188,7 +190,9 @@ def test_a_broad_smooth_change_raises_lag1_but_not_second_order_tau(levels, peri
 def test_pure_noise_is_recovered(levels, factor):
     one, more = (v32.measure(structured(np.random.default_rng(22), factor=own), levels[0], SECOND) for own in (1.0, factor))
     assert np.divide(more.scale, one.scale) == pytest.approx([factor] * 4, rel=0.1)
-    assert ((1.2 < hats(levels, SECOND, factor=factor)) & (hats(levels, SECOND, factor=factor) < 1.15 * factor)).all()
+    low, high = {1.5: (1.2, 1.15 * 1.5), 2.0: (1.7, 2.3)}[factor]
+    found = hats(levels, SECOND, factor=factor)
+    assert ((low < found) & (found < high)).all(), found
 
 
 def test_a_high_frequency_change_is_taken_for_noise(levels):
@@ -203,11 +207,71 @@ def test_a_high_frequency_change_is_taken_for_noise(levels):
 def test_second_differences_need_three_neighbours_in_one_quiet_run(levels, monkeypatch):
     chroms, zone = structured(np.random.default_rng(22)), np.zeros(len(X), dtype=bool)
     zone[100:107] = zone[110:115] = True
-    monkeypatch.setattr(v32, "quiet_zones", lambda chroms, tracks: {"chr1": zone})
+    monkeypatch.setattr(v32, "quiet_zones", lambda *_: {"chr1": zone})
     assert v32.measure(chroms, levels[0], SECOND).differences == 5 + 3
     assert v32.measure(chroms, levels[0]).differences == 6 + 4
     y = v32.channel_tracks(chroms["chr1"], levels[0])
     assert np.allclose(v32.second_differences(chroms["chr1"], levels[0])[1:-1], y[2:] - 2 * y[1:-1] + y[:-2], equal_nan=True)
+
+
+def test_differences_are_taken_before_the_division(levels):
+    """A level is no noise, wherever the factor of the lost pixels changes, and for every order and lag."""
+    z, factor = np.full((50, 11), 5.0), np.ones((50, 11))
+    factor[20:30] = 1.4
+    for weights in (v32.FIRST, v32.SECOND, *map(v32.lagged, v32.LAGS)):
+        steps = v32.differences((z, factor), weights, levels[0])
+        assert len(steps) == 51 - len(weights) and np.abs(steps).max() == 0
+    one, other = (v32.differences((np.tile(np.arange(50.0)[:, None], 11), own), v32.FIRST, levels[0]) for own in (np.ones((50, 11)), factor))
+    assert np.allclose(one[:19], other[:19]) and np.allclose(one[20:29], 1.4 * other[20:29])
+
+
+# ── autocorrelation ──────────────────────────────────────────────────────────
+
+def autoregressive(rng, rho, n=40_000):
+    """A pair whose difference is AR(1) noise of one variance, over the landscape of ``structured``."""
+    steps, track = rng.standard_normal(n) * np.sqrt(1 - rho ** 2), np.empty(n)
+    value = rng.standard_normal()
+    for i, step in enumerate(steps):
+        value = track[i] = rho * value + step
+    is_a = 0.06 * np.sin(2 * np.pi * np.arange(n)[:, None] / 97) + noise(rng, n, SD)
+    return {"chr1": eg.ChromInput(is_a, is_a + SD * track[:, None], np.zeros(n), quiet_meltron(rng, n))}
+
+
+@pytest.fixture(scope="module")
+def smooth(levels):
+    """Three references with rho 0.90."""
+    rng = np.random.default_rng(31)
+    found = v32._references({f"T{k}": autoregressive(rng, 0.90) for k in range(3)}, levels[0], SECOND)
+    return found, v32.reference_of(found)
+
+
+@pytest.mark.parametrize("rho, expected", [(0.95, 0.70), (0.90, 1.0), (0.80, 1.45)])
+def test_noise_of_another_smoothness_is_reported(levels, smooth, rho, expected):
+    """The variance is the same in every pair, so the true tau is 1. Second differences cannot know that, and only the diagnostic says so.
+
+    Noise over level is known to 5 % here (40,000 bins, few of them independent), which the limits of 20 % and 10 % follow.
+    """
+    references, reference = smooth
+    found = v32.calibrate(autoregressive(np.random.default_rng(32), rho), levels[0], reference, SECOND)
+    record = json.loads(json.dumps(found.record(references), allow_nan=False))
+    assert found.status == "pass"                                # never gating
+    for number, channel in enumerate(v32.CHANNELS[1:], 1):
+        own = record["autocorrelation"][channel]
+        assert found.observed[channel] == pytest.approx(expected, rel=0.10)
+        assert own["tau_by_smoothness"] == pytest.approx(expected, rel=0.20)
+        assert own["lags_bins"]["1"] == pytest.approx(rho, abs=0.05) and set(own["references"]) == set(references)
+        if expected != 1:
+            assert own["differs"] is True
+        others = np.median([pair.second_over_first[number] for pair in references.values()])
+        assert found.measured.second_over_first[number] / others == pytest.approx(1, abs=0.06)          # shows nothing
+
+
+def test_the_check_of_the_autocorrelation_changes_no_tau(smooth, levels):
+    references, reference = smooth
+    own = v32.measure(autoregressive(np.random.default_rng(33), 0.80), levels[0], SECOND)
+    plain, without = v32.calibrate_measured(own, reference), v32.calibrate_measured(replace(own, level=(), autocorrelation=()), reference)
+    assert plain.tau == without.tau and plain.status == without.status
+    assert plain.record()["autocorrelation"] is None and without.record(references)["autocorrelation"]["short"]["differs"] is None
 
 
 def bins(number):
@@ -224,7 +288,7 @@ def test_the_minimum_follows_the_evaluated_part_of_the_genome(monkeypatch):
         assert needed(whole) == needed(2 * whole) == 2000 and needed(whole // 2) in (1000, 1001) and needed(1) == 500
     mouse = v32.Model("second_order", "mouse")
     assert [v32.needed_differences(bins(number), mouse) for number in (153_921, 153_922, 45_529)] == [500, 501, 500]      # last: chr2
-    assert v32.needed_differences(bins(704_096), SECOND) == 1960                        # the 21 chromosomes of gates R and U1
+    assert v32.needed_differences(bins(704_106), SECOND) == 1960      # the 21 chromosomes of gates R and U1: 1959.25, rounded up
     assert v32.needed_differences(bins(45_529), v32.Model("lag1", "mouse")) == 2000     # arm M3 stays as it was
     for species in ("drosophila", None):
         with pytest.raises(ValueError, match=r"ERROR\[GENOME_SIZE\]"):
@@ -237,7 +301,7 @@ def test_499_differences_block_a_small_genome_and_500_do_not(levels, monkeypatch
     monkeypatch.setattr(v32, "BLOCK_BP", 25 * eg.RESOLUTION)
     zone = np.zeros(len(X), dtype=bool)
     zone[1000:1000 + quiet] = True
-    monkeypatch.setattr(v32, "quiet_zones", lambda chroms, tracks: {"chr1": zone})
+    monkeypatch.setattr(v32, "quiet_zones", lambda *_: {"chr1": zone})
     found = v32.calibrate(structured(np.random.default_rng(22)), levels[0], levels[1]["second_order"], SECOND)
     assert found.measured.needed == 500 and (found.status == "qc_blocked") is blocked
     assert ("499 quiet differences, 500 needed" in found.reasons) is blocked
@@ -305,6 +369,7 @@ def test_swapping_the_samples_changes_nothing(fitted):
 
 
 def test_more_noise_gives_more_tau_and_then_a_block(fitted):
+    """The bounds are wide because 3000 bins are: tau is shrunk by its own variance here. test_pure_noise_is_recovered has 12,000."""
     params, reference, *_ = fitted
     found = [v32.calibrate(quiet_pair(np.random.default_rng(8), factor * SD), params, reference) for factor in (1, 2, 8)]
     assert [own.status for own in found] == ["pass", "pass", "qc_blocked"]
@@ -361,7 +426,17 @@ def add_sidecars(root, name):
 def project(tuning, tmp_path_factory):
     root, rng = tmp_path_factory.mktemp("v32"), np.random.default_rng(9)
     queries = {"Q": quiet_pair(rng, 1.5 * SD, gained=(500, 1500), lost=(2500,)), "LOUD": quiet_pair(rng, 12 * SD)}
+    return write_project(root, rng, tuning, queries)
+
+
+def write_project(root, rng, tuning, queries, gaps=()):
+    """Three tuning pairs and the queries on disk. The bins of ``gaps`` have no weight in the matrix of A."""
     rows = [write_pair(root, name, chroms["chr1"], rng) for name, chroms in {**tuning, **queries}.items()]
+    for name in (*tuning, *queries) if gaps else ():
+        with h5py.File(root / f"{name}_a.cool", "r+") as handle:
+            weight = handle["bins/weight"][:]
+            weight[list(gaps)] = np.nan
+            handle["bins/weight"][:] = weight
     for name in (*tuning, *queries):
         add_sidecars(root, name)
     pd.DataFrame(rows[:3], columns=["pair_id", "is_a", "is_b", "cool_a", "cool_b", "meltron_tables"]
@@ -454,23 +529,31 @@ def write_mcool(path):
                              pd.DataFrame({"bin1_id": [0], "bin2_id": [0], "count": [1]}), mode="a" if number else "w")
 
 
-def test_code_4_goes_from_the_caller_through_the_harness_to_the_evaluation(project, tmp_path, monkeypatch):
-    """Caller, snap_adapter as its own process, outcomes.tsv, and the reader of v32_dev.py."""
-    from benchmark import schema, v32_dev as dev
+def staged(project, tmp_path, monkeypatch, query, arm):
+    """(module v32_dev, one cell of a development arm with its tables and matrices, its split)."""
+    from benchmark import v32_dev as dev
     monkeypatch.setattr(dev.v31, "CHROMS", ("chr1",))
-    view, split, samples = dev.arm_of("R", "M3", tmp_path / "dev", tmp_path / "outputs"), "call_rep1", ("Q_rep1", "Q_rep2")
+    view, split, samples = dev.arm_of("R", arm, tmp_path / "dev", tmp_path / "outputs"), "call_rep1", ("Q_rep1", "Q_rep2")
     view.queries = {split: samples}
     tables = view.tables(split, samples)
     tables[0].parent.mkdir(parents=True)
     for side, sample, table in zip("ab", samples, tables):
-        shutil.copyfile(project / f"LOUD_{side}.tsv", table)
-        write_sidecar(table, split, side, sample, hashes_of(project, "LOUD"))
+        shutil.copyfile(project / f"{query}_{side}.tsv", table)
+        write_sidecar(table, split, side, sample, hashes_of(project, query))
         cool, = map(Path, view.balanced(view.results, sample))
         cool.parent.mkdir(parents=True)
-        shutil.copyfile(project / f"LOUD_{side}.cool", cool)
+        shutil.copyfile(project / f"{query}_{side}.cool", cool)
         write_mcool(view.matched(split) / f"{side.upper()}.mcool")
+    return dev, view, split
 
-    code = run(monkeypatch, project, tmp_path / "call", "LOUD", **{
+
+def test_code_4_goes_from_the_caller_through_the_harness_to_the_evaluation(project, tmp_path, monkeypatch):
+    """Caller, snap_adapter as its own process, outcomes.tsv, and the reader of v32_dev.py."""
+    from benchmark import schema
+    dev, view, split = staged(project, tmp_path, monkeypatch, "LOUD", "M4")
+    fit_null(project, "code_4.json", "second_order")
+    tables = view.tables(split, view.queries[split])
+    code = run(monkeypatch, project, tmp_path / "call", "LOUD", **{"null-params-json": project / "code_4.json",
         "is-a": tables[0], "is-b": tables[1], "is-pair": split, "out-primary": view.loci(split)})
     assert code == 4 and view.check_call(split, code) == "qc_blocked"
     for wrong in (0, 1):
@@ -496,6 +579,83 @@ def test_code_4_goes_from_the_caller_through_the_harness_to_the_evaluation(proje
         schema.write_table(rows.assign(**changes), path)
         with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
             view.status(split)
+
+
+# ── real gaps, from the fit to the evaluation (audit of commit 3f451a1) ──────
+
+GAPS = (*range(200, 230), 800, 801, *range(1100, 1103), 1900, 1901)
+BESIDE = 1095             # its 32 kb diamond loses 3 of 8 columns to the gap 1100..1102, which is below the limit of 0.64
+
+
+def with_gaps(chroms):
+    """The gaps as the matrices leave them: no insulation and no weight."""
+    chrom = chroms["chr1"]
+    tracks = [values.copy() for values in (chrom.is_a, chrom.is_b, chrom.coverage)]
+    for values in tracks:
+        values[list(GAPS)] = np.nan
+    return {"chr1": eg.ChromInput(*tracks, chrom.meltron)}
+
+
+@pytest.fixture(scope="module")
+def gapped(tmp_path_factory):
+    rng, root = np.random.default_rng(41), tmp_path_factory.mktemp("gapped")
+    query = quiet_pair(rng, 1.5 * SD, gained=(500, BESIDE, 1500), lost=(2500,))
+    query["chr1"].is_b[BESIDE - 1:BESIDE + 2, 5:] -= 0.3 * NARROW[:, None]          # so the median changes with the number of scales
+    write_project(root, rng, {f"T{k}": with_gaps(quiet_pair(rng)) for k in range(3)}, {"Q": with_gaps(query)}, GAPS)
+    fit_null(root, "m6.json", "second_order_valid_fraction")
+    return root
+
+
+def test_real_gaps_from_the_fit_to_the_evaluation(gapped, tmp_path, monkeypatch):
+    """One run of arm M6 for the findings P0-1, P0-2 and P1-1. Each block fails on commit 3f451a1."""
+    from benchmark.adapters import base, snap_adapter
+    dev, view, split = staged(gapped, tmp_path, monkeypatch, "Q", "M6")
+    used, real = [], v32._scale_tracks
+    monkeypatch.setattr(v32, "_scale_tracks", lambda *args: (used.append((args, real(*args))), used[-1][1])[1])
+    tables = view.tables(split, view.queries[split])
+    code = run(monkeypatch, gapped, tmp_path / "call", "Q", **{"null-params-json": gapped / "m6.json",
+        "is-a": tables[0], "is-b": tables[1], "is-pair": split, "out-primary": view.loci(split)}) or 0
+    assert view.check_call(split, code) == "success"
+    record, loci = view.run_record(split), pd.read_csv(view.loci(split), sep="\t")
+    shares = json.loads((gapped / "m6.json").read_text())["valid_fraction"]["shares"]
+    model, path = v32.Model("second_order_valid_fraction", "human", shares), lambda name: str(gapped / name)
+    chrom = eg.load_chromosomes(path("Q_a.tsv"), path("Q_b.tsv"), [path("Q_a.cool")], [path("Q_b.cool")], [path("Q_m.tsv")],
+                                {"chr1": M * RES})["chr1"]
+    masked = [np.where(vf.geometry(chrom)[0] < vf.MIN_FRACTION, np.nan, side) for side in (chrom.is_a, chrom.is_b)]
+
+    # P0-1: the table reports the strength of the masked tracks, also where the unmasked ones give another value
+    at = loci.set_index((loci["summit"] // RES).astype(int))
+    assert {500, BESIDE, 1500, 2500} <= set(at.index[at["called_default"].astype(bool)])
+    for x, row in at.iterrows():
+        assert [row["bs_a"], row["bs_b"]] == pytest.approx([v32.strength.boundary_strength(side, x) for side in masked], abs=1e-6)
+    assert abs(at.loc[BESIDE, "bs_b"] - v32.strength.boundary_strength(chrom.is_b, BESIDE)) > 0.05
+
+    # P0-2: bins without a score and their halo are no units, neither of the query nor of a tuning pair; R6 still counts them
+    domains = pd.read_csv(f"{view.loci(split)}.domains.tsv.gz", sep="\t")
+    lost = [*range(158, 179), *range(251, 272)]
+    assert domains.loc[lost, "eligible"].eq(0).all() and domains.loc[range(161, 179), "evaluable"].eq(1).all()
+    assert record["guard"]["low_valid_fraction_bins"] >= len(lost)
+    boundary = v32.strength.BoundaryStrengthSettings()
+    assert v32.tuning_scores({"chr1": chrom}, v32.load_null_params(gapped / "m6.json")[0], boundary, model).units == record["units"]["eligible_20kb"]
+
+    # P1-1: the differences behind tau are divided by the P of each diamond, not by its average with the flanks
+    share, gain = vf.geometry(chrom)
+    (_, _, lambdas), (_, factor) = next(own for own in used if len(own[0]) == 3 and own[0][2] is not None)
+    expected = np.sqrt(1 + np.repeat([lambdas[name] for name in v32.CHANNELS[1:]], [3, 3, 4]) * (gain - 1))
+    assert (gain[190:200] > 1.1).any() and np.allclose(factor[:, 1:][share >= vf.MIN_FRACTION], expected[share >= vf.MIN_FRACTION])
+
+    # the cell of the harness and the null rate, over both denominators
+    monkeypatch.setattr(base, "common_direction", lambda context, chroms, points: (["unresolved"] * len(points), np.zeros(len(points))))
+    context = base.Context(view.matched(split) / "A.mcool", view.matched(split) / "B.mcool", *view.harness_name(split), view.cell(split) / "calls",
+                           ["chr1"], 1, parameters={"snap_loci": view.loci(split), "snap_is_a": tables[0], "snap_is_b": tables[1], "snap_commit": "x"})
+    assert base.run_cell(snap_adapter, context) == "success", context.log_path.read_text()
+    view.record_exit(split, 0)
+    assert view.status(split) == ("success", "")
+    verdict, rate = dev.null_rates(view, split, {"chr1": M * RES}, 0.01)
+    assert (rate["units"], rate["baseline_units"]) == (record["units"]["eligible_20kb"], record["units"]["evaluable_20kb"])
+    assert rate["units"] < rate["baseline_units"] and rate["baseline_value"] < rate["value"]
+    assert rate["value"] == rate["calls"] / rate["units"] and rate["baseline_value"] == rate["calls"] / rate["baseline_units"]
+    assert verdict == ("pass" if rate["value"] <= 0.01 else "fail")
 
 
 @pytest.mark.parametrize("change, message", [("no sidecar", r"ERROR\[IS_MASK\]"), ("v3.1 mode", "not a ebmg_v31_null"), ("gate", "no gate"),

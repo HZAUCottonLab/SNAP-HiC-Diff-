@@ -11,6 +11,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "scripts"), str(Path(__file__).parent)]
 import ebmg_gls_caller as eg
+import ebmg_v31_caller as v31
 import ebmg_v32_caller as v32
 import pair_masked_is as masked_is
 import valid_fraction as vf
@@ -74,6 +75,75 @@ def test_a_diamond_below_the_limit_is_masked_and_one_above_it_is_kept():
     assert found["bins_without_score"] == view.unscored.sum() > 0 and found["masked_diamonds"]["32000"] > found["masked_diamonds"]["300000"]
 
 
+# ── audit of commit 3f451a1 ──────────────────────────────────────────────────
+
+MASKED = v32.Model("second_order_valid_fraction", "human", ONES)
+
+
+def gap_chrom(first, last, is_b=None):
+    """500 quiet bins whose joint mask rejects first..last."""
+    valid = np.ones(500, dtype=bool)
+    valid[first:last + 1] = False
+    zero = np.where(valid[:, None], 0.0, np.nan) * np.ones(10)
+    return eg.ChromInput(zero, zero.copy() if is_b is None else np.where(valid[:, None], is_b, np.nan), np.where(valid, 0.0, np.nan), None)
+
+
+def test_boundary_strength_does_not_read_a_masked_diamond():
+    """P0-1: bin 195 loses half of its 32 kb diamond to the gap 200..203. The value 10 of that scale is not valid."""
+    is_b = np.zeros((500, 10))
+    is_b[195] = [10, 0.2, 0.2, 0.2, 0.2, -0.2, -0.2, -0.2, -0.2, -0.2]
+    chrom = gap_chrom(200, 203, is_b)
+    view = vf.view_of(chrom)
+    assert np.isnan(view.is_b[195, 0]) and np.isfinite(view.is_b[195, 1:]).all()
+    assert vf.raw_of(chrom).delta_bs[195] == pytest.approx(0.0, abs=1e-12)
+    assert view.raw.delta_bs[195] == pytest.approx(0.2)
+    own, plain = (v32.strength.boundary_strength(v32.sides(chrom, model)[1], 195) for model in (MASKED, v32.Model()))
+    assert own == pytest.approx(0.2) and plain == pytest.approx(0.0, abs=1e-12)
+
+
+def test_masked_diamonds_leave_the_flanks_and_their_share():
+    """P0-1: a bin at some distance from the gap keeps its own ten scales and reads masked diamonds only through its flank."""
+    is_b = np.zeros((500, 10))
+    chrom = gap_chrom(200, 203, is_b)
+    masked = np.isnan(vf.view_of(chrom).is_b) & np.isfinite(chrom.is_b)
+    near = np.flatnonzero(masked[:200].any(axis=1))
+    assert len(near)
+    chrom.is_b[masked] = 50.0                                   # must not reach any score
+    chrom = eg.ChromInput(chrom.is_a, chrom.is_b, chrom.coverage, None)
+    view = vf.view_of(chrom)
+    assert np.nanmax(np.abs(view.raw.delta_bs)) == 0 and np.nanmax(np.abs(view.raw.minus_delta_is)) == 0
+    x = near[0] - v32.strength.FLANK_NEAR                         # its right flank starts at the first masked diamond
+    assert np.isfinite(view.is_b[x]).all() and view.raw.share[x] < vf.raw_of(chrom).share[x]
+    assert np.array_equal(view.raw.evaluable, np.isfinite(view.raw.delta_bs) & (view.raw.share >= v32.strength.MIN_FLANK_FINITE))
+
+
+def test_unscored_bins_and_their_halo_leave_the_guard_with_a_reason():
+    """P0-2: v3.1 keeps 36 bins beside the gap 200..229 that have no score any more, and 6 that are smoothed with one of them."""
+    chrom = gap_chrom(200, 229)
+    old, new, view = v31.guard_of(chrom), v32.guard_of(chrom, MASKED), vf.view_of(chrom)
+    unscored, halo = [*range(161, 179), *range(251, 269)], [*range(158, 161), *range(269, 272)]
+    assert old.eligible[unscored + halo].all() and view.unscored[unscored].all()
+    assert not new.eligible[unscored + halo].any() and set(new.reason[unscored + halo]) == {v32.LOW_FRACTION}
+    kept = np.flatnonzero(new.eligible)
+    for step in range(-v31.CORE_RADIUS, v31.CORE_RADIUS + 1):
+        assert np.isfinite(view.raw.delta_bs[kept + step]).all()
+    assert np.array_equal(new.evaluable, old.evaluable)            # R6 counts the lost bins
+    assert ((new.reason == "") == new.eligible).all()
+    for model in (v32.Model(), v32.Model("second_order", "human")):
+        assert np.array_equal(v32.guard_of(chrom, model).eligible, old.eligible)
+
+
+def test_tau_uses_the_lost_pixels_of_the_diamond_itself(complete):
+    """P1-1: the 32 kb diamond of bin 191 is full, but its detrending flank is not."""
+    chrom = gap_chrom(200, 201)
+    view, params = vf.view_of(chrom), v32._parameters(complete[0], "second_order")[0]
+    assert view.step_gain[191, 1] == 1 and view.gain[191, 1] == pytest.approx(1.0705, abs=5e-4)
+    factor = v32._scale_tracks(chrom, params, ONES)[1]
+    share, gain = vf.geometry(chrom)
+    whole = share >= vf.MIN_FRACTION
+    assert factor[191, 1] == 1 and np.allclose(factor[:, 1:][whole], np.sqrt(gain[whole]))
+
+
 # ── complete diamonds ────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
@@ -97,15 +167,17 @@ def test_complete_diamonds_reproduce_every_earlier_value(complete, monkeypatch):
         assert len(peaks[0]) >= 3
         pd.testing.assert_frame_equal(*peaks, check_exact=True)
         one, other = (v32.tuning_scores(query, before[0], v32.strength.BoundaryStrengthSettings(), model) for model in (plain, corrected))
-        assert one.units == other.units and np.array_equal(np.sort(one.scores), np.sort(other.scores))
+        assert one.units == other.units == v31.unit_counts({"chr1": v32.guard_of(query["chr1"], corrected)})["eligible_20kb"] and np.array_equal(np.sort(one.scores), np.sort(other.scores))
 
 
 # ── lambda ───────────────────────────────────────────────────────────────────
 
 def test_lambda_is_recovered_and_stays_between_its_bounds():
     rng = np.random.default_rng(7)
-    full, white, gain = rng.standard_normal(20_000), rng.standard_normal(20_000), rng.uniform(1.05, 3, 20_000)
-    assert vf.share_of_variance(full, white * np.sqrt(1 + 0.6 * (gain - 1)), gain) == pytest.approx(0.6, abs=0.15)
+    # The median |z| of n values has a standard error of 1.17 / sqrt(n), and lambda moves it by 0.29 per unit. That is 0.040 for
+    # n = 20,000, so 0.06 would fail one seed in seven without any defect; 200,000 give 0.013 and 0.06 is a real limit.
+    full, white, gain = rng.standard_normal(200_000), rng.standard_normal(200_000), rng.uniform(1.05, 3, 200_000)
+    assert vf.share_of_variance(full, white * np.sqrt(1 + 0.6 * (gain - 1)), gain) == pytest.approx(0.6, abs=0.06)
     assert vf.share_of_variance(full, 0.8 * white, gain) == 0
     assert vf.share_of_variance(full, 3 * white, gain) == 1
 
@@ -129,26 +201,32 @@ def null_pair(rng, n=30_000):
     return {"chr1": eg.ChromInput(is_a, is_b, np.where(valid, 0.0, np.nan), None)}
 
 
-def spread_beside_gaps(chrom, raw, params, track):
-    """Noise of the tracks whose P is above 1.15, over that of complete diamonds."""
+def spread_beside_gaps(chrom, raw, params, track, limit):
+    """Noise of the bins whose P is above ``limit``, over that of complete diamonds."""
     gain = vf.view_of(chrom).gain[:, track]
     z = eg._centred(raw, np.ones(len(gain), dtype=bool))[:, track] / [params.sigma_bs, *params.sigma_is][track][-1]
     known = np.isfinite(z) & raw.evaluable
-    near, far = z[known & (gain > 1.15)], z[known & (gain <= vf.FULL)]
+    near, far = z[known & (gain > limit)], z[known & (gain <= vf.FULL)]
     assert min(len(near), len(far)) > 500
     return eg._spread(near) / eg._spread(far)
 
 
 def test_a_null_pair_is_calibrated_beside_gaps():
-    """Pixels are correlated here, by the effect of each bin, and have unequal variance. lambda comes from other pairs."""
+    """Pixels are correlated here, by the effect of each bin, and have unequal variance. lambda comes from other pairs.
+
+    Both tracks that are scored are checked. BS is a median over ten scales, of which only the narrow ones lose much, so its P
+    stays far below that of the 32 kb track and every reduced bin counts. 0.15 is five standard errors of about 2,000
+    independent bins; it stays until a run on a compute node shows that the model itself is closer than that.
+    """
     rng = np.random.default_rng(11)
     params, found = v32._parameters({f"T{k}": null_pair(rng) for k in range(3)}, "valid_fraction")
     shares = found["valid_fraction"]["shares"]
-    assert 0 < shares["short"] <= 1
+    assert 0 < shares["short"] <= 1 and 0 <= shares["bs"] <= 1
     chrom = null_pair(rng)["chr1"]
-    before = spread_beside_gaps(chrom, vf.view_of(chrom).raw, params, 1)
-    after = spread_beside_gaps(chrom, vf.corrected(chrom, shares, None), params, 1)
-    assert after == pytest.approx(1, abs=0.15) and before > 1.01 * after
+    for track, limit, least in ((1, 1.15, 1.01), (0, vf.FULL, 1.0)):
+        before = spread_beside_gaps(chrom, vf.view_of(chrom).raw, params, track, limit)
+        after = spread_beside_gaps(chrom, vf.corrected(chrom, shares, None), params, track, limit)
+        assert after == pytest.approx(1, abs=0.15) and before >= least * after, (track, before, after)
 
 
 def test_a_broad_shift_gives_no_dent_beside_a_gap():

@@ -21,6 +21,9 @@ lambda in [0, 1] of the variance that grows like P:
 lambda = 1 is the bound of independent Poisson pixels, lambda = 0 is noise that does not depend on the pixels. It is estimated
 from the tuning pairs only, and the same lambda serves the references and the query.
 
+A diamond below MIN_FRACTION is missing in BOTH samples before anything is derived from them. Boundary strength, its flank share,
+delta IS, the detrending and the state of a summit all read the masked insulation; nothing reads a diamond that was masked.
+
 Assumed, not measured: m falls as 1 / distance. delta IS has the same P in both samples, because their mask is the same.
 """
 from dataclasses import dataclass, replace
@@ -33,7 +36,7 @@ import boundary_strength_state as strength
 import ebmg_gls_caller as eg
 import pair_masked_is as masked_is
 
-# Locked before any result of contract v1.4.0, see tools.SNAP-HiC-Diff.v3_2_adaptive.valid_fraction.
+# Locked before any result of contract v1.4.0 and unchanged in v1.5.0, see tools.SNAP-HiC-Diff.v3_2_adaptive.valid_fraction.
 MIN_FRACTION = 0.64          # 0.8 of the rows times 0.8 of the columns: the share that flanks and detrending windows need already
 DECAY = -1.0                 # expected contact ~ distance ** DECAY
 FULL = 1.05                  # a diamond with at most 5 % more variance under lambda = 1 counts as full when lambda is estimated
@@ -101,9 +104,12 @@ def _contrast(gain, near, far):
 
 @dataclass(frozen=True)
 class View:
-    """Raw tracks without the diamonds below MIN_FRACTION, and P of every scored track, (bins, 11)."""
-    raw: eg._Raw
-    gain: np.ndarray
+    """One chromosome without the diamonds below MIN_FRACTION, and P of its tracks. Columns of a P: BS, then the ten scales."""
+    is_a: np.ndarray
+    is_b: np.ndarray
+    raw: eg._Raw                 # every track recomputed from is_a and is_b above
+    gain: np.ndarray             # P of the tracks that are scored: a bin minus its flanks
+    step_gain: np.ndarray        # P of the tracks that tau is measured on: BS as above, delta IS of the bin alone
     unscored: np.ndarray         # bins that had a delta BS and lost it
 
 
@@ -118,32 +124,28 @@ def view_of(chrom):
     if "_view_once" in chrom.__dict__:
         return chrom.__dict__["_view_once"]
     raw, (share, gain) = raw_of(chrom), geometry(chrom)
-    low = share < MIN_FRACTION - 1e-9
-    gain = np.where(low, np.nan, gain)
+    low, is_a, is_b = share < MIN_FRACTION - 1e-9, chrom.is_a, chrom.is_b
     unscored = np.zeros(len(low), dtype=bool)
     if low.any():
-        minus = np.where(low, np.nan, raw.minus_delta_is)
-        lost = low.any(axis=1) & (np.isfinite(minus).sum(axis=1) < strength.MIN_SCALES)       # the rule BS already has for its centre
-        unscored = lost & np.isfinite(raw.delta_bs)
-        delta_bs = np.where(lost, np.nan, raw.delta_bs)
-        detrended = np.column_stack([eg.detrend_is(minus[:, k], scale) for k, scale in enumerate(eg.SCALES)])
-        detrended[~np.isfinite(delta_bs)] = np.nan
-        raw = replace(raw, delta_bs=delta_bs, minus_delta_is=minus, detrended=detrended)
+        before, gain = raw, np.where(low, np.nan, gain)
+        is_a, is_b = (np.where(low, np.nan, values) for values in (is_a, is_b))
+        raw = eg._raw_tracks(replace(chrom, is_a=is_a, is_b=is_b))
+        unscored = np.isfinite(before.delta_bs) & ~np.isfinite(raw.delta_bs)
     known = np.isfinite(gain)
     centre = np.divide(np.where(known, gain, 0.0).sum(axis=1), known.sum(axis=1), out=np.full(len(gain), np.nan), where=known.any(axis=1))
     half = [eg.detrend_half_bins(scale) for scale in eg.SCALES]
-    tracks = np.column_stack([_contrast(centre, strength.FLANK_NEAR, strength.FLANK_FAR),
-                              *(_contrast(gain[:, k], h + 1, 2 * h) for k, h in enumerate(half))])
-    object.__setattr__(chrom, "_view_once", View(raw, tracks, unscored))
+    strength_gain = _contrast(centre, strength.FLANK_NEAR, strength.FLANK_FAR)
+    tracks = np.column_stack([strength_gain, *(_contrast(gain[:, k], h + 1, 2 * h) for k, h in enumerate(half))])
+    object.__setattr__(chrom, "_view_once", View(is_a, is_b, raw, tracks, np.column_stack([strength_gain, gain]), unscored))
     return chrom.__dict__["_view_once"]
 
 
-def inflation(view, shares):
+def inflation(gain, shares):
     """Factor of the noise, (bins, 11): sqrt(1 + lambda (P - 1)), exactly 1 in a full diamond and NaN in a masked one."""
-    share = np.ones(view.gain.shape[1])
+    share = np.ones(gain.shape[1])
     for channel, columns in CHANNEL_TRACKS.items():
         share[columns] = shares[channel]
-    return np.sqrt(1 + share * (view.gain - 1))
+    return np.sqrt(1 + share * (gain - 1))
 
 
 def corrected(chrom, shares, silent_threshold):
@@ -152,7 +154,7 @@ def corrected(chrom, shares, silent_threshold):
     The division comes after the detrending. Before it, a broad shift would turn into a dent wherever the mask changes.
     """
     view = view_of(chrom)
-    silent, factor = eg.silent_bins(chrom.meltron, silent_threshold, len(view.gain)), inflation(view, shares)
+    silent, factor = eg.silent_bins(chrom.meltron, silent_threshold, len(view.gain)), inflation(view.gain, shares)
 
     def shrink(values, own):
         return values - (values - eg.silent_median(values, silent)) * (1 - 1 / own)          # own = 1 returns the value itself
@@ -236,11 +238,14 @@ def fit(pairs, params):
 # ── calls ────────────────────────────────────────────────────────────────────
 
 def call_peaks(chroms, params, shares):
-    """eg.call_ebmg_gls_peaks without the 2D gate, on corrected tracks. delta_bs in the table stays the measured one."""
+    """eg.call_ebmg_gls_peaks without the 2D gate, on corrected tracks. delta_bs in the table is the measured one, not the corrected.
+
+    ``evaluable`` is the domain before the mask of low shares, so that the lost bins stay in the denominator of check R6.
+    """
     tables, signs, warnings, evaluable = [], {}, [], {}
     for name, chrom in chroms.items():
-        raw = raw_of(chrom)
-        signs[name], evaluable[name] = eg.sign_check(raw), raw.evaluable
+        raw = view_of(chrom).raw
+        signs[name], evaluable[name] = eg.sign_check(raw), raw_of(chrom).evaluable
         if signs[name] is not None and signs[name] <= 0:
             warnings.append(f"{name}: corr(delta BS, -delta IS) = {signs[name]:.3f}, expected a positive value")
         scores = eg._score(chrom, corrected(chrom, shares, params.silent_threshold), params, "1d_only")

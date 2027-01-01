@@ -23,10 +23,11 @@ Variants, one per development arm. A parameter file belongs to one variant, and 
 Why second order: a smooth change of period L bins enters first differences in proportion to 2 sin(pi/L) and second ones to
 4 sin(pi/L)^2, 8 to 12 times less for 200-300 kb. What it cannot do: a change that itself alternates from bin to bin counts
 as noise and raises tau, and excess noise that is smooth over many bins is not seen. Like lag1, it compares pairs rightly only
-if the noise of query and references has the same autocorrelation, which follows from the shared diamonds; the ratio
-second_over_first is recorded to show where that fails.
+if the noise of query and references has the same autocorrelation. Shared diamonds make that likely, but nothing enforces it: for
+AR(1) noise of one variance, rho 0.95 against 0.90 gives tau 0.70 before the floor, and rho 0.80 gives 1.45. The ratio
+second_over_first hardly shows this. Record field ``autocorrelation`` does (see autocorrelation_check); it never blocks a pair.
 
-Rules and constants: docs/benchmark/v3_2_adaptive_spec.md, contract v1.4.0.
+Rules and constants: docs/benchmark/v3_2_adaptive_spec.md, contract v1.5.0.
 """
 import argparse
 from dataclasses import asdict, dataclass, replace
@@ -48,7 +49,7 @@ CALLER_V32, CALLER_VERSION = "v3_2_adaptive", "3.2"
 CHANNELS = ("bs", "short", "medium", "long")          # long is the band "large" of caller v3
 TAU_COLUMNS = tuple(f"tau_{name}" for name in CHANNELS)
 V32_COLUMNS = (*v31.V31_COLUMNS, *TAU_COLUMNS)
-SCHEMA, SCHEMA_VERSION = "ebmg_v32_null_params", 2
+SCHEMA, SCHEMA_VERSION = "ebmg_v32_null_params", 3
 BLOCKED, BLOCKED_EXIT = "qc_blocked", 4
 
 # Locked constants, see tools.SNAP-HiC-Diff.v3_2_adaptive of the contract.
@@ -61,6 +62,8 @@ JACKKNIFE_GROUPS = 20
 MIN_BLOCKS, MIN_DIFFERENCES = 20, 2_000
 MIN_OMEGA = log(1.10)                 # three reference pairs cannot show that pairs differ by less than this
 MAX_TAU = 3.0
+LAGS = (1, 2, 3, 5, 10)               # bins; of the recorded autocorrelation, which decides nothing
+LOW_FRACTION = "LOW_VALID_FRACTION"   # guard reason: caller v3.1 keeps the bin, but it or a bin its score reads lost its diamonds
 FLOOR_DIFFERENCES = 500               # second order only: fewer never do, however small the evaluated part of the genome is
 GENOME_BP = {"human": 2_875_001_522,  # hg38, chr1-22
              "mouse": 2_462_745_373,  # mm10, chr1-19
@@ -92,6 +95,8 @@ class Model:
 def needed_differences(chroms, model):
     """2000 for lag1 and for a whole genome; otherwise 2000 x evaluated bp / genome bp, rounded up, and never below 500.
 
+    The 21 chromosomes of gates R and U1 have 704,106 bins: 2000 x 2,816,424,000 / 2,875,001,522 = 1959.25, so 1960 are needed.
+
     Evaluated bp are the 4 kb bins of the chromosomes that were given, masked ones included. They do not depend on the data, so
     a poor pair cannot lower its own minimum. The genome is the fixed autosome length of the species, never what was given.
     """
@@ -104,14 +109,39 @@ def needed_differences(chroms, model):
     return min(MIN_DIFFERENCES, max(FLOOR_DIFFERENCES, share))
 
 
+# ── callable bins ────────────────────────────────────────────────────────────
+
+def sides(chrom, model=Model()):
+    """(IS of A, IS of B) as the caller reads them: without the diamonds below the minimum share if the variant masks them."""
+    if model.shares is None:
+        return chrom.is_a, chrom.is_b
+    view = valid_fraction.view_of(chrom)
+    return view.is_a, view.is_b
+
+
+def guard_of(chrom, model=Model()):
+    """The one guard of tuning pairs, query and benchmark adapter, so that every rate counts the same kind of unit.
+
+    v31.guard_of, minus the bins whose own score, or that of a bin within the smoothing reach (CORE_RADIUS), was lost to the mask of
+    low shares. ``evaluable`` keeps the domain before that mask: check R6 has to count those bins as lost.
+    """
+    guard = v31.guard_of(chrom)
+    if model.shares is None:
+        return guard
+    raw = valid_fraction.view_of(chrom).raw
+    lost = guard.eligible & ~(v31.core_ok(np.isfinite(raw.delta_bs)) & raw.evaluable)
+    return replace(guard, eligible=guard.eligible & ~lost, reason=np.where(lost, LOW_FRACTION, guard.reason))
+
+
 # ── quiet zones ──────────────────────────────────────────────────────────────
 
 def _scale_tracks(chrom, params, shares=None):
-    """(z, inflation), (bins, 11) each: BS and the ten scales in units of sigma, and the noise factor of the lost pixels.
+    """(z, factor), (bins, 11) each: BS and the ten scales in units of sigma, and the noise factor of the lost pixels.
 
     The bands take -delta IS of the bin itself, without the flank boxes of the detrending. Those reach 2h = 76 bins at 300 kb,
-    so a boundary lost far outside PEAK_GUARD would enter and leave them inside a quiet zone and raise tau. A bin still counts
-    only where the detrended track of every scale is finite. The score of the caller keeps the detrended tracks.
+    so a boundary lost far outside PEAK_GUARD would enter and leave them inside a quiet zone and raise tau. The factor follows:
+    it is that of the diamond itself, not the average with its flanks. A bin still counts only where the detrended track of every
+    scale is finite. The score of the caller keeps the detrended tracks.
     """
     n = len(chrom.is_a)
     view = valid_fraction.view_of(chrom) if shares is not None else None
@@ -120,7 +150,7 @@ def _scale_tracks(chrom, params, shares=None):
     stratum = eg._strata(chrom.coverage, params.coverage_edges, n)
     sigma = np.column_stack([np.asarray(params.sigma_bs)[stratum], np.asarray(params.sigma_is).T[stratum]])
     z = eg._centred(raw, eg.silent_bins(chrom.meltron, params.silent_threshold, n)) / sigma
-    return z, valid_fraction.inflation(view, shares) if view else np.ones_like(z)
+    return z, valid_fraction.inflation(view.step_gain, shares) if view else np.ones_like(z)
 
 
 def _channels(z, params):
@@ -131,22 +161,37 @@ def _channels(z, params):
 
 
 def channel_tracks(chrom, params, shares=None):
-    """Signed tracks in units of sigma for BS and the three bands, (bins, 4), from which the noise is measured."""
+    """Signed tracks in units of sigma for BS and the three bands, (bins, 4): the level whose steps give the noise."""
     z, factor = _scale_tracks(chrom, params, shares)
     return _channels(z / factor, params)
 
 
-def second_differences(chrom, params, shares=None):
-    """y[i+1] - 2 y[i] + y[i-1] per channel, (bins, 4), NaN at both ends.
+FIRST, SECOND = (-1, 1), (1, -2, 1)
 
-    With a correction the difference is taken first and then divided by the noise factor of its three bins, which count by the
-    square of their weights 1, 2, 1. Otherwise a level shift would turn into noise wherever the mask changes.
+
+def lagged(lag):
+    return (-1, *(0,) * (lag - 1), 1)
+
+
+def differences(tracks, weights, params):
+    """sum of weights[k] * y[i + k] per channel, one row per start bin i, from the (z, factor) of _scale_tracks.
+
+    The difference is taken first and then divided by the noise factor of its bins, which count by the square of their weights.
+    Dividing first would turn a level into a step wherever the mask changes. This holds for every order and lag.
     """
-    z, factor = _scale_tracks(chrom, params, shares)
-    result = np.full((len(z), len(CHANNELS)), np.nan)
-    if len(z) > 2:
-        square = np.square(factor)
-        result[1:-1] = _channels((z[2:] - 2 * z[1:-1] + z[:-2]) / np.sqrt((square[2:] + 4 * square[1:-1] + square[:-2]) / 6), params)
+    z, factor = tracks
+    n = max(len(z) - len(weights) + 1, 0)
+    used = [(k, weight) for k, weight in enumerate(weights) if weight]
+    total = sum(weight * z[k:k + n] for k, weight in used)
+    square = sum(weight ** 2 * np.square(factor[k:k + n]) for k, weight in used) / sum(weight ** 2 for _, weight in used)
+    return _channels(total / np.sqrt(square), params)
+
+
+def second_differences(chrom, params, shares=None):
+    """y[i+1] - 2 y[i] + y[i-1] per channel, (bins, 4), NaN at both ends."""
+    result = np.full((len(chrom.is_a), len(CHANNELS)), np.nan)
+    if len(result) > 2:
+        result[1:-1] = differences(_scale_tracks(chrom, params, shares), SECOND, params)
     return result
 
 
@@ -172,16 +217,16 @@ def long_runs(mask, least=MIN_RUN):
     return result
 
 
-def quiet_zones(chroms, tracks):
+def quiet_zones(chroms, tracks, model=Model()):
     """{chromosome: mask} of the bins that set tau. The level is one median of max(BS_A, BS_B) for the whole pair."""
     strongest, eligible, far = {}, {}, {}
     for name, chrom in chroms.items():
         n = len(chrom.is_a)
-        sides = [eg.boundary_strength_track(np.asarray(values, dtype=float))[0] for values in (chrom.is_a, chrom.is_b)]
-        guard = v31.guard_of(chrom)
-        strongest[name] = np.maximum(*sides)
+        both = [eg.boundary_strength_track(np.asarray(values, dtype=float))[0] for values in sides(chrom, model)]
+        guard = guard_of(chrom, model)
+        strongest[name] = np.maximum(*both)
         eligible[name] = guard.eligible & np.isfinite(tracks[name]).all(axis=1) & np.isfinite(strongest[name])
-        peaks = np.union1d(*(candidate_boundaries(side) for side in sides))
+        peaks = np.union1d(*(candidate_boundaries(side) for side in both))
         far[name] = (_distance_to(peaks, n) > PEAK_GUARD) & (_distance_to(np.flatnonzero(guard.masked), n) > MASK_GUARD)
     pooled = np.concatenate([strongest[name][eligible[name]] for name in chroms])
     level = np.median(pooled) if len(pooled) else -np.inf
@@ -200,10 +245,24 @@ class PairScale:
     problems: tuple
     needed: int = None              # minimum number of differences for this pair
     second_over_first: tuple = ()   # second order only: scale of the second over that of the first differences, diagnostic
+    level: tuple = ()               # spread of the quiet bins themselves; diagnostic, because broad changes of the query raise it
+    autocorrelation: tuple = ()     # per channel, one value per lag of LAGS; diagnostic
 
 
 def _spread(values):
     return eg._spread(values) if len(values) else float("nan")
+
+
+def _scales_of(rows):
+    """Robust spread per channel; NaN without a row."""
+    return np.array([_spread(column) for column in rows.T])
+
+
+def _all_quiet(mask, width):
+    """Start bins of the windows of ``width`` bins that are quiet throughout, and so valid and contiguous."""
+    count = np.concatenate([[0], np.cumsum(mask)])
+    first = np.arange(max(len(mask) - width + 1, 0))
+    return first[count[first + width] - count[first] == width]
 
 
 def positive(values):
@@ -217,31 +276,26 @@ def measure(chroms, params, model=Model()):
     if model.order not in (1, 2):
         raise ValueError(f"variant {model.variant} does not measure tau")
     needed = needed_differences(chroms, model)
-    tracks = {name: channel_tracks(chrom, params, model.shares) for name, chrom in chroms.items()}
-    quiet = quiet_zones(chroms, tracks)
-    steps, blocks, far_steps, first_steps, offset = [], [], [], [], 0
-    for name, track in tracks.items():
-        mask = quiet[name]
-        x = np.flatnonzero(mask[:-1] & mask[1:])
-        first_steps.append(track[x + 1] - track[x])
-        if model.order == 2:
-            x = np.flatnonzero(mask[:-2] & mask[1:-1] & mask[2:]) + 1
-            steps.append(second_differences(chroms[name], params, model.shares)[x])
-        else:
-            steps.append(first_steps[-1])
-        blocks.append(offset + x * eg.RESOLUTION // BLOCK_BP)
+    scales = {name: _scale_tracks(chrom, params, model.shares) for name, chrom in chroms.items()}
+    tracks = {name: _channels(z / factor, params) for name, (z, factor) in scales.items()}
+    quiet = quiet_zones(chroms, tracks, model)
+    weights = FIRST if model.order == 1 else SECOND
+    steps, blocks, offset = [], [], 0
+    for name, mask in quiet.items():
+        x = _all_quiet(mask, len(weights))
+        steps.append(differences(scales[name], weights, params)[x])
+        blocks.append(offset + (x + (len(weights) - 1) // 2) * eg.RESOLUTION // BLOCK_BP)
         offset += len(mask) * eg.RESOLUTION // BLOCK_BP + 1
-        count = np.concatenate([[0], np.cumsum(mask)])
-        first = np.arange(max(len(mask) - 5, 0))
-        first = first[count[first + 6] - count[first] == 6]
-        far_steps.append(track[first + 5] - track[first])
-    steps, blocks, far_steps, first_steps = map(np.concatenate, (steps, blocks, far_steps, first_steps))
+    steps, blocks = np.concatenate(steps), np.concatenate(blocks)
+    lag = {k: _scales_of(np.concatenate([differences(scales[name], lagged(k), params)[_all_quiet(mask, k + 1)]
+                                         for name, mask in quiet.items()])) for k in LAGS}
+    level = _scales_of(np.concatenate([tracks[name][mask] for name, mask in quiet.items()]))
     own, problems = np.unique(blocks), []
     if len(own) < MIN_BLOCKS:
         problems.append(f"{len(own)} quiet blocks, {MIN_BLOCKS} needed")
     if len(steps) < needed:
         problems.append(f"{len(steps)} quiet differences, {needed} needed")
-    scale = np.array([_spread(column) for column in steps.T])
+    scale = _scales_of(steps)
     variance = np.full(len(CHANNELS), np.nan)
     if not problems:
         if not positive(scale).all():
@@ -256,11 +310,12 @@ def measure(chroms, params, model=Model()):
             if not positive(variance).all():
                 problems.append("the variance of a noise scale is not finite and positive")
     with np.errstate(divide="ignore", invalid="ignore"):
-        first = scale if model.order == 1 else np.array([_spread(column) for column in first_steps.T])
-        ratio = np.array([_spread(column) for column in far_steps.T]) / first
-        rough = () if model.order == 1 else tuple(map(float, scale / first))
+        ratio = lag[5] / lag[1]
+        rough = () if model.order == 1 else tuple(map(float, scale / lag[1]))
+        smooth = np.array([1 - 0.5 * np.square(lag[k] / level) for k in LAGS])
     return PairScale(tuple(map(float, scale)), tuple(map(float, variance)), int(sum(mask.sum() for mask in quiet.values())),
-                     len(steps), len(own), tuple(map(float, ratio)), tuple(problems), needed, rough)
+                     len(steps), len(own), tuple(map(float, ratio)), tuple(problems), needed, rough, tuple(map(float, level)),
+                     tuple(tuple(map(float, column)) for column in smooth.T))
 
 
 # ── tau ──────────────────────────────────────────────────────────────────────
@@ -287,6 +342,43 @@ def reference_of(measured):
     return result
 
 
+def _noise_over_level(measured):
+    """Scale of the differences over the spread of the quiet bins, per channel; NaN where either is unknown."""
+    if not measured.level:
+        return np.full(len(CHANNELS), np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.array(measured.scale) / np.array(measured.level)
+
+
+def _or_none(values):
+    return [float(value) if np.isfinite(value) else None for value in values]
+
+
+def autocorrelation_check(measured, references):
+    """Is the noise of the query as smooth as that of the references? Recorded per channel; it changes no tau and blocks no pair.
+
+    Differences see the variance of the noise only through its autocorrelation: second ones have the variance
+    s^2 (6 - 8 rho_1 + 2 rho_2). ``tau_by_smoothness`` is the noise ratio that this factor alone gives at equal s, which is
+    (scale / level of the query) / (the same in the references, median). 1 means equal smoothness. ``differs`` marks a factor
+    of more than 1.10 either way, the resolution that MIN_OMEGA states for three references.
+
+    Limit: the level of a quiet bin also holds real broad changes. They raise autocorrelation and level together and push the
+    factor below 1 although the noise is the same. The check says that the comparison is unsafe, and not why.
+    """
+    own, result = _noise_over_level(measured), {}
+    table = {name: _noise_over_level(pair) for name, pair in references.items()}
+    for number, channel in enumerate(CHANNELS):
+        others = np.array([values[number] for values in table.values()])
+        factor = own[number] / np.median(others) if len(others) else float("nan")
+        lags = lambda pair: dict(zip(map(str, LAGS), _or_none(pair.autocorrelation[number]))) if pair.autocorrelation else None
+        result[channel] = {"lags_bins": lags(measured), "references": {name: lags(pair) for name, pair in references.items()},
+                           "noise_over_level": _or_none([own[number]])[0],
+                           "references_noise_over_level": dict(zip(table, _or_none(others))),
+                           "tau_by_smoothness": _or_none([factor])[0],
+                           "differs": bool(abs(log(factor)) > MIN_OMEGA) if np.isfinite(factor) and factor > 0 else None}
+    return result
+
+
 @dataclass(frozen=True)
 class Calibration:
     status: str                # "pass" or "qc_blocked"
@@ -296,14 +388,24 @@ class Calibration:
     observed: dict             # noise of the pair / level of the references, before shrinkage
     measured: PairScale
 
-    def record(self):
-        number = lambda values: {name: value if np.isfinite(value) else None for name, value in values.items()}
-        own = asdict(self.measured)
-        for name in ("scale", "log_variance", "lag5_over_lag1"):
-            own[name] = number(dict(zip(CHANNELS, own[name])))
-        own["second_over_first"] = number(dict(zip(CHANNELS, own["second_over_first"]))) or None
-        return {"status": self.status, "reasons": list(self.reasons), "tau": self.tau, "hat_tau": number(self.hat),
-                "observed_ratio": number(self.observed), "measured": own}
+    def record(self, references=None):
+        """``references``: {pair: PairScale} of the reference pairs, for the check of the autocorrelation."""
+        return {"status": self.status, "reasons": list(self.reasons), "tau": self.tau, "hat_tau": _numbers(self.hat),
+                "observed_ratio": _numbers(self.observed), "measured": measured_record(self.measured),
+                "autocorrelation": autocorrelation_check(self.measured, references) if references else None}
+
+
+def _numbers(values):
+    return {name: value if np.isfinite(value) else None for name, value in values.items()}
+
+
+def measured_record(measured):
+    own = asdict(measured)
+    for name in ("scale", "log_variance", "lag5_over_lag1", "second_over_first", "level"):
+        own[name] = _numbers(dict(zip(CHANNELS, own[name]))) or None
+    own["autocorrelation"] = {channel: dict(zip(map(str, LAGS), _or_none(values)))
+                              for channel, values in zip(CHANNELS, own["autocorrelation"])} or None
+    return own
 
 
 def calibrate_measured(measured, reference):
@@ -332,6 +434,16 @@ def unmeasured():
 
 def calibrate(chroms, params, reference, model=Model()):
     return calibrate_measured(measure(chroms, params, model), reference) if model.order else unmeasured()
+
+
+def smoothness_of(record):
+    """{pair: PairScale} of a parameter file, with what autocorrelation_check reads and nothing else."""
+    blank = (float("nan"),) * len(CHANNELS)
+    numbers = lambda values: tuple(float("nan") if value is None else value for value in values)
+    row = lambda own: numbers(own[channel] for channel in CHANNELS)
+    return {name: PairScale(row(own["scale"]), blank, 0, 0, 0, blank, (), level=row(own["level"]),
+                            autocorrelation=tuple(numbers(own["autocorrelation"][channel][str(lag)] for lag in LAGS) for channel in CHANNELS))
+            for name, own in record["smoothness"].items()}
 
 
 def scaled(params, tau):
@@ -377,16 +489,14 @@ def call_peaks(chroms, params, model):
 
 
 def tuning_scores(chroms, params, boundary, model):
-    """v31.tuning_scores for the variant. A bin whose score was masked for its valid fraction is no unit of the calibration."""
+    """v31.tuning_scores for the variant: same guard, same masked insulation and same units as a call of the query."""
     if model.shares is None:
         return v31.tuning_scores(chroms, params, boundary)
     peaks, _ = call_peaks(chroms, params, model)
-    guards = {name: v31.guard_of(chrom) for name, chrom in chroms.items()}
-    guards = {name: replace(guard, eligible=guard.eligible & ~valid_fraction.view_of(chroms[name]).unscored) for name, guard in guards.items()}
+    guards = {name: guard_of(chrom, model) for name, chrom in chroms.items()}
     keep = []
     for peak in peaks.itertuples():
-        chrom = chroms[peak.chrom]
-        state = strength.summit_state(chrom.is_a, chrom.is_b, peak.bin, boundary.tau, boundary.delta)
+        state = strength.summit_state(*sides(chroms[peak.chrom], model), peak.bin, boundary.tau, boundary.delta)
         keep.append(bool(guards[peak.chrom].eligible[peak.bin] and state["direction_evaluable"]
                          and np.sign(state["delta_bs"]) == peak.caller_direction and state["boundary_state"] != "not_at_boundary"))
     called = peaks[np.array(keep, dtype=bool)]
@@ -410,7 +520,10 @@ def fit(pairs, boundary=strength.BoundaryStrengthSettings(), alpha=v31.ALPHA, va
         v31.combine_thresholds(dict.fromkeys(pairs, eg.PEAK_HEIGHT))
     params, diagnostics = _parameters(pairs, variant)
     model = _model(variant, species, diagnostics)
-    reference = reference_of(_references(pairs, params, model)) if model.order else {}
+    references = _references(pairs, params, model)
+    reference = reference_of(references) if model.order else {}
+    diagnostics["smoothness"] = {name: {part: measured_record(own)[part] for part in ("scale", "level", "autocorrelation")}
+                                 for name, own in references.items()}
     rows, left_out = {}, {}
     for name, chroms in pairs.items():
         others = {other: own for other, own in pairs.items() if other != name}
@@ -422,7 +535,7 @@ def fit(pairs, boundary=strength.BoundaryStrengthSettings(), alpha=v31.ALPHA, va
         found, own = _scores(name, chroms, reduced, mine, level, boundary, inner_model)
         threshold, k = v31.pair_threshold(own, alpha)
         rows[name] = {"t_j": threshold, "k_j": k, "units_20kb": own.units, "candidates_20kb": len(own.scores),
-                      "call_rate": None, "calibration": found.record()}
+                      "call_rate": None, "calibration": found.record(measured)}
         inner = max(v31.pair_threshold(_scores(other, chrom, reduced, measured.get(other), level, boundary, inner_model)[1], alpha)[0]
                     for other, chrom in others.items())
         left_out[name] = {"call_threshold": inner, "call_rate": v31.call_rate(own, inner)}
@@ -503,6 +616,8 @@ def load_null_params(path):
         raise ValueError(f"{path} has other channels")
     if reference:
         check_noise(path, reference, default["pairs"])
+    if set(record.get("smoothness") or {}) != (set(default["pairs"]) if VARIANTS[variant].order else set()):
+        raise ValueError(f"{path} does not state the autocorrelation of every tuning pair")
     shares = (record.get("valid_fraction") or {}).get("shares")
     if VARIANTS[variant].fraction != (shares is not None) or shares is not None and not (
             set(shares) == set(CHANNELS) and all(isinstance(value, (int, float)) and 0 <= value <= 1 for value in shares.values())):
@@ -566,7 +681,7 @@ def run_fit_null(args):
     atomic_json({
         "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "caller_mode": CALLER_V32, "pool_role": "tuning",
         "variant": args.variant, "code_sha256": code_sha256(), **git_state(), "constants": locked_constants(args.variant), "params": asdict(params),
-        "reference": reference, "valid_fraction": diagnostics.pop("valid_fraction", None), "is_mask": masks,
+        "reference": reference, "valid_fraction": diagnostics.pop("valid_fraction", None), "smoothness": diagnostics.pop("smoothness"), "is_mask": masks,
         "match": v31.match_key(kind["species"], kind["protocol"], args.target_cis, v31.location_source(params), boundary),
         "cross_protocol_waiver": args.cross_protocol_waiver, "tuning_protocols": [tuning["protocol"]],
         "target_protocol": kind["protocol"], "default_call": default, "diagnostics": diagnostics, "warnings": warnings,

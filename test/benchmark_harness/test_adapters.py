@@ -291,7 +291,8 @@ def test_v31_tables_that_cannot_come_from_the_caller_are_refused(changes, messag
 def test_v31_units_are_the_bins_that_pass_the_gap_mask():
     tracks = [{"chr1": np.random.default_rng(k).normal(size=(300, 10))} for k in range(2)]
     gap = {"chr1": [[150 * 4000, 151 * 4000]]}
-    units, counts = snap_adapter.guarded_units([snap_adapter.apply_mask(track, gap) for track in tracks], gap)
+    masked = [snap_adapter.apply_mask(track, gap) for track in tracks]
+    units, counts = snap_adapter.guarded_units(snap_adapter.masked_chromosomes(masked, gap), v32.Model())
     assert units["start"].tolist() == [x * 4000 for x in range(28, 272) if abs(x - 150) > 3]
     wide = is_tracks.evaluable_units(*[snap_adapter.apply_mask(track, gap) for track in tracks])
     assert counts["evaluable_4kb"] == len(wide) and counts["eligible_4kb"] == len(units) < len(wide)

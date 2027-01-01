@@ -493,10 +493,12 @@ def v3_chromosomes(args, settings, track_a, track_b, sizes):
 
 
 def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
-                   gate_mode="ebmg", allow_terminal_end_mismatch=False, boundary=BoundaryStrengthSettings(), call_peaks=None):
+                   gate_mode="ebmg", allow_terminal_end_mismatch=False, boundary=BoundaryStrengthSettings(), call_peaks=None,
+                   sides=lambda chrom: (chrom.is_a, chrom.is_b)):
     """Peaks of whole chromosomes, plus the broad shifts and masks of the candidate regions.
 
-    ``call_peaks(chroms, params)`` replaces the peak caller of v3, for a v3.2 variant that corrects the tracks.
+    ``call_peaks(chroms, params)`` replaces the peak caller of v3, for a v3.2 variant that corrects the tracks, and
+    ``sides(chrom)`` gives the insulation of A and B that the state of a summit is read from.
 
     A peak is primary when the direction rule can judge it and agrees with the direction it was
     called in. Otherwise it goes to the preliminary table, under the only other tier name that the
@@ -533,7 +535,7 @@ def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparis
         start = peak.bin * settings.resolution_bp
         inside = regions[regions["chrom"].eq(peak.chrom) & regions["region_start"].le(start)
                          & regions["region_end"].gt(start)]
-        state = summit_state(chroms[peak.chrom].is_a, chroms[peak.chrom].is_b, peak.bin, boundary.tau, boundary.delta)
+        state = summit_state(*sides(chroms[peak.chrom]), peak.bin, boundary.tau, boundary.delta)
         agrees = state["direction_evaluable"] and np.sign(state["delta_bs"]) == peak.caller_direction
         rows.append({
             "region_id": inside["region_id"].iloc[0] if len(inside) else outside, "chrom": peak.chrom,
@@ -562,9 +564,9 @@ def output_rows_v3(regions, settings, track_a, track_b, bins_a, bins_b, comparis
     return finish(frame[primary]), finish(frame[~primary]), masked, report
 
 
-def apply_v31(args, primary, preliminary, report, chroms, params, null_record, version=v31):
+def apply_v31(args, primary, preliminary, report, chroms, params, null_record, version=v31, guard_of=v31.guard_of):
     """Gap mask and default call on the finished tables of v3 1d_only, and the two files that document them."""
-    guards = {name: v31.guard_of(chrom) for name, chrom in chroms.items()}
+    guards = {name: guard_of(chrom) for name, chrom in chroms.items()}
     default = null_record["default_call"]
     (primary, out_a), (preliminary, out_b) = (
         v31.guard_table(table, guards, default["call_threshold"]) for table in (primary, preliminary))
@@ -574,7 +576,9 @@ def apply_v31(args, primary, preliminary, report, chroms, params, null_record, v
     report.update(
         evaluable={name: guard.eligible for name, guard in guards.items()},
         caller_version=version.CALLER_VERSION, location_source=null_record["match"]["location_source"],
-        guard={"core_radius_bins": v31.CORE_RADIUS, "near_width_bins": v31.NEAR_WIDTH, "min_near_valid": v31.MIN_NEAR_VALID},
+        guard={"core_radius_bins": v31.CORE_RADIUS, "near_width_bins": v31.NEAR_WIDTH, "min_near_valid": v31.MIN_NEAR_VALID,
+               **({"low_valid_fraction_bins": int(sum((guard.reason == v32.LOW_FRACTION).sum() for guard in guards.values()))}
+                  if version is v32 else {})},
         alpha=default["alpha"], call_threshold=default["call_threshold"], match=null_record["match"],
         **{name: null_record.get(name) for name in ("cross_protocol_waiver", "tuning_protocols", "target_protocol")},
         units=v31.unit_counts(guards), excluded_peaks=excluded["exclusion_reason"].value_counts().to_dict(),
@@ -636,7 +640,7 @@ def calibrate_v32(args, caller, chroms, params, null_record):
         raise ValueError(f"this pair is {v32.BLOCKED}, but tables of an earlier run exist: {', '.join(tables)}")
     record.parent.mkdir(parents=True, exist_ok=True)
     atomic_json({"caller_mode": caller.mode, "caller_version": v32.CALLER_VERSION, "variant": model.variant, "status": v32.BLOCKED,
-                 "reasons": list(found.reasons), "calibration": found.record(), "is_mask": mask, "samples": args.samples,
+                 "reasons": list(found.reasons), "calibration": found.record(v32.smoothness_of(null_record)), "is_mask": mask, "samples": args.samples,
                  "null_params_sha256": sha256(caller.null_params_json), "outputs": {}}, record)
     return None
 
@@ -719,14 +723,16 @@ def main():
         primary, preliminary, masked, report = output_rows_v3(
             regions, settings, track_a, track_b, bins_a, bins_b, comparison, chroms, sizes, params,
             gate_mode=caller.gate_mode, allow_terminal_end_mismatch=args.allow_terminal_end_mismatch, boundary=boundary,
-            call_peaks=(lambda chroms, params: v32.call_peaks(chroms, params, model)) if model else None,
+            **({"call_peaks": lambda chroms, params: v32.call_peaks(chroms, params, model),
+                "sides": lambda chrom: v32.sides(chrom, model)} if model else {}),
         )
         extras = ()
         if version is not ebmg:
-            primary, preliminary, extras = apply_v31(args, primary, preliminary, report, chroms, params, null_record, version)
+            primary, preliminary, extras = apply_v31(args, primary, preliminary, report, chroms, params, null_record, version,
+                                                     **({"guard_of": lambda chrom: v32.guard_of(chrom, model)} if model else {}))
         if version is v32:
             primary, preliminary = (v32.with_tau(table, calibration.tau) for table in (primary, preliminary))
-            report.update(status="success", variant=model.variant, calibration=calibration.record(), is_mask=mask,
+            report.update(status="success", variant=model.variant, calibration=calibration.record(v32.smoothness_of(null_record)), is_mask=mask,
                           valid_fraction=valid_fraction.record(chroms, model.shares) if model.shares else None)
     else:
         primary, preliminary, masked = output_rows(
