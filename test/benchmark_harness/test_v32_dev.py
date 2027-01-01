@@ -1,7 +1,8 @@
-"""Development runs M0-M6: nothing sealed or unexposed is touched, and a blocked pair never looks like a good one."""
+"""Development runs M0-M6: reused results are those of the verified archive, nothing sealed or unexposed is touched, and a blocked pair never looks like a good one."""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -9,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from benchmark import r5_exact, schema, v32_dev as dev
+from benchmark import gap_diagnostic as origin, r5_exact, schema, v32_archive as archive, v32_dev as dev
 from benchmark.contract import load_contract
 from benchmark.adapters import chess_adapter
 from benchmark.runner import ToolFailure
@@ -17,6 +18,7 @@ import pair_masked_is as masked_is
 
 REPO = Path(__file__).resolve().parents[2]
 SHELL = REPO / "scripts/benchmark/v32_dev.sh"
+ARMS = (*archive.ARMS, *dev.NEW_ARMS)
 TAU = {"bs": 1.0, "short": 1.2, "medium": 1.0, "long": 1.0}
 
 
@@ -44,6 +46,10 @@ def test_the_arms_differ_in_mask_and_caller_as_registered():
     assert {arm: (own["is"], own["caller"]) for arm, own in arms.items()} == {arm: (dev.MASKS[arm], dev.CALLERS[arm]) for arm in dev.MASKS}
     assert {arm: own["variant"] for arm, own in arms.items() if "variant" in own} == dev.VARIANTS
     assert load_contract()["v3_2_validation"]["development"]["tau_ratio_arms"] == list(dev.TAU_ARMS)
+    assert dev.NEW_ARMS == ("M4", "M5", "M6") and {*archive.ARMS, *dev.NEW_ARMS, "M0"} == set(dev.MASKS)
+    reuse = load_contract()["v3_2_validation"]["development"]["reuse"]
+    assert (reuse["run"], reuse["commit"], reuse["arms"]) == (f"outputs/{archive.NAME}", archive.COMMIT, list(archive.ARMS))
+    assert (REPO / reuse["pins"]).samefile(archive.PINS)
     assert load_contract()["v3_2_validation"]["development"]["output"] == f"outputs/{dev.DEFAULT_ROOT.name}"
 
 
@@ -92,16 +98,6 @@ def test_retention_has_a_floor_and_a_largest_drop(share, before, verdict):
     assert dev.retention(share, before, limits["R6_floor"]["U2"], limits["R6_max_drop"])[0] == verdict
 
 
-def test_the_legacy_check_sees_a_changed_value_and_a_changed_gap(tmp_path):
-    rows = pd.DataFrame({"chrom": "chr1", "viewpoint": [0, 4000, 8000], "IS_distance": 32000, "IS": [0.1, None, 0.3]})
-    def verdict(**cells):
-        for name, table in (("old", rows), ("new", rows.assign(**cells))):
-            table.to_csv(tmp_path / name, sep="\t", index=False)
-        return dev.compare_legacy(tmp_path / "new", tmp_path / "old", ["chr1"])["verdict"]
-    assert verdict() == verdict(IS=[0.10005, None, 0.3]) == "pass"
-    assert verdict(IS=[0.1002, None, 0.3]) == verdict(IS=[0.1, 0.0, 0.3]) == "fail"
-
-
 def fake(folder, **programs):
     folder.mkdir()
     for name, body in programs.items():
@@ -115,7 +111,7 @@ def test_the_dry_run_prints_three_jobs_and_sends_none(tmp_path):
     run = lambda *step: subprocess.run(["bash", str(SHELL), *step], env=env, capture_output=True, text=True)
     done = run("submit", "--dry-run")
     lines = done.stdout.splitlines()
-    assert done.returncode == 0 and len(lines) == 3 and all(line.startswith("dsub ") and "mem=240000MB" in line for line in lines)
+    assert done.returncode == 0 and len(lines) == 3 and all(line.startswith("dsub ") and "mem=80000MB" in line for line in lines)
     assert [line.split()[-1] for line in lines] == ["R", "U1", "U2"]
     assert run("submit").returncode == 2 and run("job", "R").returncode == 2        # not frozen; not on a login node
     assert run("freeze", "--other").returncode == 2
@@ -213,7 +209,7 @@ def write_arm(tmp_path, monkeypatch, arm="M3", blocked=False, code=None, rows=No
 
 
 def test_agreeing_witnesses_give_the_outcome(tmp_path, monkeypatch):
-    for arm in dev.NEW_ARMS:
+    for arm in ARMS:
         assert write_arm(tmp_path / arm, monkeypatch, arm).status(SPLIT) == ("success", "")
     assert write_arm(tmp_path / "blocked", monkeypatch, blocked=True).status(SPLIT) == ("qc_blocked", "tau_bs")
 
@@ -252,7 +248,7 @@ def test_every_row_of_the_outcomes_counts(tmp_path, monkeypatch, blocked, spoil)
         view.status(SPLIT)
 
 
-@pytest.mark.parametrize("arm", dev.NEW_ARMS)
+@pytest.mark.parametrize("arm", ARMS)
 def test_sidecars_that_agree_on_wrong_matrices_stop_the_evaluation(tmp_path, monkeypatch, arm):
     with pytest.raises(ValueError, match=r"ERROR\[IS_MASK\].*matrices of this query"):
         write_arm(tmp_path / "sidecars", monkeypatch, arm, sidecar={"cool_sha256": {"a": ["0" * 64], "b": ["1" * 64]}}).status(SPLIT)
@@ -275,7 +271,7 @@ def test_a_failed_or_absent_cell_is_no_outcome(tmp_path, monkeypatch):
         view.status(SPLIT)
 
 
-@pytest.mark.parametrize("arm", dev.NEW_ARMS)
+@pytest.mark.parametrize("arm", ARMS)
 @pytest.mark.parametrize("sidecar, text", [
     ({"mask_mode": "legacy_zero_nan"}, "mask_mode legacy_zero_nan"), ({"pair": "call_rep2"}, "pair call_rep2"),
     ({"sample": "K562_bio1"}, "sample K562_bio1"), ({"side": "b"}, "side b, a needed"), ({"chroms": ["chr2"]}, "no chromosome chr1"),
@@ -309,12 +305,186 @@ def test_a_call_of_other_tables_or_another_caller_is_refused(tmp_path, monkeypat
         write_arm(tmp_path, monkeypatch, record=record).status(SPLIT)
 
 
+def test_only_the_verified_archive_may_leave_the_variant_of_m3_out(tmp_path, monkeypatch):
+    views = {arm: write_arm(tmp_path / arm, monkeypatch, arm, drop=("variant",)) for arm in ("M3", "M4")}
+    for verified in (False, True):
+        monkeypatch.setattr(archive, "_verified", {view.reused.resolve() for view in views.values()} if verified else set())
+        for arm, view in views.items():
+            if verified and arm == "M3":
+                assert view.status(SPLIT) == ("success", "")
+            else:
+                with pytest.raises(ValueError, match=r"ERROR\[PROVENANCE\].*variant None"):
+                    view.status(SPLIT)
+    # a value that is there but wrong is no missing field
+    view = write_arm(tmp_path / "null", monkeypatch, record={"variant": None})
+    archive._verified.add(view.reused.resolve())
+    with pytest.raises(ValueError, match=r"ERROR\[PROVENANCE\].*variant None"):
+        view.status(SPLIT)
+
+
 @pytest.mark.parametrize("arm", dev.VARIANTS)
 def test_an_arm_of_v3_2_names_its_pair_and_its_variant(arm):
     own = dev.arm_of("U1", arm, dev.DEFAULT_ROOT)
     command, fit = dev.call_command(own, "K562"), dev.fit_command(own)
     assert command[command.index("--is-pair") + 1] == "K562" and fit[fit.index("--variant") + 1] == dev.VARIANTS[arm]
     assert "--is-pair" not in dev.call_command(dev.arm_of("U1", "M2", dev.DEFAULT_ROOT), "K562")
+
+
+# ── the archive that is read instead of run again ───────────────────────────
+
+def write_run(tmp_path, monkeypatch):
+    """A small finished run with its pins. Returns (folder, function that pins the files as they are now)."""
+    run = tmp_path / "run"
+    for name in archive.SHARED_CODE:
+        (run / "code/scripts" / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO / "scripts" / name, run / "code/scripts" / name)
+    (run / "code_provenance.json").write_text(json.dumps({"commit": archive.COMMIT, "uncommitted_changes": False}))
+    folder = run / "gate_R/M1/calls/v3_1_1d/null"
+    folder.mkdir(parents=True)
+    (run / "gate_R/is").mkdir()
+    files = {"input": tmp_path / "input.tsv", "params": run / "gate_R/M1/null_params.v3_1.json", "table": folder / "is_change_loci.tsv",
+             "is": run / "gate_R/is/A.null.single_na_IS.tsv", "log": folder / "caller.log"}
+    for name, path in files.items():
+        path.write_text(f"{name}\n")
+    digest = {name: masked_is.sha256(path) for name, path in files.items()}
+    (folder / "is_change_loci.ebmg.json").write_text(json.dumps({
+        "code_sha256": {name: masked_is.sha256(REPO / "scripts" / name) for name in ("ebmg_v31_caller.py", "ebmg_gls_caller.py")},
+        "null_params_json": str(files["params"]), "null_params_sha256": digest["params"],
+        "inputs": {str(files["input"]): digest["input"], str(files["is"]): digest["is"]}, "outputs": {str(files["table"]): digest["table"]}}))
+    monkeypatch.setattr(archive, "PINS", tmp_path / "pins")
+    monkeypatch.setattr(archive, "_verified", set())
+
+    def pin():
+        names = sorted(str(path.relative_to(run)) for path in run.rglob("*") if path.is_file())
+        archive.PINS.write_text("".join(f"{masked_is.sha256(run / name)}  {name}\n" for name in names if not archive._free(name)))
+    pin()
+    return run, pin
+
+
+def test_an_untouched_run_is_accepted_and_only_then_verified(tmp_path, monkeypatch):
+    run, _ = write_run(tmp_path, monkeypatch)
+    assert not archive.is_verified(run / "gate_R")
+    archive.verify(run, "R")
+    assert archive.is_verified(run / "gate_R") and not archive.is_verified(run / "gate_U1")
+    (run / "gate_R/M1/calls/v3_1_1d/null/caller.log").write_text("logs carry no pin\n")
+    archive.verify(run, "R")
+
+
+RECORD = "gate_R/M1/calls/v3_1_1d/null/is_change_loci.ebmg.json"
+
+
+def change_record(run, pin, **parts):
+    record = json.loads((run / RECORD).read_text())
+    (run / RECORD).write_text(json.dumps({**record, **parts}))
+    pin()                                              # the pins agree, so only the record itself can show the fault
+
+
+@pytest.mark.parametrize("spoil, text", [
+    (lambda run, pin: (run / "code_provenance.json").write_text(json.dumps({"commit": "3f451a1", "uncommitted_changes": False})), "of commit 3f451a1"),
+    (lambda run, pin: (run / "code_provenance.json").write_text(json.dumps({"commit": archive.COMMIT, "uncommitted_changes": True})), "clean"),
+    (lambda run, pin: (run / "code_provenance.json").unlink(), "of commit None"),
+    (lambda run, pin: (run / "gate_R/M1/null_params.v3_1.json").write_text("other"), "were changed, first gate_R/M1/null_params"),
+    (lambda run, pin: (run / "gate_R/M1/null_params.v3_1.json").unlink(), "missing"),
+    (lambda run, pin: (run / "gate_R/M1/more.tsv").write_text("x"), "not pinned"),
+    (lambda run, pin: (run / "code/scripts/ebmg_gls_caller.py").write_text("other"), "were changed, first code/scripts"),
+    (lambda run, pin: ((run / "code/scripts/benchmark/gap_evaluator.py").write_text("other"), pin()), "gap_evaluator.py is not the one"),
+    (lambda run, pin: (run.parent / "input.tsv").write_text("other"), "states another .*input.tsv"),
+    (lambda run, pin: (run.parent / "input.tsv").unlink(), "states another .*input.tsv"),
+    (lambda run, pin: change_record(run, pin, code_sha256={"ebmg_gls_caller.py": "0"}), "states another .*ebmg_gls_caller.py"),
+    (lambda run, pin: change_record(run, pin, null_params_sha256="0"), "states another .*null_params"),
+    (lambda run, pin: change_record(run, pin, outputs={str(run / RECORD): "0"}), "states another .*is_change_loci"),
+])
+def test_any_difference_of_the_archive_is_refused(tmp_path, monkeypatch, spoil, text):
+    run, pin = write_run(tmp_path, monkeypatch)
+    spoil(run, pin)
+    with pytest.raises(ValueError, match=rf"ERROR\[ARCHIVE\].*{text}"):
+        archive.verify(run, "R")
+    assert not archive.is_verified(run / "gate_R")
+
+
+def test_the_registered_pins_cover_the_run_and_the_code_that_still_runs():
+    """If this fails, code that made the reused results was changed, and M1-M3 have to be run again."""
+    pins = archive.read_pins()
+    for name in archive.SHARED_CODE:
+        assert pins[f"code/scripts/{name}"] == masked_is.sha256(REPO / "scripts" / name), name
+    for gate in dev.ARCHIVED:
+        assert f"gate_{gate}/evaluation/attribution.tsv" in pins
+        for arm in archive.ARMS:
+            assert any(name.startswith(f"gate_{gate}/{arm}/calls/{dev.CALLERS[arm]}/") for name in pins)
+        assert any(name.startswith(f"gate_{gate}/is/") and name.endswith(".mask.json") for name in pins)
+    assert any(name.startswith("gate_U2/chess/") for name in pins) and not any(archive._free(name) for name in pins)
+
+
+def test_reused_gap_rows_are_those_of_the_arm_and_pass_through_the_same_judge(tmp_path):
+    own = dev.arm_of("U1", "M2", tmp_path / "dev", tmp_path / "outputs")
+    (own.reused / "evaluation").mkdir(parents=True)
+    rows = gaps_of("U1")
+    schema.write_table(pd.concat([rows.assign(gate="U1", arm=arm, observed=number) for number, arm in enumerate(("M1", "M2"))]),
+                       own.reused / "evaluation/attribution.tsv")
+    found = dev.reused_gaps(own, "M2")
+    assert len(found) == len(rows) and found["observed"].eq(1).all() and not {"gate", "arm"} & set(found)
+    assert len(dev.judge_r5("U1", found)) == len(dev.judge_r5("U1", rows))
+
+
+# ── the same truth for every arm, and where the gap excess sits ──────────────
+
+def test_arms_with_different_truth_sets_are_not_compared():
+    own = {"auprc": 0.4, "prevalence": 0.25, "n": 1000}
+    assert dev.check_truth("s", {"v2": own, "M0": own, "M6": {**own, "auprc": 0.5}}) == {"v2": 0.4, "M0": 0.4, "M6": 0.5}
+    for other in ({"n": 999}, {"prevalence": 0.26}):
+        with pytest.raises(ValueError, match=r"ERROR\[TRUTH_SET\]"):
+            dev.check_truth("s", {"v2": own, "M6": {**own, **other}})
+
+
+def test_a_boundary_that_cannot_be_called_stays_in_the_truth():
+    """The mask takes calls away, never boundaries: a lost true boundary lowers the AUPRC."""
+    from benchmark import metrics_evaluator as me
+    baseline = pd.DataFrame({"chrom": "chr1", "point_bp": np.arange(1, 41) * 1_000_000})
+    peaks = pd.DataFrame({"chrom": "chr1", "start": baseline["point_bp"][:10], "end": baseline["point_bp"][:10] + 1})
+    calls = baseline.assign(score=np.arange(40, 0, -1.0))
+    full, masked = (me.cobound_auprc(baseline, table, peaks, peaks) for table in (calls, calls.iloc[5:]))
+    assert (full["n"], full["prevalence"]) == (masked["n"], masked["prevalence"]) == (40, 0.25)
+    assert full["auprc"] == pytest.approx(1) and masked["auprc"] < 0.7
+
+
+def gap_scene(n=2000):
+    """Coverage of a chromosome with a shared gap at 200-203 and one of A alone at 1000-1001, and A deeper right of the latter."""
+    a, b = np.zeros(n), np.zeros(n)
+    a[200:204] = b[200:204] = a[1000:1002] = np.nan
+    a[1002:1012] = 1.5
+    units = pd.DataFrame({"chrom": "chr1", "start": np.flatnonzero(np.isfinite(a + b)) * 4000})
+    return a, b, units
+
+
+def test_every_bin_has_its_zone_gap_kind_and_ice_ratio():
+    a, b, units = gap_scene()
+    bins = units["start"].to_numpy() // 4000
+    found = origin.unit_levels(a, b, bins).set_index(bins)
+    assert sorted(found.index[found["zone"].eq("ring_20_40kb")]) == [*range(190, 195), *range(209, 214), *range(990, 995), *range(1007, 1012)]
+    assert found.loc[[190, 209], "gap_kind"].eq("shared").all() and found.loc[[990, 1011], "gap_kind"].eq("A_only").all()
+    assert found.loc[1007, "gap_ice_ratio"] == ">=1" and found.loc[[990, 209], "gap_ice_ratio"].eq("<0.25").all()
+    assert found.loc[1007, "local_ice_ratio"] == ">=1" and found.loc[1007, "local_coverage"] == ">=0.5"
+    assert found.loc[1500, ["zone", "local_ice_ratio", "local_coverage"]].tolist() == ["beyond_40kb", "<0.25", "0..0.5"]
+    b[1001:1003] = np.nan          # now bin 1000 lacks A, 1001 both and 1002 B
+    assert origin.unit_levels(a, b, np.array([990]))["gap_kind"].item() == "mixed"
+
+
+def test_the_excess_adds_up_and_sits_where_it_was_put():
+    a, b, units = gap_scene()
+    points = np.r_[1007:1012, 1500:1900:20]          # five calls in the ring of the gap of A, twenty far away
+    calls = pd.DataFrame({"chrom": "chr1", "point_bp": points * 4000 + 2000})
+    table = origin.attribute(calls, units, {"chr1": a}, {"chr1": b}, {"chr1": 8_000_000})
+    get = lambda zone, factor, level: table[table["zone"].eq(zone) & table["factor"].eq(factor) & table["level"].eq(level)].iloc[0]
+    ring = get("ring_20_40kb", "all", "all")
+    assert (ring["units"], ring["calls"]) == (20, 5) and ring["expected"] == pytest.approx(25 * 20 / 1994)
+    assert get("ring_20_40kb", "gap_kind", "A_only")["calls"] == 5 and get("ring_20_40kb", "gap_kind", "shared")["calls"] == 0
+    for (zone, factor), rows in table.groupby(["zone", "factor"]):
+        whole = get(zone, "all", "all")
+        assert rows[["units", "calls"]].sum().tolist() == whole[["units", "calls"]].tolist()
+        assert rows["excess"].sum() == pytest.approx(whole["excess"])
+    assert table.loc[table["factor"].eq("all"), "excess"].sum() == pytest.approx(0)
+    with pytest.raises(ValueError, match="outside the evaluable bins"):
+        origin.attribute(calls.assign(point_bp=201 * 4000), units, {"chr1": a}, {"chr1": b}, {"chr1": 8_000_000})
 
 
 # ── TMPDIR ───────────────────────────────────────────────────────────────────

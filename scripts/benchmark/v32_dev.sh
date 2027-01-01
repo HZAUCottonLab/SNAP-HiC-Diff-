@@ -1,22 +1,23 @@
 #!/bin/bash
-# Development runs M0-M6 of caller v3.2 on gates R, U1 and U2 (chr2); see v32_dev.py.
+# Development runs M4-M6 of caller v3.2 on gates R, U1 and U2 (chr2), judged beside the archived M0-M3; see v32_dev.py.
 #
 #   plan                login node: check that all archived inputs exist and print every command; nothing is written
 #   freeze [--dry-run]  login node: export the committed code to $ROOT/code and write its provenance
-#   submit [--dry-run]  login node: one 48-core job per gate; the three are independent. --dry-run only prints them
-#   job GATE            compute node: masks, caller, cells, evaluate (submitted by submit)
+#   submit [--dry-run]  login node: one 16-core job per gate; the three are independent. --dry-run only prints them
+#   job GATE            compute node: caller, cells, evaluate (submitted by submit)
 #
-# Contract v1.4.0. Only exposed data: gates C1 and C2 are not known to this driver. Archived outputs are only read.
+# Contract v1.5.0. Only exposed data: gates C1 and C2 are not known to this driver. Archived outputs are only read. Every step
+# first checks the reused run v3_2_dev_v1_3_0 against its hashes and stops with ERROR[ARCHIVE] on any difference.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PROJECT=/share/home/xhhuang24/project/PanTE/SNAP-HiC-Diff
 OWN=${HERE%/code/scripts/benchmark}          # a frozen copy finds ROOT from its own place
 if [ "${1:-}" != freeze ] && [ -z "${ROOT:-}" ] && [ "$OWN" != "$HERE" ] && [ -f "$OWN/code_provenance.json" ]; then ROOT=$OWN; fi
-ROOT=$(realpath -m "${ROOT:-$PROJECT/outputs/v3_2_dev_v1_4_0}")
+ROOT=$(realpath -m "${ROOT:-$PROJECT/outputs/v3_2_dev_v1_5_0}")
 CONDA=$PROJECT/.snakemake/conda
 SNAPENV=$CONDA/59271960b794774df1c934b1e7affef8_/bin
 BENCH=/share/home/xhhuang24/biosoft/diff_tad_bench/py/bin
-CPUS=48 MB_PER_CORE=5000 GATES="R U1 U2"
+CPUS=16 MB_PER_CORE=5000 GATES="R U1 U2"
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_MAX_THREADS=256
 
 case "/$ROOT/" in */confirm_v1_1_6/*|*/v3_1_human*/*|*/v3_1_u2_mouse*/*|*/v3_2_dev_v1_3_0/*)
@@ -63,10 +64,9 @@ job() {
   job_tmpdir "v32_dev_$1" "$BENCH/python"
   export SNAP_CODE_PROVENANCE=$ROOT/code_provenance.json
   echo "node $(hostname) start $(date) TMPDIR $TMPDIR"
-  PATH=$SNAPENV:$PATH python "$HERE/v32_dev.py" masks "$1" --root "$ROOT" --workers 16
   PATH=$SNAPENV:$PATH python "$HERE/v32_dev.py" caller "$1" --root "$ROOT"
   PATH=$BENCH:$PATH python "$HERE/v32_dev.py" cells "$1" --root "$ROOT"
-  PATH=$BENCH:$PATH python "$HERE/v32_dev.py" evaluate "$1" --root "$ROOT" --workers 16
+  PATH=$BENCH:$PATH python "$HERE/v32_dev.py" evaluate "$1" --root "$ROOT"
   echo "DONE $(date)"
 }
 
@@ -75,5 +75,5 @@ case "${1:-}" in
   freeze) freeze "${@:2}" ;;
   submit) submit "${@:2}" ;;
   job) job "${2:-}" ;;
-  *) sed -n '2,7p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  *) sed -n '2,8p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

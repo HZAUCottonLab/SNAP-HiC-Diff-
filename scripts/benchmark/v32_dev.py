@@ -7,16 +7,19 @@
   M3  caller v3.2, variant lag1: joint mask, tau per channel, its own t* from jointly masked tuning pairs
   M4  as M3, tau from second-order differences and a minimum number of them that follows the evaluated part of the genome
   M5  as M3, tau = 1, correction and mask for the valid pixels of each diamond
-  M6  both changes of M4 and M5: the candidate of contract v1.4.0
+  M6  both changes of M4 and M5: the candidate of contract v1.5.0
+
+Only M4-M6 are run. The IS tables, M1-M3 and the CHESS cells of U2 are read from outputs/v3_2_dev_v1_3_0 after v32_archive.py has
+checked its commit and hashes. Later changes concern second-order tau, the valid-pixel correction and the evaluation, not the method
+of caller v3.1 or of variant lag1; scores of a new M3 could differ by rounding only.
 
 M3-M6 fit their own parameters and t*. So M6 against M5 is the effect of the second-order tau alone, and M6 against M4 that of
 the valid-pixel correction alone; M5 against M2 also holds the new fit.
 
   plan GATE      check that every input exists and print the commands; computes nothing and writes nothing
-  masks GATE     IS tables of M1-M6, and a legacy table that has to agree with the archived one
-  caller GATE    calls of M1 and M2, then fit-null and the calls of M3-M6
-  cells GATE     the harness tables of every call set; for U2 also CHESS with a job-local TMPDIR
-  evaluate GATE  the same checks for all arms: checks.tsv, r5.tsv, attribution.tsv
+  caller GATE    fit-null and the calls of M4-M6
+  cells GATE     the harness tables of their call sets
+  evaluate GATE  the same checks for all arms: checks.tsv, r5.tsv, attribution.tsv, and gap_diagnostic.tsv, which judges nothing
 
 GATE is R, U1 or U2 (chr2 only). No other data is allowed: the 18 other autosomes of the mouse set (C1) and every Micro-C
 set (C2) stay unread. Archived folders are only read; all output goes to a new folder. A pair that v3.2 blocks is shown as
@@ -37,22 +40,21 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmark import v31_human as v31, v31_u2_mouse as u2
+from benchmark import v31_human as v31, v31_u2_mouse as u2, v32_archive as archive
 
 REPO, PROJECT = v31.REPO, u2.PROJECT
 OUTPUTS = PROJECT / "outputs"
-DEFAULT_ROOT = OUTPUTS / "v3_2_dev_v1_4_0"
-SEALED = (*v31.KEPT_FOLDERS, "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3", "v3_2_dev_v1_3_0")          # no output may go there
+DEFAULT_ROOT = OUTPUTS / "v3_2_dev_v1_5_0"
+SEALED = (*v31.KEPT_FOLDERS, "v3_1_human_v1_2_4", "v3_1_u2_mouse_v1_2_3", archive.NAME)          # no output may go there
 ARCHIVED = {"R": "v3_1_human_v1_2_3/gate_R", "U1": "v3_1_human_v1_2_4/gate_U1", "U2": "v3_1_u2_mouse_v1_2_3/primary_deep/gate_U2"}
 V32, BLOCKED = "v3_2_adaptive", "qc_blocked"
 VARIANTS = {"M3": "lag1", "M4": "second_order", "M5": "valid_fraction", "M6": "second_order_valid_fraction"}       # of caller v3.2
 CALLERS = {"M0": v31.V31, "M1": v31.V31, "M2": v31.V31, **dict.fromkeys(VARIANTS, V32)}
 MASKS = {"M0": "legacy_zero_nan", "M1": "single_na", **dict.fromkeys(("M2", *VARIANTS), "bilateral_valid_mask")}
-NEW_ARMS = ("M1", "M2", *VARIANTS)
+NEW_ARMS = ("M4", "M5", "M6")         # M0 and archive.ARMS are only read
 TAU_ARMS = ("M3", "M4", "M6")         # M5 sets tau to 1, so its ratio would pass without having been tested
-MAX_IS_DIFFERENCE = 1e-4              # the archived matrices were written with 6 significant digits
-CPUS = 16                             # of one cell
-CALLS_AT_ONCE = 6                     # as many as M1 and M2 always ran side by side in one job
+CPUS = 16                             # of one cell, which is the whole job
+CALLS_AT_ONCE = 9                     # single-threaded; all calls of gate R
 EXIT_CODES = {"success": 0, BLOCKED: 4}       # of the caller and of the harness cell; every other code stops the run
 TUNING_ERRORS = ("REFERENCE_QC", "TUNING_OUTLIER")          # v3.2 cannot be calibrated: qc_blocked, not a crash
 
@@ -79,12 +81,13 @@ def check_exposed(gate, chroms, paths):
 # ── one arm of one gate ──────────────────────────────────────────────────────
 
 class _Arm:
-    """Inputs of the archive, outputs of the new folder. Arm M0 is the archive itself and has no step that writes."""
+    """Inputs of the archives, outputs of the new folder. M0 and M1-M3 are archives themselves and have no step that writes."""
 
     def _place(self, gate, arm, root, outputs):
         self.gate, self.arm, self.folder = gate, arm, refuse_sealed(root) / f"gate_{gate}"
         self.archived = Path(outputs) / ARCHIVED[gate]
-        self.out = self.archived if arm == "M0" else self.folder / arm
+        self.reused = Path(outputs) / archive.NAME / f"gate_{gate}"           # masks, M1-M3 and CHESS
+        self.out = self.archived if arm == "M0" else (self.reused if arm in archive.ARMS else self.folder) / arm
 
     def loci(self, split, caller=None):
         return self.out / "calls" / CALLERS[self.arm] / split / "is_change_loci.tsv"
@@ -92,7 +95,7 @@ class _Arm:
     def tables(self, pair, samples):
         """IS of both samples as this arm reads them."""
         import pair_masked_is as masked_is
-        return [masked_is.table_path(self.folder / "is", sample, pair, MASKS[self.arm]) for sample in samples]
+        return [masked_is.table_path(self.reused / "is", sample, pair, MASKS[self.arm]) for sample in samples]
 
     def sizes(self):
         table = pd.read_csv(self.archived / "chrom.sizes", sep="\t", header=None)
@@ -120,8 +123,11 @@ class _Arm:
                              f"loci table {'present' if table.exists() else 'absent'}")
         if record.get("caller_mode") != CALLERS[self.arm]:
             raise ValueError(f"ERROR[PROVENANCE] {path} is of caller {record.get('caller_mode')}, {CALLERS[self.arm]} needed")
-        if record.get("variant") != VARIANTS.get(self.arm):
-            raise ValueError(f"ERROR[PROVENANCE] {path} is of variant {record.get('variant')}, {VARIANTS.get(self.arm)} needed")
+        variant = record.get("variant")
+        if self.arm == "M3" and "variant" not in record and archive.is_verified(self.reused):
+            variant = VARIANTS["M3"]          # the code of that run had no other variant and no field for it
+        if variant != VARIANTS.get(self.arm):
+            raise ValueError(f"ERROR[PROVENANCE] {path} is of variant {variant}, {VARIANTS.get(self.arm)} needed")
         masks = self.check_tables(split, self.queries[split])
         if outcome == "success":
             read = [record.get("inputs", {}).get(str(Path(own).resolve())) for own in self.tables(split, self.queries[split])]
@@ -190,7 +196,8 @@ class Human(_Arm, v31.Gate):
         return schema.read_table(path, "boundary") if suffix == "boundary.tsv" else schema.read_bed(path)
 
     def auprc(self, split, tool, sizes):
-        return v31.auprc(self, split, tool, sizes)["auprc"]
+        """A1 with n and prevalence, which describe the truth set."""
+        return v31.auprc(self, split, tool, sizes)
 
     def gap_jobs(self, split, sizes, points, native):
         units = self.table(split, v31.V31, "evaluable.bed")
@@ -247,7 +254,7 @@ class Mouse(_Arm, u2.Arm):
         base = pd.read_csv(self.archived / "runs" / split / "main/calls/shared/insulation.A.20000.100000.tsv", sep="\t")
         base = base[base["is_boundary_100000"].astype(bool) & base["chrom"].isin(sizes)].reset_index(drop=True)
         calls = self.table(split, tool, "boundary.tsv") if calls is None else calls
-        return me.cobound_auprc(base.assign(point_bp=base["start"] + 10000), calls, peaks["CTCF"], peaks["RAD21"])["auprc"]
+        return me.cobound_auprc(base.assign(point_bp=base["start"] + 10000), calls, peaks["CTCF"], peaks["RAD21"])
 
     def gap_jobs(self, split, sizes, points, native):
         domains = {"v3_1": self.table(split, v31.V31, "evaluable.bed"), "v3_1d": v31.v3_units(self, split, sizes)}
@@ -296,18 +303,6 @@ def cell_command(own, split, commit):
     return command + [part for chrom in own.chroms for part in ("--chrom", chrom)]
 
 
-def chess_commands(own):
-    """(the external null pair, then both queries) of U2 on the archived matrices, which CHESS could not read before."""
-    folder, pair = own.folder / "chess", "_vs_".join(u2.CHESS_PAIR)
-    base = lambda matched, comparison, split, out: [
-        sys.executable, REPO / "scripts/benchmark/adapters/chess_adapter.py", "--mcool-a", matched / "A.mcool", "--mcool-b",
-        matched / "B.mcool", "--comparison", comparison, "--split", split, "--out-dir", out, "--chrom", u2.CHROM, "--cpus", CPUS]
-    reference = folder / "reference" / f"CHESS.reference.{pair}.null.tsv"
-    first = base(own.archived / "chess_reference/matched", pair, "null", folder / "reference") + ["--reference-only"]
-    return first, {split: base(own.matched(split), *own.harness_name(split), folder / split) + ["--chess-reference", reference]
-                   for split in own.queries}
-
-
 # ── steps ────────────────────────────────────────────────────────────────────
 
 def needed_inputs(own):
@@ -322,7 +317,6 @@ def needed_inputs(own):
                 paths += [results / f"multiscale/r4000/{name}/candidate_union.tsv", *(v31.insulation(results, s) for s in samples)]
                 paths += [own.matched(pair) / f"{side}.mcool" for side in "AB"]
     if own.gate == "U2":
-        paths += [own.archived / "chess_reference/matched" / f"{side}.mcool" for side in "AB"]
         paths += [own.archived / "holdout" / f"{side}.mcool" for side in "AB"]
     return [Path(path) for path in paths]
 
@@ -335,6 +329,7 @@ def check_inputs(own):
         raise SystemExit(f"{len(absent)} inputs are missing, first: {absent[:3]}")
     if set(own.sizes()) != set(own.chroms):
         raise ValueError("the archived chrom.sizes does not hold the chromosomes of the gate")
+    archive.check_files(own.reused.parent, own.gate)          # commit and file list; verify() hashes them
     return paths
 
 
@@ -344,50 +339,12 @@ def plan(own):
     print(f"== gate {own.gate}: {len(own.chroms)} chromosomes, {len(paths)} archived inputs present, output {own.folder}"
           f"{'  EXISTS, a run would refuse it' if own.folder.exists() else ''}")
     show = lambda name, command: print(f"  {name}\t{shlex.join(str(part) for part in command)}")
-    print(f"  masks\t{', '.join(sorted(set(MASKS.values())))} for {', '.join(own.queries)}; {MASKS['M3']} for {', '.join(own.tuning)}")
-    for arm in VARIANTS:
-        show(f"{arm}.fit_null", fit_command(own(arm)))
+    print(f"  reused\tIS tables, {', '.join(archive.ARMS)}{' and CHESS' if own.gate == 'U2' else ''} of {own.reused}")
     for arm in NEW_ARMS:
+        show(f"{arm}.fit_null", fit_command(own(arm)))
         for split in own.queries:
             show(f"{arm}.call_{split}", call_command(own(arm), split))
             show(f"{arm}.cell_{split}", cell_command(own(arm), split, "COMMIT"))
-    if own.gate == "U2":
-        first, rest = chess_commands(own)
-        show("chess_reference", first)
-        for split, command in rest.items():
-            show(f"chess_{split}", command)
-
-
-def compare_legacy(new, archived, chroms):
-    """Agreement of one recomputed legacy table with the archived one; missing values have to be the same viewpoints."""
-    key = ["chrom", "viewpoint", "IS_distance"]
-    old, new = (pd.read_csv(path, sep="\t", dtype={"chrom": str}) for path in (archived, new))
-    both = new.merge(old[old["chrom"].isin(chroms)], on=key, how="outer", suffixes=("", "_old"), validate="one_to_one")
-    missing = int((both["IS"].isna() != both["IS_old"].isna()).sum())
-    change = float((both["IS"] - both["IS_old"]).abs().max())
-    return {"values": int(both["IS"].notna().sum()), "missing_differs": missing, "max_abs_difference": change,
-            "verdict": "pass" if missing == 0 and change <= MAX_IS_DIFFERENCE else "fail"}
-
-
-def masks(own, workers):
-    import pair_masked_is as masked_is
-    from benchmark import schema
-    check_inputs(own)
-    own.folder.mkdir(parents=True)           # an existing folder is refused, so no result is ever overwritten
-    folder, checks = own.folder / "is", []
-    for split, samples in own.queries.items():
-        cools = [own.balanced(own.results, sample) for sample in samples]
-        for mode in masked_is.MODES:
-            tables = masked_is.write_pair(*cools, samples, split, folder, mode, workers)
-            if mode == masked_is.LEGACY:
-                checks += [{"split": split, "sample": sample, **compare_legacy(table, v31.insulation(own.results, sample), own.chroms)}
-                           for sample, table in zip(samples, tables)]
-    for pair, samples in own.tuning.items():
-        masked_is.write_pair(*(own.balanced(own.tuning_results, sample) for sample in samples), samples, pair, folder, masked_is.JOINT, workers)
-    schema.write_table(pd.DataFrame(checks), own.folder / "legacy_is_check.tsv")
-    wrong = [row["sample"] for row in checks if row["verdict"] != "pass"]
-    if wrong:          # M1-M6 differ from M0 in the mask only if the legacy rule is reproduced
-        raise SystemExit(f"ERROR[LEGACY_IS] the recomputed legacy IS differs from the archive for {', '.join(wrong)}")
 
 
 def write_manifest(own):
@@ -412,7 +369,7 @@ def check_all_tables(own, arms):
     """Every IS table that the calls and the fit will read, against the matrices of its pair."""
     from concurrent.futures import ThreadPoolExecutor
     jobs = [(view, pair, samples, view.results) for view in arms.values() for pair, samples in view.queries.items()]
-    jobs += [(arms["M3"], pair, samples, own.tuning_results) for pair, samples in own.tuning.items()]
+    jobs += [(next(iter(arms.values())), pair, samples, own.tuning_results) for pair, samples in own.tuning.items()]
     with ThreadPoolExecutor(8) as pool:          # hashing releases the GIL
         list(pool.map(lambda job: job[0].check_tables(*job[1:]), jobs))
 
@@ -429,25 +386,21 @@ def tuning_error(log):
 
 
 def caller(own):
-    """Archived pair QC is checked again on the matrices themselves; M1 and M2 use the archived parameters unchanged."""
+    """Archived pair QC is checked again on the matrices themselves, and every IS table on the matrices and its sidecar."""
+    own.folder.mkdir(parents=True)           # an existing folder is refused, so no result is ever overwritten
     logs = own.folder / "logs"
     for which in ("tuning", "null"):
         v31.check_pair_qc(own.archived, which)
     arms = {arm: own(arm) for arm in NEW_ARMS}
     check_all_tables(own, arms)
-    for arm, view in arms.items():
+    for view in arms.values():
         for split in view.queries:
             view.loci(split).parent.mkdir(parents=True)
         for name in ("chrom.sizes", "pair_qc.tuning.json", "null_params.v3_1.json"):
             shutil.copyfile(own.archived / name, view.out / name)
-        if arm in VARIANTS:
-            write_manifest(view)
-    v31.run_all({f"call_{arm}_{split}": call_command(arms[arm], split) for arm in ("M1", "M2") for split in own.queries}, logs)
-    for arm in ("M1", "M2"):
-        for split in own.queries:
-            arms[arm].check_call(split, 0)
+        write_manifest(view)
     fitted = []
-    for name, code in v31.run_codes({f"fit_null_{arm}": fit_command(arms[arm]) for arm in VARIANTS}, logs).items():
+    for name, code in v31.run_codes({f"fit_null_{arm}": fit_command(arms[arm]) for arm in NEW_ARMS}, logs).items():
         arm, log = name.rsplit("_", 1)[-1], logs / f"{name}.log"
         reason = tuning_error(log.read_text(errors="replace")) if code == 1 else None
         if code == 0:
@@ -476,17 +429,11 @@ def cells(own):
             cells_of[f"cell_{arm}_{split}"] = view, split
         if own.gate == "U2":
             (view.out / "holdout").symlink_to(own.archived / "holdout")
-    names = list(commands)
-    for start in range(0, len(names), 3):           # three cells of CPUS cores fill the job
-        for name, code in v31.run_codes({name: commands[name] for name in names[start:start + 3]}, logs).items():
-            view, split = cells_of[name]
-            view.record_exit(split, code)
+    for name, command in commands.items():          # one at a time: a cell takes all cores of the job
+        view, split = cells_of[name]
+        view.record_exit(split, v31.run_codes({name: command}, logs)[name])
     for view, split in cells_of.values():
         view.status(split)                          # success or qc_blocked, by every witness; anything else stops here
-    if own.gate == "U2":
-        first, rest = chess_commands(own)
-        if not v31.run_all({"chess_reference": first}, logs, tolerate=True):
-            v31.run_all({f"chess_{split}": command for split, command in rest.items()}, logs, tolerate=True)
 
 
 # ── checks ───────────────────────────────────────────────────────────────────
@@ -532,6 +479,50 @@ def retention(share, before, floor, limit):
                                                                            "max_drop": limit}
 
 
+def null_rates(view, split, sizes, limit):
+    """(verdict, detail) of the null call rate over the callable units, with the same calls over the baseline units beside it.
+
+    Callable units are those the arm can call, as in the calibration of t*; the limit applies to them. Baseline units are the evaluable
+    bins before any mask for valid pixels, so they are comparable between arms, and their rate cannot hide that units were lost.
+    """
+    calls = view.table(split, v31.V31, "boundary.tsv")
+    found = v31.null_call_rate(calls, view.table(split, v31.V31, "evaluable.bed"), sizes, limit)
+    baseline = v31.null_call_rate(calls, v31.v3_units(view, split, sizes), sizes, limit)
+    passed = found.pop("pass")
+    return "pass" if passed else "fail", {**found, "baseline_units": baseline["units"], "baseline_value": baseline["value"]}
+
+
+def check_truth(split, found):
+    """A1 is comparable only if every arm was ranked on the same baseline boundaries with the same truth; {name: auprc} if so.
+
+    A boundary that an arm cannot call ranks last there, it never leaves the set."""
+    sets = {name: (own["n"], own["prevalence"]) for name, own in found.items()}
+    if len(set(sets.values())) != 1:
+        raise ValueError(f"ERROR[TRUTH_SET] {split}: boundaries and prevalence differ between arms: {sets}")
+    return {name: own["auprc"] for name, own in found.items()}
+
+
+def reused_gaps(own, arm):
+    """Gap rows of a reused arm. The evaluator and every table it read are pinned, so they are not computed again."""
+    from benchmark import schema
+    table = schema.read_table(own.reused / "evaluation/attribution.tsv")
+    return table[table["arm"].eq(arm) & table["gate"].eq(own.gate)].drop(columns=["gate", "arm"]).reset_index(drop=True)
+
+
+def gap_diagnostic(own, arms, usable, sizes, pool):
+    """Origin of the native 4 kb excess beside gaps for every arm; see gap_diagnostic.py. It takes part in no verdict."""
+    from benchmark import gap_diagnostic as origin
+    jobs = []
+    for split in own.queries:
+        sets = {}
+        for arm, view in arms.items():
+            if split in usable[arm]:
+                table = view.table(split, v31.V31, "boundary.tsv", "native_4kb")
+                sets[arm] = table[table["called_default"]], view.table(split, v31.V31, "evaluable.bed", "native_4kb")
+        jobs.append((own.gate, split, str(own.matched(split)), sizes, sets))
+    return pd.concat(list(pool.map(origin.split_job, jobs)), ignore_index=True)
+
+
 def archived_numbers(own):
     """{(check, split): value} of the published verdict, to show that arm M0 is the archived run."""
     path = next(p for p in (own.archived / "evaluation/verdict.tsv", own.archived / "verdict.tsv") if p.is_file())
@@ -572,14 +563,15 @@ def evaluate(own, workers):
 
     share_of = lambda view, split: view.run_record(split)["units"]["eligible_over_evaluable_20kb"]
     before = {split: share_of(arms["M0"], split) for split in own.queries}
-    v2_auprc = {split: own.auprc(split, v31.V2, sizes) for split in own.perturbed}
-    m0_auprc = {split: arms["M0"].auprc(split, v31.V31, sizes) for split in own.perturbed}
+    states = {arm: {split: view.status(split) for split in own.queries} for arm, view in arms.items()}
+    usable_of = {arm: [split for split in own.queries if states[arm][split][0] == "success"] for arm in arms}
+    auprc = {split: check_truth(split, {"v2": own.auprc(split, v31.V2, sizes), **{
+        arm: view.auprc(split, v31.V31, sizes) for arm, view in arms.items() if split in usable_of[arm]}}) for split in own.perturbed}
     m0_native = {split: int(arms["M0"].table(split, v31.V31, "boundary.tsv", "native_4kb")["called_default"].sum())
                  for split in own.queries} if own.gate != "U2" else {}
 
     for arm, view in arms.items():
-        state = {split: view.status(split) for split in own.queries}
-        usable = [split for split in own.queries if state[split][0] == "success"]
+        state, usable = states[arm], usable_of[arm]
         for split in own.queries:
             note(arm, "outcome", split, "pass" if split in usable else BLOCKED, reason=state[split][1])
         calls = {split: view.table(split, v31.V31, "boundary.tsv") for split in usable}
@@ -587,8 +579,8 @@ def evaluate(own, workers):
             if split not in usable:
                 note(arm, "null_call_rate", split, BLOCKED)
                 continue
-            found = v31.null_call_rate(calls[split], view.table(split, v31.V31, "evaluable.bed"), sizes, rules["null_call_rate"])
-            note(arm, "null_call_rate", split, word(found.pop("pass")), **found)
+            verdict, detail = null_rates(view, split, sizes, rules["null_call_rate"])
+            note(arm, "null_call_rate", split, verdict, **detail)
         for split in own.queries:
             if split in usable:
                 verdict, detail = retention(share_of(view, split), before[split], rules["R6_floor"][own.gate], rules["R6_max_drop"])
@@ -601,9 +593,9 @@ def evaluate(own, workers):
                 for check in ("A1_auprc", "R3_calls_at_fpr_0.001"):
                     note(arm, check, split, BLOCKED)
                 continue
-            value = view.auprc(split, v31.V31, sizes)
-            note(arm, "A1_auprc", split, word(value >= v2_auprc[split] + rules["A1_gain_over_v2"] and value >= m0_auprc[split] - rules["A1_max_loss_to_M0"]),
-                 value=value, v2=v2_auprc[split], M0=m0_auprc[split])
+            value, v2, m0 = (auprc[split][name] for name in (arm, "v2", "M0"))
+            note(arm, "A1_auprc", split, word(value >= v2 + rules["A1_gain_over_v2"] and value >= m0 - rules["A1_max_loss_to_M0"]),
+                 value=value, v2=v2, M0=m0)
             baseline = fpr_threshold(view, v31.V2, 0.001)
             count = {tool: len(me.operating_sets(table, threshold=at)["equal_fpr"][0]) if np.isfinite(at) else None
                      for tool, table, at in ((arm, calls[split], strict), ("v2", view.table(split, v31.V2, "boundary.tsv"), baseline))}
@@ -612,8 +604,14 @@ def evaluate(own, workers):
         if arm in TAU_ARMS:
             for split, verdict, detail in tau_ratios({name: view.run_record(name) for name in own.queries}, own.perturbed, null, rules["tau_ratio"]):
                 note(arm, "tau_treat_over_null", split, verdict, **detail)
+        if arm in NEW_ARMS:
+            for split in own.queries:          # also of blocked pairs, where tau is most in doubt; M1-M3 never measured it
+                found = (view.run_record(split).get("calibration") or {}).get("autocorrelation")
+                if found:
+                    note(arm, "tau_by_smoothness", split, "differs" if any(row["differs"] for row in found.values()) else "similar",
+                         role="report", **{channel: row["tau_by_smoothness"] for channel, row in found.items()})
 
-        # R5 and held-out ATA. M0 keeps its archived tables.
+        # R5 and held-out ATA. M0 and the reused arms keep their archived tables.
         points, native = {}, {}
         for split in usable:
             points[split] = {"default": calls[split][calls[split]["called_default"]]}
@@ -626,6 +624,8 @@ def evaluate(own, workers):
                 native[split] = {"default": table[table["called_default"]], "count_of_M0": table.head(m0_native[split])}
         if arm == "M0":
             gaps = schema.read_table(own.archived / "evaluation/gap_enrichment.tsv").drop(columns=["judged", "verdict"])
+        elif arm in archive.ARMS:
+            gaps = reused_gaps(own, arm)
         else:
             jobs = [job for split in usable for job in view.gap_jobs(split, sizes, points[split], native.get(split))]
             jobs += [view.ata_job(split, points[split]["top_200"]) for split in own.perturbed
@@ -668,6 +668,8 @@ def evaluate(own, workers):
 
     if own.gate == "U2":
         chess_report(own, sizes, note)
+    with ProcessPoolExecutor(min(workers, len(own.queries))) as pool:
+        schema.write_table(gap_diagnostic(own, arms, usable_of, sizes, pool), folder / "gap_diagnostic.tsv")
     schema.write_table(pd.concat(parts, ignore_index=True), folder / "attribution.tsv")
     schema.write_table(pd.concat(r5, ignore_index=True), folder / "r5.tsv")
     v31.write_verdict(checks, folder / "checks.tsv")
@@ -676,9 +678,9 @@ def evaluate(own, workers):
 def chess_report(own, sizes, note):
     """CHESS on the two queries of U2, reported only. A failure keeps its reason."""
     from benchmark import metrics_evaluator as me, schema
-    split_path = lambda split, suffix: own.folder / "chess" / split / schema.file_name("CHESS", *own.harness_name(split), "unified_20kb", suffix)
+    split_path = lambda split, suffix: own.reused / "chess" / split / schema.file_name("CHESS", *own.harness_name(split), "unified_20kb", suffix)
     for split in own.queries:
-        path = own.folder / "chess" / split / "outcomes.tsv"
+        path = own.reused / "chess" / split / "outcomes.tsv"
         table = schema.read_table(path) if path.is_file() else pd.DataFrame(columns=["outcome", "reason"])
         outcome = table["outcome"].iloc[0] if len(table) else "error"
         if outcome != "success":
@@ -689,7 +691,7 @@ def chess_report(own, sizes, note):
         if split in own.nulls:
             detail["null_call_rate"] = me.null_rate(calls, len(units))["FDP_null"]
         else:
-            detail["A1_auprc"] = own.auprc(split, None, sizes, calls)
+            detail["A1_auprc"] = own.auprc(split, None, sizes, calls)["auprc"]
         note("CHESS", "outcome", split, "pass", role="report", **detail)
 
 
@@ -709,10 +711,10 @@ class Views:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["plan", "masks", "caller", "cells", "evaluate"])
+    parser.add_argument("step", choices=["plan", "caller", "cells", "evaluate"])
     parser.add_argument("gate", choices=list(ARCHIVED))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="output folder; default: %(default)s")
-    parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument("--workers", type=int, default=8, help="processes of evaluate; default: %(default)s")
     args = parser.parse_args(argv)
     own = Views(args.gate, args.root)
     if args.step == "plan":
@@ -722,7 +724,8 @@ def main(argv=None):
         raise SystemExit("compute nodes only; submit the steps with v32_dev.sh")
     print(f"code {v31.clean_commit()}", flush=True)
     check_inputs(own)
-    {"masks": lambda: masks(own, args.workers), "caller": lambda: caller(own), "cells": lambda: cells(own),
+    archive.verify(own.reused.parent, args.gate)          # each step is a process of its own and trusts nothing it has not hashed
+    {"caller": lambda: caller(own), "cells": lambda: cells(own),
      "evaluate": lambda: evaluate(own, args.workers)}[args.step]()
 
 
