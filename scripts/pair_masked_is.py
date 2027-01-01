@@ -228,9 +228,10 @@ def read_record(table, *, mode, pair, side, sample, chroms):
     if unset:
         raise ValueError(f"ERROR[IS_MASK] {table}: the reader has to say which {', '.join(unset)} it needs")
     wrong = [f"{name} {record[name]}, {value} needed" for name, value in expected.items() if record[name] != value]
-    missing = sorted(set(chroms) - set(record["chroms"]))
-    if missing:
-        wrong.append(f"no chromosome {', '.join(missing)}")
+    held, needed = list(record["chroms"]), set(chroms)
+    wrong += [f"{text} {', '.join(names)}" for text, names in (
+        ("no chromosome", sorted(needed - set(held))), ("unexpected chromosome", sorted(set(held) - needed)),
+        ("repeated chromosome", sorted({chrom for chrom in held if held.count(chrom) > 1}))) if names]
     if wrong:
         raise ValueError(f"ERROR[IS_MASK] {table}: {'; '.join(wrong)}")
     if record["table_sha256"] != sha256(table):
@@ -238,18 +239,18 @@ def read_record(table, *, mode, pair, side, sample, chroms):
     return record
 
 
-def require_pair(is_a, is_b, cools=None, *, mode, pair, samples, chroms):
+def require_pair(is_a, is_b, cools, *, mode, pair, samples, chroms):
     """Refuse two IS tables that are not sides a and b of this pair in this mode; returns what was checked.
 
-    ``cools`` are the matrices (of A, of B) of the reader. Without them only the two tables are compared with each other.
+    ``cools`` are the matrices (of A, of B) of the reader. They are hashed here: two sidecars that agree with each other
+    prove nothing about the matrices.
     """
     if len(samples or ()) != 2:
         raise ValueError("ERROR[IS_MASK] the two samples of the pair have to be named, A first")
     records = [read_record(table, mode=mode, pair=pair, side=side, sample=sample, chroms=chroms)
                for table, side, sample in zip((is_a, is_b), "ab", samples)]
-    found = records[0]["cool_sha256"] if cools is None else {
-        side: sorted({sha256(path) for path in paths}) for side, paths in zip("ab", cools)}
-    if set(found) != set("ab") or not all(found.values()) or any(record["cool_sha256"] != found for record in records):
+    found = {side: sorted({sha256(path) for path in paths}) for side, paths in zip("ab", cools, strict=True)}
+    if not all(found.values()) or any(record["cool_sha256"] != found for record in records):
         raise ValueError(f"ERROR[IS_MASK] the tables of {pair} were not written together from the matrices of this query")
     if records[0]["chroms"] != records[1]["chroms"]:
         raise ValueError(f"ERROR[IS_MASK] the tables of {pair} hold different chromosomes")

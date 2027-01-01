@@ -327,6 +327,9 @@ def test_code_4_goes_from_the_caller_through_the_harness_to_the_evaluation(proje
     for side, sample, table in zip("ab", samples, tables):
         shutil.copyfile(project / f"LOUD_{side}.tsv", table)
         write_sidecar(table, split, side, sample, hashes_of(project, "LOUD"))
+        cool, = map(Path, view.balanced(view.results, sample))
+        cool.parent.mkdir(parents=True)
+        shutil.copyfile(project / f"LOUD_{side}.cool", cool)
         write_mcool(view.matched(split) / f"{side.upper()}.mcool")
 
     code = run(monkeypatch, project, tmp_path / "call", "LOUD", **{

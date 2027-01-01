@@ -119,7 +119,7 @@ $\omega_c$ 的下限 $\log1.10$ 是设计选择，不是估计值，请复核者
 - 参数文件保存每个定标对的尺度和方差。读取时，只要参考池或留一结果中有一个数值非有限或不为正，就报 `ERROR[NOISE_SCALE]`；
 - 旧 `t*` 不能与新得分混用。
 
-**`qc_blocked` 的传递。** 调用程序只写运行记录（状态、原因和各通道估计），不写调用表。已有旧表时报错退出。调用程序与 `snap_adapter.py` 的退出码含义相同：0 为成功，4 为 `qc_blocked`，1 为其他失败。`v32_dev.py` 保存进程退出码，并与 `outcomes.tsv`、运行记录核对：当且仅当 `qc_blocked` 时为 4，当且仅当成功时为 0；不一致则以 `ERROR[EXIT_CODE]` 停止，不给出任何结论。评估程序在每个需要该样本对的检查中显示 `qc_blocked`，不得当作零调用、不得判为通过，也不得从分母中去掉。
+**`qc_blocked` 的传递。** 调用程序只写运行记录（状态、原因和各通道估计），不写调用表。已有旧表时报错退出。调用程序与 `snap_adapter.py` 的退出码含义相同：0 为成功，4 为 `qc_blocked`，1 为其他失败。`v32_dev.py` 保存进程退出码，并与 `outcomes.tsv`、运行记录核对：当且仅当 `qc_blocked` 时为 4，当且仅当成功时为 0；不一致则以 `ERROR[EXIT_CODE]` 停止，不给出任何结论。`v3.2` 的运行记录必须写明 `status`（`success` 或 `qc_blocked`）；`v3.1` 的记录没有此字段，也从不阻断，若写了其他状态则报错。`outcomes.tsv` 的行必须恰好是本组的工具、比较、划分和两个分辨率轨道，不得缺少、多出或重复；每一行的结果和退出码都要核对，缺失值也算不一致。评估程序在每个需要该样本对的检查中显示 `qc_blocked`，不得当作零调用、不得判为通过，也不得从分母中去掉。
 
 **样本量限制。** 全基因组的 $v_{p,c}$ 会很小，收缩通常很弱。保护主要来自选点、差分、下限和拦截。不得把“用了经验贝叶斯”写成对生物效应的保护。
 
@@ -335,7 +335,7 @@ $$IS_S^{AB}(x,w)=\log_2\frac{\sum_{(i,j)\in D_w(x)}V_{AB}(i)V_{AB}(j)\,\tilde C_
 
 **24 kb 边缘情形**：4.2 节中，各样本自行跳过 NA 时，$m=3$ 的伪影移到约 24 kb，正好越过 12–20 kb 的护栏。双侧掩膜下，A、B 在任何距离都使用同一像素集。两图相同时 $\Delta IS$ 恒为 0，所以不需要加宽护栏。单元测试直接覆盖这一情形。
 
-**模式开关**：`legacy_zero_nan`、`single_na`（只用于 M1）和 `bilateral_valid_mask`。模式写入文件名。`.mask.json` 记录模式、规则（分辨率、尺度、有效比例）、样本对、侧别、样本、染色体，以及表格与矩阵的 SHA-256。读取方须自行说明需要的模式、样本对、样本和染色体；`v3.2` 用 `--is-pair` 给出样本对名。任何字段缺失或不符，都报 `ERROR[IS_MASK]`，没有默认值。`convert_cool_to_cworld.py` 的默认仍为 `legacy_zero_nan`，输出逐字节不变；`band_matrix.py` 位于封存驱动中，没有修改。
+**模式开关**：`legacy_zero_nan`、`single_na`（只用于 M1）和 `bilateral_valid_mask`。模式写入文件名。`.mask.json` 记录模式、规则（分辨率、尺度、有效比例）、样本对、侧别、样本、染色体，以及表格与矩阵的 SHA-256。读取方须自行说明需要的模式、样本对、样本和染色体；`v3.2` 用 `--is-pair` 给出样本对名。任何字段缺失或不符，都报 `ERROR[IS_MASK]`，没有默认值。染色体必须与需要的完全相同，不得缺少、多出或重复。矩阵的 SHA-256 每次都由读取方从实际矩阵重新计算；两份记录彼此一致不算证据。`convert_cool_to_cworld.py` 的默认仍为 `legacy_zero_nan`，输出逐字节不变；`band_matrix.py` 位于封存驱动中，没有修改。
 
 **影响范围 [已核实]**：
 
@@ -359,7 +359,7 @@ $$IS_S^{AB}(x,w)=\log_2\frac{\sum_{(i,j)\in D_w(x)}V_{AB}(i)V_{AB}(j)\,\tilde C_
 
 草案中的 M3（共同掩膜后重做 ICE）已取消。
 
-**运行**：`scripts/benchmark/v32_dev.py` 和 `v32_dev.sh`。只用 `Gate R`、`Gate U1`、`Gate U2 chr2`，输出到新目录 `outputs/v3_2_dev_v1_3_0`。封存目录只读；其他染色体和 Micro-C 会被程序拒绝。程序先用 `legacy_zero_nan` 重算 IS 并与归档比较，差值超过 1e-4 或缺失位置不同则停止。M1–M3 的每张 IS 表在调用前和评估前，都按本组的模式、样本对和样本核对；运行记录中的 IS 哈希也须与本组的表一致，否则报 `ERROR[PROVENANCE]`。
+**运行**：`scripts/benchmark/v32_dev.py` 和 `v32_dev.sh`。只用 `Gate R`、`Gate U1`、`Gate U2 chr2`，输出到新目录 `outputs/v3_2_dev_v1_3_0`。封存目录只读；其他染色体和 Micro-C 会被程序拒绝。程序先用 `legacy_zero_nan` 重算 IS 并与归档比较，差值超过 1e-4 或缺失位置不同则停止。M1–M3 的每张 IS 表在调用前和评估前，都按本组的模式、样本对、样本、染色体和实际的平衡矩阵核对；运行记录中的 IS 哈希也须与本组的表一致，否则报 `ERROR[PROVENANCE]`。
 
 **限值**（契约 `v3_2_validation.development.limits`）：
 

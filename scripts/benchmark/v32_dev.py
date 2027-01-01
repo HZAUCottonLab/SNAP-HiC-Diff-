@@ -92,19 +92,23 @@ class _Arm:
     def run_record(self, split):
         return json.loads(self.loci(split).with_suffix(".ebmg.json").read_text())
 
-    def check_tables(self, pair, samples, cools=None):
-        """The IS tables of a pair carry the mode of this arm, this pair and these samples; see pair_masked_is.require_pair."""
+    def check_tables(self, pair, samples, results=None):
+        """The IS tables of a pair carry the mode of this arm, this pair, these samples and exactly the chromosomes of the gate,
+        and were made from the balanced matrices in ``results`` (of the queries by default), which are hashed each time."""
         import pair_masked_is as masked_is
+        cools = [self.balanced(results or self.results, sample) for sample in samples]
         return masked_is.require_pair(*self.tables(pair, samples), cools, mode=MASKS[self.arm], pair=pair, samples=samples, chroms=self.chroms)
 
     def check_call(self, split, code):
         """Exit code, run record and loci table of one call say the same, and the call read the tables of this arm."""
         path, table = self.loci(split).with_suffix(".ebmg.json"), self.loci(split)
         record = self.run_record(split) if path.is_file() else {}
-        outcome = BLOCKED if record.get("status") == BLOCKED else "success"
-        if not record or code != EXIT_CODES[outcome] or table.exists() != (outcome == "success"):
-            raise ValueError(f"ERROR[EXIT_CODE] call {self.gate} {self.arm} {split}: exit code {code}, run record "
-                             f"{record.get('status', 'success') if record else 'absent'}, loci table {'present' if table.exists() else 'absent'}")
+        # Records of v3.1 have no status and v3.1 never blocks a pair. v3.2 always states its status.
+        outcome = record.get("status", "without status" if self.arm == "M3" else "success") if record else "absent"
+        known = ("success", BLOCKED) if self.arm == "M3" else ("success",)
+        if outcome not in known or code != EXIT_CODES[outcome] or table.exists() != (outcome == "success"):
+            raise ValueError(f"ERROR[EXIT_CODE] call {self.gate} {self.arm} {split}: exit code {code}, run record {outcome}, "
+                             f"loci table {'present' if table.exists() else 'absent'}")
         if record.get("caller_mode") != CALLERS[self.arm]:
             raise ValueError(f"ERROR[PROVENANCE] {path} is of caller {record.get('caller_mode')}, {CALLERS[self.arm]} needed")
         masks = self.check_tables(split, self.queries[split])
@@ -118,20 +122,22 @@ class _Arm:
         v31.write_json(self.cell(split) / "exit_code.json", {"exit_code": code})
 
     def status(self, split):
-        """success, or qc_blocked with its reasons. Process, outcomes.tsv and run record have to agree, otherwise it stops."""
+        """success, or qc_blocked with its reasons. Process, every row of outcomes.tsv, run record and loci table have to agree."""
         if self.arm == "M0":
             return "success", ""
         from benchmark import schema
         own = schema.read_table(self.cell(split) / "calls/outcomes.tsv")
-        own = own[own["tool"].eq("SNAP-HiC-Diff")]
         code = json.loads((self.cell(split) / "exit_code.json").read_text())["exit_code"]
-        outcome = own["outcome"].iloc[0] if len(own) else "absent"
-        if sorted(own["track"]) != sorted(schema.TRACK_BP) or own["outcome"].nunique() != 1 or outcome not in EXIT_CODES:
-            raise ValueError(f"{self.gate} {self.arm} {split}: no usable outcome ({outcome})")
-        if code != EXIT_CODES[outcome] or not own["exit_code"].eq(EXIT_CODES[outcome]).all():
-            raise ValueError(f"ERROR[EXIT_CODE] cell {self.gate} {self.arm} {split}: outcome {outcome}, exit code {code} of the process "
-                             f"and {own['exit_code'].tolist()} in outcomes.tsv, {EXIT_CODES[outcome]} needed")
-        self.check_call(split, code)
+        where = f"cell {self.gate} {self.arm} {split}"
+        needed = sorted(("SNAP-HiC-Diff", *self.harness_name(split), track) for track in schema.TRACK_BP)
+        found = sorted(own[schema.CELL_KEY].astype(str).itertuples(index=False, name=None))
+        if found != needed:          # missing, extra, repeated or of another tool, comparison, split or track
+            raise ValueError(f"ERROR[EXIT_CODE] {where}: outcomes.tsv has the rows {found}, {needed} needed")
+        outcome = self.check_call(split, code)
+        for row in own.itertuples(index=False):          # a missing value equals nothing, so it stops here too
+            if row.outcome != outcome or row.exit_code != code:
+                raise ValueError(f"ERROR[EXIT_CODE] {where} {row.track}: outcome {row.outcome} with exit code {row.exit_code} in "
+                                 f"outcomes.tsv, the call is {outcome} with exit code {code}")
         return outcome, "" if outcome == "success" else str(own["reason"].iloc[0])
 
 
@@ -396,7 +402,7 @@ def check_all_tables(own, arms):
     jobs = [(view, pair, samples, view.results) for view in arms.values() for pair, samples in view.queries.items()]
     jobs += [(arms["M3"], pair, samples, own.tuning_results) for pair, samples in own.tuning.items()]
     with ThreadPoolExecutor(8) as pool:          # hashing releases the GIL
-        list(pool.map(lambda job: job[0].check_tables(job[1], job[2], [job[0].balanced(job[3], sample) for sample in job[2]]), jobs))
+        list(pool.map(lambda job: job[0].check_tables(*job[1:]), jobs))
 
 
 def caller(own):

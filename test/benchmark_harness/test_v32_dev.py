@@ -156,12 +156,17 @@ def write_arm(tmp_path, monkeypatch, arm="M3", blocked=False, code=None, rows=No
     monkeypatch.setattr(dev.v31, "CHROMS", ("chr1",))
     view = dev.arm_of("R", arm, tmp_path / "dev", tmp_path / "outputs")
     view.queries = {SPLIT: SAMPLES}
-    tables = view.tables(SPLIT, SAMPLES)
+    tables, hashes = view.tables(SPLIT, SAMPLES), {}
     tables[0].parent.mkdir(parents=True)
+    for side, sample in zip("ab", SAMPLES):
+        cool, = map(Path, view.balanced(view.results, sample))          # hashed, never opened
+        cool.parent.mkdir(parents=True, exist_ok=True)
+        cool.write_text(f"matrix of {sample}\n")
+        hashes[side] = [masked_is.sha256(cool)]
     for side, sample, table in zip("ab", SAMPLES, tables):
         table.write_text(f"IS of {sample}\n")
         own = {"schema": masked_is.SCHEMA, "mask_mode": dev.MASKS[arm], "rules": masked_is.rules(), "pair": SPLIT, "side": side, "sample": sample,
-               "chroms": ["chr1"], "cool_sha256": {"a": ["x"], "b": ["y"]}, "table_sha256": masked_is.sha256(table), **(sidecar or {})}
+               "chroms": ["chr1"], "cool_sha256": hashes, "table_sha256": masked_is.sha256(table), **(sidecar or {})}
         masked_is.sidecar(table).write_text(json.dumps({key: value for key, value in own.items() if key not in drop}))
     expected = 4 if blocked else 0
     loci = view.loci(SPLIT)
@@ -169,11 +174,13 @@ def write_arm(tmp_path, monkeypatch, arm="M3", blocked=False, code=None, rows=No
     if not blocked:
         loci.write_text("loci\n")
     inputs = {} if blocked else {str(table.resolve()): masked_is.sha256(table) for table in tables}
-    loci.with_suffix(".ebmg.json").write_text(json.dumps({"caller_mode": dev.CALLERS[arm], "status": "qc_blocked" if blocked else "success",
-                                                          "inputs": inputs, **(record or {})}))
+    stated = {"status": "qc_blocked" if blocked else "success"} if arm == "M3" else {}          # v3.1 writes no status
+    own = {"caller_mode": dev.CALLERS[arm], **stated, "inputs": inputs, **(record or {})}
+    loci.with_suffix(".ebmg.json").write_text(json.dumps({key: value for key, value in own.items() if key not in drop}))
+    comparison, split = view.harness_name(SPLIT)
     for track in schema.TRACK_BP:
         schema.record_outcome(view.cell(SPLIT) / "calls/outcomes.tsv", {
-            **dict.fromkeys(schema.OUTCOME_COLUMNS, "x"), "tool": "SNAP-HiC-Diff", "track": track,
+            **dict.fromkeys(schema.OUTCOME_COLUMNS, "x"), "tool": "SNAP-HiC-Diff", "comparison": comparison, "split": split, "track": track,
             "outcome": "qc_blocked" if blocked else "success", "exit_code": expected, "reason": "tau_bs" if blocked else "", **(rows or {})})
     view.record_exit(SPLIT, expected if code is None else code)
     return view
@@ -190,6 +197,11 @@ def test_agreeing_witnesses_give_the_outcome(tmp_path, monkeypatch):
     dict(blocked=True, rows={"exit_code": 1}), dict(blocked=True, rows={"exit_code": 0}), dict(rows={"exit_code": 4}),
     dict(blocked=True, code=0, rows={"outcome": "success", "exit_code": 0}),          # only the run record says that the pair is blocked
     dict(code=4, rows={"outcome": "qc_blocked", "exit_code": 4, "reason": "r"}),        # a block that the caller never made
+    dict(record={"status": "error"}), dict(record={"status": "qc_blocked"}), dict(record={"status": None}), dict(drop=("status",)),
+    dict(blocked=True, record={"status": "success"}), dict(blocked=True, drop=("status",)),
+    dict(arm="M1", record={"status": "error"}), dict(arm="M2", record={"status": "qc_blocked"}), dict(arm="M2", record={"status": None}),
+    dict(arm="M1", blocked=True), dict(arm="M1", blocked=True, record={"status": "qc_blocked"}),                # v3.1 never blocks
+    dict(rows={"comparison": "HAP1"}), dict(rows={"split": "call_rep2"}), dict(rows={"split": "null"}), dict(rows={"tool": "TADCompare"}),
 ])
 def test_an_exit_code_that_disagrees_stops_the_evaluation(tmp_path, monkeypatch, options):
     view = write_arm(tmp_path, monkeypatch, **options)
@@ -197,13 +209,40 @@ def test_an_exit_code_that_disagrees_stops_the_evaluation(tmp_path, monkeypatch,
         view.status(SPLIT)
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize("spoil", [
+    lambda rows: rows.assign(outcome=[rows["outcome"][0], np.nan]), lambda rows: rows.assign(outcome=[np.nan, rows["outcome"][1]]),
+    lambda rows: rows.assign(outcome=[rows["outcome"][0], ""]), lambda rows: rows.assign(exit_code=[rows["exit_code"][0], np.nan]),
+    lambda rows: rows.assign(outcome=[rows["outcome"][0], "error"]), lambda rows: rows.assign(exit_code=[rows["exit_code"][0], 1]),
+    lambda rows: rows.assign(track=[rows["track"][0], np.nan]), lambda rows: rows.iloc[[0, 0]], lambda rows: rows.iloc[[0, 1, 1]],
+    lambda rows: rows.head(0), lambda rows: rows.head(1),
+    lambda rows: pd.concat([rows, rows.head(1).assign(tool="SNAP-HiC-Diff_1D")]),
+    lambda rows: pd.concat([rows, rows.head(1).assign(split="call_rep2")])])
+def test_every_row_of_the_outcomes_counts(tmp_path, monkeypatch, blocked, spoil):
+    view = write_arm(tmp_path, monkeypatch, blocked=blocked)
+    path = view.cell(SPLIT) / "calls/outcomes.tsv"
+    spoil(schema.read_table(path)).to_csv(path, sep="\t", index=False, na_rep="NA")
+    with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
+        view.status(SPLIT)
+
+
+@pytest.mark.parametrize("arm", dev.NEW_ARMS)
+def test_sidecars_that_agree_on_wrong_matrices_stop_the_evaluation(tmp_path, monkeypatch, arm):
+    with pytest.raises(ValueError, match=r"ERROR\[IS_MASK\].*matrices of this query"):
+        write_arm(tmp_path / "sidecars", monkeypatch, arm, sidecar={"cool_sha256": {"a": ["0" * 64], "b": ["1" * 64]}}).status(SPLIT)
+    view = write_arm(tmp_path / "matrix", monkeypatch, arm)
+    Path(view.balanced(view.results, SAMPLES[1])[0]).write_text("another matrix\n")
+    with pytest.raises(ValueError, match=r"ERROR\[IS_MASK\].*matrices of this query"):
+        view.status(SPLIT)
+
+
 def test_a_failed_or_absent_cell_is_no_outcome(tmp_path, monkeypatch):
-    with pytest.raises(ValueError, match="no usable outcome"):
+    with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\]"):
         write_arm(tmp_path / "error", monkeypatch, code=1, rows={"outcome": "error", "exit_code": 1, "reason": "r"}).status(SPLIT)
     view = write_arm(tmp_path / "half", monkeypatch)
     path = view.cell(SPLIT) / "calls/outcomes.tsv"
     schema.write_table(schema.read_table(path).head(1), path)
-    with pytest.raises(ValueError, match="no usable outcome"):
+    with pytest.raises(ValueError, match=r"ERROR\[EXIT_CODE\].*native_4kb.*needed"):
         view.status(SPLIT)
     (view.cell(SPLIT) / "exit_code.json").unlink()
     with pytest.raises(FileNotFoundError):
@@ -214,6 +253,7 @@ def test_a_failed_or_absent_cell_is_no_outcome(tmp_path, monkeypatch):
 @pytest.mark.parametrize("sidecar, text", [
     ({"mask_mode": "legacy_zero_nan"}, "mask_mode legacy_zero_nan"), ({"pair": "call_rep2"}, "pair call_rep2"),
     ({"sample": "K562_bio1"}, "sample K562_bio1"), ({"side": "b"}, "side b, a needed"), ({"chroms": ["chr2"]}, "no chromosome chr1"),
+    ({"chroms": ["chr1", "chrX"]}, "unexpected chromosome chrX"), ({"chroms": ["chr1", "chr1"]}, "repeated chromosome chr1"),
     ({"rules": {**masked_is.rules(), "resolution_bp": 10_000}}, "rules"), ({"schema": "pair_masked_is/1"}, "schema"),
     ({"table_sha256": "0"}, "was changed")])
 def test_tables_of_another_mode_pair_or_sample_are_refused(tmp_path, monkeypatch, arm, sidecar, text):

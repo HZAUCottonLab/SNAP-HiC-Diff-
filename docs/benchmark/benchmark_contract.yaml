@@ -244,7 +244,8 @@ tools:
         key: >-
           The mode is part of the table name. The sidecar .mask.json states mode, rules (resolution, scales), pair, side, sample,
           chromosomes, and the SHA-256 of the matrices and of the table. A reader names mode, pair, samples and chromosomes itself;
-          a missing field or any other value is ERROR[IS_MASK].
+          a missing field or any other value is ERROR[IS_MASK]. The chromosomes are exactly the wanted ones, each once. The reader
+          hashes the matrices itself, before the calls and again at evaluation.
       channels: {bs: z_BS, short: [32, 60, 92], medium: [120, 152, 180], long: [212, 240, 272, 300]}     # kb
       quiet_zone:
         eligible: full gap rule of v3.1 and all four channels finite, every scale of a band included
@@ -268,7 +269,8 @@ tools:
         variance_zero: a degenerate estimate, for example 20 equal leave-one-group-out scales; never read as certainty
         exit_codes: >-
           0 success, 4 qc_blocked, 1 any other failure, for the caller and for the harness cell. Exit code, outcomes.tsv and run
-          record have to agree; anything else stops the evaluation with ERROR[EXIT_CODE].
+          record have to agree; anything else stops the evaluation with ERROR[EXIT_CODE]. A run record of v3.2 states its status.
+          outcomes.tsv holds exactly one row per track of this tool, comparison and split, and every row is compared.
         evaluator: shown as qc_blocked in every check that needs the pair; never zero calls, never a pass, never left out
       frozen_file: every scale and log variance of the references and of the left-out pairs is finite and positive, otherwise ERROR[NOISE_SCALE]
       reference_qc: a tuning pair that is blocked, or whose scale or variance is not finite and positive, stops fit-null with ERROR[REFERENCE_QC]; every query of that run is then qc_blocked

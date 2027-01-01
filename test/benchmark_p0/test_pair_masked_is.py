@@ -155,7 +155,7 @@ def test_every_mode_has_its_own_files_and_a_sidecar(written):
     assert len(a) == 400 * 10 and a["IS"].isna().equals(b["IS"].isna())
     assert masked_is.require_joint(*tables[masked_is.JOINT], [cools[0]], [cools[1]], **WANTED)["mask_mode"] == masked_is.JOINT
     for mode, pair in tables.items():
-        found = masked_is.require_pair(*pair, mode=mode, **WANTED)
+        found = masked_is.require_pair(*pair, [[cool] for cool in cools], mode=mode, **WANTED)
         assert (found["mask_mode"], found["pair"], found["samples"], found["chroms"]) == (mode, "P", ["A", "B"], ["chr1"])
     with pytest.raises(ValueError, match="exist already"):
         masked_is.write_pair([cools[0]], [cools[1]], ("A", "B"), "P", written[0], masked_is.JOINT)
@@ -203,7 +203,35 @@ def test_tables_of_another_pair_sample_or_chromosome_are_refused(written, change
         masked_is.require_joint(*written[2][masked_is.JOINT], *([cool] for cool in written[1]), **{**WANTED, **changes})
 
 
+def copied(written, folder, mode, **changes):
+    """Both tables of a mode in a new folder, with the same change in both sidecars."""
+    copies = [folder / path.name for path in written[2][mode]]
+    for copy, path in zip(copies, written[2][mode]):
+        copy.write_bytes(path.read_bytes())
+        masked_is.sidecar(copy).write_text(json.dumps({**json.loads(masked_is.sidecar(path).read_text()), **changes}))
+    return copies
+
+
+@pytest.mark.parametrize("mode", masked_is.MODES)
+@pytest.mark.parametrize("chroms, message", [
+    (["chr1", "chrX"], "unexpected chromosome chrX"), (["chr1", "chr1"], "repeated chromosome chr1"),
+    (["chrX"], "no chromosome chr1; unexpected chromosome chrX")])
+def test_the_chromosomes_are_exactly_the_wanted_ones(written, tmp_path, mode, chroms, message):
+    with pytest.raises(ValueError, match=rf"ERROR\[IS_MASK\].*{message}"):
+        masked_is.require_pair(*copied(written, tmp_path, mode, chroms=chroms), [[cool] for cool in written[1]], mode=mode, **WANTED)
+
+
+@pytest.mark.parametrize("mode", masked_is.MODES)
+@pytest.mark.parametrize("hashes", [{"a": ["0" * 64], "b": ["1" * 64]}, {"a": ["0" * 64]}])
+def test_two_sidecars_that_agree_on_wrong_matrices_are_refused(written, tmp_path, mode, hashes):
+    pair, cools = copied(written, tmp_path, mode, cool_sha256=hashes), [[cool] for cool in written[1]]
+    with pytest.raises(ValueError, match=r"ERROR\[IS_MASK\].*matrices of this query"):
+        masked_is.require_pair(*pair, cools, mode=mode, **WANTED)
+    with pytest.raises(TypeError):                 # the matrices cannot be left out
+        masked_is.require_pair(*pair, mode=mode, **WANTED)
+
+
 def test_the_tables_of_m1_and_m2_are_never_exchanged(written):
     for mode, other in ((masked_is.SINGLE, masked_is.JOINT), (masked_is.JOINT, masked_is.SINGLE)):
         with pytest.raises(ValueError, match=f"mask_mode {other}, {mode} needed"):
-            masked_is.require_pair(*written[2][other], mode=mode, **WANTED)
+            masked_is.require_pair(*written[2][other], [[cool] for cool in written[1]], mode=mode, **WANTED)
