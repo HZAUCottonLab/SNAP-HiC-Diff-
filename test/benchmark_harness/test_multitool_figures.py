@@ -95,9 +95,19 @@ def test_draw_low_count_loss_and_missing_gain(tmp_path, monkeypatch):
     assert loss.get_position().x1 < gain.get_position().x0
     assert loss.images[0].get_array()[1, 1] == .8 and "plotted 19" in loss.get_title()
     assert "E−bg 0.200" in loss.get_xlabel()
-    assert {t.get_text() for t in loss.texts} == {"insufficient n"}
+    assert not loss.texts and axes[1].get_xlabel() == "insufficient n"
+    assert sum("E−bg" in ax.get_xlabel() for ax in axes) == 16
+    assert any("default calls only" in label and "exposed" in label for label in labels)
+    assert "19/19 finite E" in labels
+    assert pdf.page.axes[3].lines[0].get_xdata()[0] == 1.
+    pdf.page.canvas.draw()
+    for ax in pdf.page.axes[:5]:
+        for text in ax.texts:
+            if text.get_ha() == "right" and text.get_position()[0] > 0:
+                assert text.get_window_extent().x0 > ax.get_window_extent().x1
     assert np.ma.getmaskarray(gain.images[0].get_array()).all() and "plotted 0" in gain.get_title()
-    assert {t.get_text() for t in gain.texts} == {"missing", "insufficient n"}
+    assert {t.get_text() for t in gain.texts} == {"missing"}
+    assert axes[4].get_xlabel() == "insufficient n"
 
 
 def test_reject_wrong_tile_or_sign():
@@ -157,7 +167,7 @@ def test_entrypoint_requires_preflight_and_isolates_jobs(monkeypatch, tmp_path, 
     def failure(cmd, **kw):
         assert "pytest" in cmd and kw["check"]
         root = Path(os.environ["TMPDIR"])
-        assert root.is_dir() and root.parent == tmp_path / "figures_v1"
+        assert root.is_dir() and root.parent == tmp_path / "figures_v2"
         assert root.name.startswith(expected + "_tmp_")
         assert Path(os.environ["MPLCONFIGDIR"]) == root / "mpl"
         assert Path(cmd[cmd.index("--basetemp") + 1]) == root / "pytest"
@@ -174,4 +184,111 @@ def test_entrypoint_requires_preflight_and_isolates_jobs(monkeypatch, tmp_path, 
     f.main()
     assert events == ["tests", expected]
     assert os.environ["TMPDIR"] != first
-    assert (tmp_path / "figures_v1" / expected / "COMPLETE").exists()
+    assert (tmp_path / "figures_v2" / expected / "COMPLETE").exists()
+
+
+def test_nora_e4_exact_selection(tmp_path):
+    frame = pd.DataFrame(dict(tool=f.TOOLS, obs_exp=np.arange(8) + .25, split="call_rep1",
+                              tier="G1_4_union", flank_bp=0, track="unified_20kb",
+                              operating_point="default", universe="tool_evaluable"))
+    path = tmp_path / "nora.tsv"
+    f.save(pd.concat([frame.assign(flank_bp=20000), frame.assign(tier="G3_raw_zero"),
+                      frame.assign(split="null"), frame.iloc[::-1]]), path)
+    assert f.nora_values(path).to_dict() == dict(zip(f.TOOLS, frame.obs_exp))
+    f.save(frame.iloc[1:], tmp_path / "partial.tsv")
+    with pytest.raises(ValueError, match="incomplete Nora"):
+        f.nora_values(tmp_path / "partial.tsv")
+    f.save(pd.concat([frame, frame]), tmp_path / "duplicated.tsv")
+    with pytest.raises(ValueError):
+        f.nora_values(tmp_path / "duplicated.tsv")
+
+
+def test_equal_k_finite_scores_cutoff_ties_and_block_ci():
+    truth = np.array([1, 1, 0, 0, 0], bool)
+    blocks = np.array(["a", "b", "b", "a", "a"])
+    scores = {t: np.array([3., 2., 2., 2., 1.]) for t in f.TOOLS}
+    scores[f.V2] = np.array([2., 1., -np.inf, np.nan, 0.])
+    rows = {(r["tool"], r["K"]): r for r in f.posthoc.equal_k(truth, scores, blocks)}
+    assert set(rows) == {(t, k) for t in f.TOOLS for k in (1, 3)}
+    assert rows[f.V2, 3]["value"] == pytest.approx(2/3)
+    assert rows[f.V2, 3]["ci_low"] == .5 and rows[f.V2, 3]["ci_high"] == 1.
+    tied = rows[f.BS, 3]
+    assert tied["tied"] == 3 and tied["tie_slots"] == 2
+    assert tied["value"] == pytest.approx((1 + 2/3)/3)
+    assert rows[f.BS, 1]["value"] == 1.
+    with pytest.raises(ValueError, match="too few"):
+        f.posthoc.equal_k(truth, {f.V2: np.full(5, -np.inf)}, blocks)
+
+
+def test_gap_tiers_and_heldout_missing_sides():
+    sites = pd.DataFrame(dict(chrom=["chr2", "chr1", "chr2", "chr1"], point_bp=[10000, 10000, 30000, 30000],
+                              bc_a=[np.nan, 1., np.nan, 0.], bc_b=[np.nan, np.nan, 1., 0.]), index=[4, 2, 9, 7])
+    tiers = {"G1_4_union": {"chr1": np.array([0, 0]), "chr2": np.array([1, 1])},
+             "G3_raw_zero": {"chr1": np.array([0, 0]), "chr2": np.array([1, 0])}}
+    tagged = f.posthoc.gap_flags(sites, tiers)
+    rows = {r["tier"]: r for r in f.posthoc.tad_counts(tagged, tiers)}
+    assert rows["all"] == dict(tier="all", n=4, neither=1, A_only=1, B_only=1, both=1)
+    assert rows["G1_4_union"]["A_only"] == rows["outside_union"]["B_only"] == 1
+    assert rows["G3_raw_zero"]["both"] == rows["G3_raw_zero"]["n"] == 1
+
+
+def test_ice_expected_and_chromosome_summary(monkeypatch):
+    import cooler
+    from types import SimpleNamespace
+
+    class Matrix:
+        def extent(self, chrom):
+            return (0, 21) if chrom == "chr2" else (21, 42)
+
+        def bins(self):
+            w = np.arange(1., 43.)
+            w[10] = np.nan
+            return pd.DataFrame({"weight": w})
+
+    expected = pd.DataFrame({"region1": np.repeat(["chr1", "chr2"], 21), "dist": np.tile(np.arange(21), 2),
+                             "count.avg": 3., "balanced.avg": .5})
+    oe = SimpleNamespace(clr=Matrix(), expected=expected, ignore=2)
+    frame = pd.DataFrame(dict(chrom=["chr2", "chr1", "chr2"], point_bp=[210000, 10000, 10000],
+                              split="null", tool="delta", matrix_split="null", role="same_pair", direction="loss"))
+    # A 4 kb matrix has five bins for each ATA bin.
+    class Fine(Matrix):
+        def extent(self, chrom):
+            first, last = super().extent(chrom)
+            return 5*first, 5*last
+
+        def bins(self):
+            return pd.DataFrame({"weight": np.arange(210.)})
+
+    monkeypatch.setattr(cooler, "Cooler", lambda path: Fine())
+    f.posthoc.ice_and_expected(frame, oe, "fine", "A")
+    assert frame.A_4000_weight.tolist() == [52, 107, 2]
+    assert frame.A_20000_nan.tolist() == [True, False, False]
+    assert frame.A_20000_low.tolist() == [False, False, True]
+    assert frame.A_20000_valid_pairs.tolist() == [190 - 18, 0, 0]
+    assert frame.A_20000_expected_counts[0] == 172 * 3
+    assert np.isnan(frame.A_20000_expected_counts[1])
+    summary = f.posthoc.is_summary(frame, {})
+    row = summary[(summary.direction == "all") & (summary.chrom == "chr2")].iloc[0]
+    assert row.n == 2 and row.fraction == pytest.approx(2/3)
+    assert row.A_20000_nan == row.A_20000_expected_counts_n == 1
+
+
+def test_redraw_archived_null_with_low_count(tmp_path, monkeypatch):
+    monkeypatch.setattr(f, "INDEX", tmp_path)
+    monkeypatch.setattr(f, "FOLDS", {"RAD21": ("call_rep1", "call_rep2")})
+    folder = tmp_path / "figures_v1/optional"
+    folder.mkdir(parents=True)
+    (folder / "COMPLETE").touch()
+    records = []
+    for t in f.TOOLS:
+        arrays = {}
+        for panel, n in [("weakened", 194), ("strengthened", 2)]:
+            for key in f.LIMIT:
+                arrays[f"{panel}.{key}"] = np.zeros((21, 21))
+                records.append(dict(dataset="RAD21", tool=t, panel=panel, matrix=key, n_plotted=n,
+                                    cap=196, insufficient=n < 20, clip=0.))
+        np.savez(folder / f"RAD21_{t}.same_pair_null.npz", **arrays)
+    f.save(records, folder / "same_pair_null.tsv")
+    f.redraw_null(tmp_path)
+    assert (tmp_path / "descriptive_same_pair_null.pdf").stat().st_size
+    assert (tmp_path / "RAD21_null.png").stat().st_size

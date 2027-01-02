@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wave 36. One read-only archive consumer, two independent compute-node invocations."""
+"""Wave 42. Redraw archived figures and write descriptive checks on a compute node."""
 import argparse
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import numpy as np
 import pandas as pd
 
-from benchmark import metrics_evaluator as me, schema
+from benchmark import metrics_evaluator as me, multitool_diagnostics as posthoc, schema
 from benchmark import v31_u2_mouse as u2
 from benchmark.contract import load_contract
 from benchmark.resampling import block_labels, bootstrap_mean
@@ -110,26 +110,34 @@ def insulation(split, side):
     return HUMAN / "runs" / split / "main/calls/shared" / f"insulation.{side}.20000.100000.tsv"
 
 
-def human_ap(split, calls, sizes):
-    baseline = pd.read_csv(insulation(split, "A"), sep="\t")
+def ranked_boundaries(ds, split, calls, sizes):
+    path = (insulation(split, "A") if ds == "RAD21" else
+            MOUSE / "runs" / split / "main/calls/shared/insulation.A.20000.100000.tsv")
+    baseline = pd.read_csv(path, sep="\t")
     base = baseline[baseline.is_boundary_100000.astype(bool) & baseline.chrom.isin(sizes)].reset_index(drop=True)
     base["point_bp"] = base.start + 10000
     contract = load_contract()
     tol = contract["output_schema"]["matching"]["primary_tolerance_bp"]
-    files = [PEAKS / f"HCT116_{f}.narrowPeak.gz" for f in ("CTCF.ENCFF273SBR", "RAD21.ENCFF391AAM")]
+    files = ([PEAKS / f"HCT116_{f}.narrowPeak.gz" for f in ("CTCF.ENCFF273SBR", "RAD21.ENCFF391AAM")]
+             if ds == "RAD21" else [u2.DATA / u2.PEAKS[f] for f in ("CTCF", "RAD21")])
     peaks = [schema.read_bed(p) for p in files]
     truth = np.logical_and.reduce([me.near_peaks(base, p[p.chrom.isin(sizes)], tol) for p in peaks])
     scores = {t: u2.boundary_scores(base, c, tol) for t, c in calls.items()}
-    check_controls(split, {t: me.average_precision(truth, scores[t]) for t in (V2, DEV31)})
-    rows = ap_intervals(truth, scores, block_labels(base.chrom, base.point_bp, sizes))
-    for row in rows:
+    blocks = block_labels(base.chrom, base.point_bp, sizes)
+    if ds == "RAD21":
+        check_controls(split, {t: me.average_precision(truth, scores[t]) for t in (V2, DEV31)})
+        rows = ap_intervals(truth, scores, blocks)
+    else:
+        rows = [dict(tool=t, reference="absolute", value=me.average_precision(truth, s)) for t, s in scores.items()]
+    precision = posthoc.equal_k(truth, scores, blocks)
+    for row in rows + precision:
         t, ref = row["tool"], row["reference"]
-        row.update(split=split, boundaries=len(base), positives=truth.sum(), candidates=len(calls[t]),
-                   finite_scores=np.isfinite(scores[t]).sum(), source=cell("RAD21", split, t),
-                   reference_source=cell("RAD21", split, ref) if ref in calls else None,
-                   baseline=insulation(split, "A"), ctcf=files[0], rad21=files[1],
+        row.update(dataset=ds, split=split, boundaries=len(base), positives=truth.sum(), candidates=len(calls[t]),
+                   finite_scores=np.isfinite(scores[t]).sum(), source=cell(ds, split, t),
+                   reference_source=cell(ds, split, ref) if ref in calls else None,
+                   baseline=path, ctcf=files[0], rad21=files[1],
                    tolerance_bp=tol, evaluator_contract=contract["contract"]["version"])
-    return rows
+    return rows, precision
 
 
 def classify_sites(loci):
@@ -215,18 +223,34 @@ def archive_tiles(record, sizes):
                     raise ValueError(f"scale mismatch: {scale}, {panel}, {k}")
                 stats = panel_stats(chosen, sizes, int(item.n))
                 stats.update(panel=panel, matrix=k, clip=clip, finite_all=int(np.isfinite(loci.E).sum()),
-                             loci=loci_path, pileup=path, scale=scale, contract=record["contract"], commit=record["commit"])
+                             selected_all=len(loci), loci=loci_path, pileup=path, scale=scale,
+                             contract=record["contract"], commit=record["commit"])
                 panels[panel, k] = matrices[k], stats
     return panels, loci
+
+
+def nora_values(path):
+    frame = schema.read_table(path)
+    chosen = frame[(frame.tier == "G1_4_union") & (frame.flank_bp == 0) & (frame.split == "call_rep1")
+                   & (frame.track == "unified_20kb") & (frame.operating_point == "default")
+                   & (frame.universe == "tool_evaluable")]
+    values = chosen.set_index("tool", verify_integrity=True).obs_exp
+    if set(values.index) != set(TOOLS) or not np.isfinite(values).all():
+        raise ValueError("incomplete Nora E4")
+    return values
 
 
 def overview(ds, split, ap):
     wide = schema.read_table(INDEX / "wide.tsv")
     wide = wide[(wide.dataset == ds) & wide.tool.isin(TOOLS)].set_index("tool", verify_integrity=True)
     tag = "r" + split[-1]
+    source = INDEX / ("figures_v1/optional/Nora_default_E4.tsv" if ds == "Nora" else "wide.tsv")
+    gap = nora_values(source) if ds == "Nora" else wide[tag + "_OE_0"]
+    if ds == "Nora":
+        np.testing.assert_allclose([ap[t] for t in TOOLS], wide.loc[list(TOOLS), "r1_AP"], atol=1e-10, rtol=0)
     return [dict(dataset=ds, split=split, tool=t, default=wide.loc[t, tag + "_default"],
                  FPR001=wide.loc[t, tag + "_FPR001"], null_rate=wide.loc[t, "null_FDP_null"],
-                 gap_OE=wide.loc[t, tag + "_OE_0"], AP=ap[t] if ds == "RAD21" else wide.loc[t, "r1_AP"],
+                 gap_OE=gap[t], gap_source=source, AP=ap[t] if ds == "RAD21" else wide.loc[t, "r1_AP"],
                  versions=wide.loc[t, "versions"], long_lines=wide.loc[t, "long_lines"]) for t in TOOLS]
 
 
@@ -241,8 +265,8 @@ def draw_overview(fig, rows):
                ("null_rate", "Null rate  |  line at 0.010", ".5f"),
                ("gap_OE", "Gap O/E  ·  0 kb", ".3f"), ("AP", "Grouped AUPRC", ".4f")]
     for col, (field, title, fmt) in enumerate(columns):
-        ax = fig.add_axes([.205 + col * .157, .782, .143, .145])
-        ax.set_title(title, fontsize=10, color="#16304a", weight="bold")
+        ax = fig.add_axes([.205 + col * .157, .782, .087, .145])
+        ax.set_title(title, x=.78, fontsize=10, color="#16304a", weight="bold")
         ax.set_ylim(-.5, 7.5)
         ax.set_axis_off()
         end = 1 if field in ("AP", "null_rate") else max(1, np.nanmax([r[field] for r in rows]))
@@ -250,6 +274,9 @@ def draw_overview(fig, rows):
             ax.set_xscale("log")
             ax.axvline(.010, color="#ac3918", lw=1.3, zorder=3)
             ax.text(.5, -.07, "log scale  0.001 – 1", transform=ax.transAxes, ha="center", fontsize=8)
+        elif field == "gap_OE":
+            ax.axvline(1., color="#ac3918", lw=1.3, zorder=3)
+            ax.text(.5, -.07, "line at 1.0", transform=ax.transAxes, ha="center", fontsize=8)
         left = .001 if field == "null_rate" else 0
         ax.set_xlim(left, end)
         for i, row in enumerate(rows):
@@ -257,7 +284,7 @@ def draw_overview(fig, rows):
             color = ("#abd4ed", "#84d0ba", "#d5dfe7")[min(i, 2)]
             if np.isfinite(value):
                 ax.add_patch(Rectangle((left, 7-i-.37), value-left, .74, fc=color))
-            ax.text(.98, 7-i, number(value, fmt), transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=10)
+            ax.text(1.59, 7-i, number(value, fmt), transform=ax.get_yaxis_transform(), ha="right", va="center", fontsize=10)
             if col == 0:
                 ax.text(-.13, 7-i, LABELS[row["tool"]].replace("\n", " "), transform=ax.get_yaxis_transform(),
                         ha="right", va="center", fontsize=9, weight="bold" if i < 2 else "normal")
@@ -275,15 +302,17 @@ def draw_page(ds, split, tiles, rows, out, pdf):
     fig = plt.figure(figsize=(17, 19 if descriptive else 23), facecolor="white")
     fig.text(.025, .967, title, fontsize=20, color="#16304a", weight="bold")
     fig.text(.975, .968, tag, fontsize=14, ha="right")
-    top = .89 if descriptive else .70
+    top = .89 if descriptive else .684
     if rows:
         draw_overview(fig, rows)
         fig.text(.025, .755, "FPR counts are projected borders for hicDifferentialTAD.   NA = unavailable or ineligible.   "
-                 "AUPRC depends on emitted candidates.   Gap expectations use tool-specific universes.", fontsize=10)
+                 "Gap expectations use tool-specific universes.", fontsize=10)
+        fig.text(.025, .741, "SNAP v2 emits default calls only, which truncates its AUPRC.   "
+                 "SNAP v3.1 was developed with RAD21 and Nora chr2 data exposed.", fontsize=10, weight="bold")
     for i, label in enumerate(("Loss  ·  weakened in B", "Gain  ·  strengthened in B")):
         fig.text(.36 + i*.416, top+.028, label, ha="center", fontsize=14, weight="bold", color="#16304a")
     grid = fig.add_gridspec(8, 7, width_ratios=[1, 1, 1, .24, 1, 1, 1], left=.167, right=.97,
-                            top=top, bottom=.093, wspace=.08, hspace=.68)
+                            top=top, bottom=.115 if descriptive else .093, wspace=.08, hspace=.68)
     cmap = plt.get_cmap("RdBu_r").copy()
     cmap.set_bad("#e2e5e8")
     for i, t in enumerate(TOOLS):
@@ -298,21 +327,23 @@ def draw_page(ds, split, tiles, rows, out, pdf):
                     y = (box.y0 + box.y1) / 2
                     fig.text(.022, y, LABELS[t], va="center", fontsize=11, weight="bold" if i < 2 else "normal")
                     if t == "TADCompare" and not descriptive:
-                        fig.text(.022, y-.014, f"{s['finite_all']} finite E overall", color="#a1351a", fontsize=9)
+                        n, total = s["finite_all"], s["selected_all"]
+                        fig.text(.022, y-.014, f"{n}/{total} finite E",
+                                 color="#a1351a" if 2*n < total else "#16304a", fontsize=9)
                 name = {"A": "A", "B": "B", "B_minus_A": "B−A"}[key]
                 text = f"{name}   plotted {s['n_plotted']}   clip {number(s['clip'], '.1%')}"
                 if not descriptive:
                     text += f"\nfinite {s['n_finite']}   matched {s['n_matched']}"
-                    ax.set_xlabel(f"E−bg {number(s['value'])}  [{number(s['ci_low'])}, {number(s['ci_high'])}]",
-                                  fontsize=8, labelpad=2)
+                    if key == "B_minus_A":
+                        ax.set_xlabel(f"E−bg {number(s['value'])}  [{number(s['ci_low'])}, {number(s['ci_high'])}]",
+                                      fontsize=8, labelpad=2)
                 ax.set_title(text, fontsize=8.5, pad=3)
                 if s["n_plotted"] == 0:
                     ax.text(.5, .5, "missing", transform=ax.transAxes, ha="center", va="center")
-                if s["insufficient"]:
-                    ax.text(.5, .04, "insufficient n", transform=ax.transAxes, ha="center", fontsize=8,
-                            color="#972b13", bbox=dict(facecolor="white", edgecolor="none", alpha=.93, pad=1))
+                if key == "B" and s["insufficient"]:
+                    ax.set_xlabel("insufficient n", fontsize=8, color="#972b13", labelpad=2)
     for i, (lim, text) in enumerate(((1, "A and B  ·  log₂ mean O/E"), (.5, "B−A  ·  difference"))):
-        ax = fig.add_axes([.215+.41*i, .054, .28, .009])
+        ax = fig.add_axes([.215+.41*i, .075 if descriptive else .054, .28, .009])
         fig.colorbar(ScalarMappable(Normalize(-lim, lim), cmap), cax=ax, orientation="horizontal",
                      ticks=[-lim, 0, lim]).set_label(text, fontsize=10)
     footer = ("A and B are untreated replicates. No matching or E3 interval." if descriptive else
@@ -367,6 +398,7 @@ def figures(out):
               idx.tool.isin(TOOLS) & idx.dataset.isin(FOLDS)]
     idx = idx.set_index(["dataset", "split", "tool"], verify_integrity=True)
     all_ap, overview_rows, stats, diagnostic_rows, checks = [], [], [], [], []
+    precision_rows, selected = [], {}
     for ds, folds in FOLDS.items():
         sizes = sizes_for(ds)
         with PdfPages(out / ("main_RAD21.pdf" if ds == "RAD21" else "supplement_Nora.pdf")) as pdf:
@@ -375,18 +407,21 @@ def figures(out):
                 for t in TOOLS:
                     tiles[t], loci[t] = indexed_tiles(idx, ds, split, t, sizes)
                     stats.extend(dict(dataset=ds, split=split, tool=t, **s) for _, s in tiles[t].values())
+                calls = {t: calls_for(ds, split, t) for t in TOOLS}
+                results, precision = ranked_boundaries(ds, split, calls, sizes)
+                for r in results + precision:
+                    for prefix, tool in (("", r["tool"]), ("reference_", r["reference"])):
+                        if tool in TOOLS:
+                            for key in ("contract", "commit"):
+                                r[prefix + key] = idx.loc[(ds, split, tool), key]
+                precision_rows.extend(precision)
+                ap = {r["tool"]: r["value"] for r in results if r["reference"] == "absolute"}
                 if ds == "RAD21":
-                    calls = {t: calls_for(ds, split, t) for t in TOOLS}
-                    results = human_ap(split, calls, sizes)
-                    for r in results:
-                        for prefix, tool in (("", r["tool"]), ("reference_", r["reference"])):
-                            if tool in TOOLS:
-                                for key in ("contract", "commit"):
-                                    r[prefix + key] = idx.loc[(ds, split, tool), key]
                     all_ap.extend(results)
-                    ap = {r["tool"]: r["value"] for r in results if r["reference"] == "absolute"}
                     diagnostic_rows.append(diagnostic(split, loci, calls))
                     checks.append(audit_counts(split, calls, loci))
+                    selected[split] = {t: loci[t].assign(source=tiles[t]["weakened", "A"][1]["loci"])
+                                       for t in (*posthoc.IS_TOOLS, "TADCompare")}
                 rows = overview(ds, split, ap)
                 overview_rows.extend(rows)
                 draw_page(ds, split, tiles, rows, out, pdf)
@@ -400,6 +435,46 @@ def figures(out):
     for col in ("default", "FPR001"):
         display[col] = display[col].astype("Int64")
     save(display, out / "overview.tsv")
+    save(precision_rows, out / "posthoc_precision.tsv")
+    redraw_null(out)
+    cap = CAP["RAD21"]
+    selected["null"] = {}
+    for t in posthoc.IS_TOOLS:
+        sites = me.operating_sets(calls_for("RAD21", "null", t), top_k=cap)[f"top_{cap}"][0]
+        selected["null"][t] = sites.assign(source=cell("RAD21", "null", t))
+    for split, tools in selected.items():
+        for t, sites in tools.items():
+            if len(sites) != (cap if split == "null" else 200):
+                raise ValueError(f"unexpected selection size: {split} {t}")
+    for name, table in posthoc.rad21(selected, HUMAN, PEAKS, sizes_for("RAD21")).items():
+        save(table, out / f"posthoc_{name}.tsv")
+
+
+def redraw_null(out):
+    """Reuse the completed v1 null pileups without regenerating them."""
+    from matplotlib.backends.backend_pdf import PdfPages
+    from benchmark.ata_evaluator import clipped_fraction
+    folder = INDEX / "figures_v1/optional"
+    if not (folder / "COMPLETE").is_file():
+        raise ValueError("incomplete null archive")
+    records = schema.read_table(folder / "same_pair_null.tsv").set_index(
+        ["dataset", "tool", "panel", "matrix"], verify_integrity=True)
+    with PdfPages(out / "descriptive_same_pair_null.pdf") as pdf:
+        for ds in FOLDS:
+            tiles = {t: {} for t in TOOLS}
+            for t in TOOLS:
+                with np.load(folder / f"{ds}_{t}.same_pair_null.npz", allow_pickle=False) as arrays:
+                    for panel in DIRECTIONS:
+                        matrices = {k: arrays[f"{panel}.{k}"] for k in LIMIT}
+                        check_tiles(matrices)
+                        for k, lim in LIMIT.items():
+                            s = records.loc[(ds, t, panel, k)].to_dict()
+                            clip = clipped_fraction(matrices[k], (-lim, lim))
+                            if (s["cap"] != CAP[ds] or s["insufficient"] != (s["n_plotted"] < 20)
+                                    or not np.isclose(clip, s["clip"], equal_nan=True)):
+                                raise ValueError(f"null metadata mismatch: {ds} {t} {panel} {k}")
+                            tiles[t][panel, k] = matrices[k], s
+            draw_page(ds, "null", tiles, None, out, pdf)
 
 
 def matrix_uri(ds, split, side, resolution):
@@ -484,7 +559,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--optional-null-and-gap", action="store_true", help="separate job, reads matched matrices")
     args = parser.parse_args()
-    out = INDEX / "figures_v1" / ("optional" if args.optional_null_and_gap else "main")
+    out = INDEX / "figures_v2" / ("optional" if args.optional_null_and_gap else "main")
     out.parent.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix=out.name + "_tmp_", dir=out.parent))
     os.environ["TMPDIR"] = str(scratch)
