@@ -315,6 +315,9 @@ for w in wide.values():
     for field in ("null_status", "null_default", "null_evaluable", "null_FDP_null", "two_fold_ATA",
                   "long_lines", "inventory_lines", "versions"):
         row[field] = w[field]
+    # Preserve the audited strings except for the decimal suffix on integer counts.
+    for col in ("default_r1_r2", "FPR001_r1_r2", "null_default", "null_evaluable"):
+        row[col] = "/".join(part.removesuffix(".0") for part in str(row[col]).split("/"))
     compact.append(row)
 
 assert all(p["pileup.npz"] != NA and p["pdf"] != NA for p in panels)
