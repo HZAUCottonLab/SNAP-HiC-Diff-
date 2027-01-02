@@ -59,7 +59,7 @@ job() {
   export PATH=$BENCH:$PATH SNAP_CODE_PROVENANCE=$ROOT/code_provenance.json
   echo "node $(hostname) start $(date)"
   cd "$ROOT/code"
-  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -p no:cacheprovider --basetemp "$TMPDIR/pytest" \
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -x -p no:cacheprovider --basetemp "$TMPDIR/pytest" \
     test/benchmark_harness/test_rank_ceiling.py
   python scripts/benchmark/rank_ceiling.py --out "$ROOT/$name" "$@"
   times

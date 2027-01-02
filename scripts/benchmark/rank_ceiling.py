@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Stage 0 of the ranking plan: what endpoint A1 rewards, and a draft held-out change endpoint (HC).
+"""Stage 0 of the ranking plan: what endpoint A1 rewards.
 
-Part A (default) scores archived tables of exposed data on the unchanged A1. Part B (``--hc-prevalence``, later
-``--hc-score``) is off unless the owner's approval is named with ``--hc-approved-by``.
+Scores archived tables of exposed data on the unchanged A1.
 Definitions: docs/benchmark/rank_stage0.md. Compute nodes only; archives are only read.
 """
 import argparse
@@ -425,9 +424,9 @@ def normalised(truth, scores):
     return (me.average_precision(truth, scores) - p) / (1 - p) if 0 < p < 1 else np.nan
 
 
-def within_deciles(truth, scores, strata, wanted=range(DECILES)):
+def within_deciles(truth, scores, strata):
     """Mean over strata of (AP - p) / (1 - p); NaN as soon as one stratum lacks positives or negatives."""
-    return float(np.mean([normalised(truth[strata == d], scores[strata == d]) for d in wanted]))
+    return float(np.mean([normalised(truth[strata == d], scores[strata == d]) for d in range(DECILES)]))
 
 
 METRICS = {"AP": lambda truth, scores, strata: me.average_precision(truth, scores), "decile_nAP": within_deciles}
@@ -618,229 +617,13 @@ def part_a(out, workers=3):
             check_intervals(split, table, archived)
 
 
-# ── Part B: draft endpoint HC, off by default ────────────────────────────────
-
-HC_TARGET, HC_SEED = 300_000_000, 11
-HC_QUANTILE, HC_MIN_NULL, HC_MIN_CLASS, HC_MIN_DECILES, HC_MIN_PAIRS = .95, 100, 50, 6, 2
-HC_FOLDS = {"call_rep1": "call_rep2", "call_rep2": "call_rep1"}     # calling: held-out replicate
-HC_NULL = {                                     # untreated replicate pairs; the first exists already
-    "HFFc6": (("HFFc6_bio1", "HFFc6.4DNES2R6PUEK.bio1.mcool"), ("HFFc6_bio2", "HFFc6.4DNES2R6PUEK.bio2.mcool")),
-    "IMR90": (("IMR90_bio1", "IMR90.4DNES1ZEJNRU.bio1.mcool"), ("IMR90_bio2", "IMR90.4DNES1ZEJNRU.bio2.mcool")),
-    "GM12878": (("GM12878_bio3", "GM12878.4DNES3JX38V5.bio3.mcool"), ("GM12878_bio5", "GM12878.4DNES3JX38V5.bio5.mcool"))}
-HFFC6 = f.HUMAN / "chess_reference/HFFc6_bio1_vs_HFFc6_bio2"
-
-
-def hc_cut(values_by_pair):
-    """Nearest-rank 95th percentile of |dBC| with equal weight per null pair; NaN with fewer than two usable pairs."""
-    usable = [v for v in (np.asarray(v, float)[np.isfinite(v)] for v in values_by_pair.values()) if len(v) >= HC_MIN_NULL]
-    if len(usable) < HC_MIN_PAIRS:
-        return np.nan
-    values = np.concatenate(usable)
-    weights = np.concatenate([np.full(len(v), 1 / (len(usable) * len(v))) for v in usable])
-    order = np.argsort(values, kind="stable")
-    at = np.searchsorted(np.cumsum(weights[order]), HC_QUANTILE - 1e-9)
-    return float(values[order][min(at, len(values) - 1)])
-
-
-def hc_label(change, strata, cuts):
-    """(label, usable deciles). A decile without a cut-off stays unlabelled: undecided, not negative."""
-    change, cuts = np.abs(np.asarray(change, float)), np.asarray(cuts, float)
-    eligible = np.isfinite(change) & np.isfinite(cuts[strata])
-    label = eligible & (change > np.nan_to_num(cuts[strata], nan=np.inf))
-    usable = [d for d in range(DECILES) if min((label & (strata == d)).sum(),
-                                             (eligible & ~label & (strata == d)).sum()) >= HC_MIN_CLASS]
-    return label, eligible, usable
-
-
-def hc_status(cuts, usable):
-    if np.isnan(cuts).any():
-        return "undecided"
-    return "usable" if len(usable) >= HC_MIN_DECILES else "not judged"
-
-
-def hc_folder(split):
-    """Matched calling pair of a fold; scored folds read the OTHER replicate's pair."""
-    return f.HUMAN / "runs" / split / "main"
-
-
-def hc_change(folder, sizes, sources):
-    """BC(B) - BC(A) per 20 kb bin of one depth-matched pair; replicates are never pooled."""
-    from benchmark import ata_evaluator as ata, cis_depth
-    cis_depth.verify_matched(folder, target=HC_TARGET, chroms=sizes, inputs=sources, converged_at=BIN)
-    if json.loads((Path(folder) / "depth.json").read_text())["seed"] != HC_SEED:
-        raise ValueError(f"{folder} was not thinned with seed {HC_SEED}")
-    maps = [ata.ObservedExpected(f"{folder}/{side}.mcool::resolutions/{BIN}") for side in "AB"]
-    return {chrom: np.subtract(*(ata.boundary_contrast(m, chrom) for m in reversed(maps))) for chrom in sizes}
-
-
-def hc_null_pair(name, out, sizes):
-    """BC change per bin between the two replicates of an external untreated pair."""
-    from benchmark import cis_depth
-    uris = [f"{f.PEAKS / file}::/resolutions/4000" for _, file in HC_NULL[name]]
-    folder = HFFC6 if name == "HFFc6" else out / "null" / name
-    if name != "HFFc6":
-        cis_depth.prepare_pair(*uris, folder, chroms=list(sizes), target=HC_TARGET, seed=HC_SEED)
-    return hc_change(folder, sizes, uris)
-
-
-def hc_call_hashes():
-    """SHA-256 of every tool table. Only the digest step and the scoring step may call this, never the prevalence step."""
-    return {str(f.cell("RAD21", split, tool)): sha256(f.cell("RAD21", split, tool)) for split in HC_FOLDS for tool in f.TOOLS}
-
-
-def hc_check_libraries(calling, null_names):
-    from benchmark import ata_evaluator as ata
-    held = HC_FOLDS[calling]
-    own, scoring = (ata.library_ids(expected_samples("RAD21", s)) for s in (calling, held))
-    ata.check_holdout(own, scoring)
-    for name in null_names:
-        ata.check_holdout(own | scoring, ata.library_ids([sample for sample, _ in HC_NULL[name]]))
-
-
-def hc_digests(out):
-    """Stage 0: fix the tool tables. A run of its own, so that stage 1 never has to open them."""
-    (out / "call_digests.json").write_text(json.dumps(hc_call_hashes(), indent=2) + "\n")
-
-
-def hc_prevalence(out, approved_by, cell_mismatched_null, digests):
-    """Stage 1: labels, prevalence and usable deciles. Opens no tool file, not even for a hash, then stops."""
-    sizes, null_names = f.sizes_for("RAD21"), tuple(HC_NULL) if cell_mismatched_null else ()
-    record = dict(endpoint="HC draft 2", approved_by=approved_by, cell_mismatched_null=bool(cell_mismatched_null),
-                  null_pairs=null_names, call_sha256=json.loads(Path(digests).read_text()),
-                  status={}, usable_deciles={}, sites_sha256={})
-    for calling in HC_FOLDS:
-        check_manifest(json.loads((hc_folder(calling) / "manifest.json").read_text()), "RAD21", calling)
-        hc_check_libraries(calling, null_names)
-    if not null_names:                          # HCT116 has no spare untreated pair of this depth
-        record["status"] = {calling: "undecided" for calling in HC_FOLDS}
-        record["reason"] = "no disjoint cell-matched, protocol-matched and depth-matched untreated replicate pair"
-    else:
-        null = {name: hc_null_pair(name, out, sizes) for name in null_names}
-        rows = []
-        for calling, held in HC_FOLDS.items():
-            base, _, blocks = universe("RAD21", calling, sizes)
-            strength = direct(read20(table20("RAD21", calling, "A"), sizes)["bs"], base, BIN)
-            strata, _ = decile_codes(strength)
-            manifest = json.loads((hc_folder(held) / "manifest.json").read_text())
-            sources = [manifest["inputs"][side]["uri"] for side in "AB"]
-            change = window(hc_change(hc_folder(held) / "matched", sizes, sources), base, BIN, 0)[:, 0]
-            spare = {name: np.abs(window(track, base, BIN, 0)[:, 0]) for name, track in null.items()}
-            common = np.logical_and.reduce([np.isfinite(v) for v in (change, *spare.values())])
-            no_contrast = ~np.isfinite(change)
-            change = np.where(common, change, np.nan)           # every map is judged on the same bins
-
-            def cut_offs(names):
-                return [hc_cut({name: spare[name][common & (strata == d)] for name in names}) for d in range(DECILES)]
-            cuts = cut_offs(spare)
-            label, eligible, usable = hc_label(change, strata, cuts)
-            left_out = {name: hc_label(change, strata, cut_offs([n for n in spare if n != name]))[:2] for name in spare}
-            record["status"][calling], record["usable_deciles"][calling] = hc_status(cuts, usable), usable
-            for d in range(DECILES):
-                here = strata == d
-                n, k = int((eligible & here).sum()), int((label & here).sum())
-                rows.append(dict(calling=calling, held_out=held, decile=d + 1, sites=int(here.sum()),
-                                 no_contrast=int((here & no_contrast).sum()), eligible=n, positives=k,
-                                 prevalence=k / n if n else np.nan, cut=cuts[d], usable=d in usable,
-                                 **{f"prevalence_without_{name}": lab[ok & here].mean() if (ok & here).any() else np.nan
-                                    for name, (lab, ok) in left_out.items()}))
-            path = out / f"hc_sites.{calling}.tsv"
-            f.save(base[["chrom", "point_bp"]].assign(block=blocks, strength=strength, stratum=strata, change=change,
-                                                      eligible=eligible, label=label), path)
-            record["sites_sha256"][calling] = sha256(path)
-        f.save(rows, out / "hc_prevalence.tsv")
-    (out / "hc_record.json").write_text(json.dumps(record, indent=2) + "\n")
-
-
-def simultaneous(points, draws):
-    """Studentised max-|t| 95% limits over the columns; a column without spread has no limits."""
-    points, draws = np.asarray(points, float), np.asarray(draws, float)
-    spread = np.nanstd(draws, axis=0, ddof=1)
-    ok = spread > 0
-    low, high = np.full(len(points), np.nan), np.full(len(points), np.nan)
-    if ok.any():
-        critical = np.nanpercentile(np.nanmax(np.abs(draws[:, ok] - points[ok]) / spread[ok], axis=1), 95)
-        low[ok], high[ok] = points[ok] - critical * spread[ok], points[ok] + critical * spread[ok]
-    return low, high
-
-
-def hc_compare(label, scores, blocks, strata, usable, iterations=None):
-    """Decile-normalised AP of every tool against the untreated strength of the CALLING map."""
-    names, code = np.unique(np.asarray(blocks, str), return_inverse=True)
-    rows = np.arange(len(label))
-    samples = [rows] + [np.repeat(rows, w[code]) for w in u2.block_draws(len(names), iterations)]
-    values = {n: np.array([within_deciles(label[at], s[at], strata[at], usable) for at in samples]) for n, s in scores.items()}
-    tools = [n for n in scores if n != "BS_A20"]
-    gaps = np.column_stack([values[n] - values["BS_A20"] for n in tools])
-    low, high = simultaneous(gaps[0], gaps[1:])
-    limits = {n: (a, b) for n, a, b in zip(tools, low, high)}
-    result = []
-    for name, v in values.items():
-        gap = v - values["BS_A20"]
-        joint = limits.get(name, (np.nan, np.nan))
-        finite = dict(finite_draws=int(np.isfinite(gap[1:]).sum()), draws=len(gap) - 1)
-        finite["enough_draws"] = finite["finite_draws"] >= MIN_FINITE_DRAWS * finite["draws"]
-        result.append(dict(score=name, quantity="absolute", **u2._interval(v[0], v[1:]), **finite))
-        result.append(dict(score=name, quantity="minus_BS_A20", **u2._interval(gap[0], gap[1:]),
-                           joint_low=joint[0], joint_high=joint[1], **finite))
-    return result
-
-
-def hc_score(out, stage1):
-    """Stage 2. Refuses tables that changed since stage 1; a site without a call stays in as a miss."""
-    stage1 = Path(stage1)
-    record = json.loads((stage1 / "hc_record.json").read_text())
-    if not (stage1 / "COMPLETE").is_file():
-        raise ValueError(f"{stage1} is not a finished stage 1")
-    if hc_call_hashes() != record["call_sha256"]:
-        raise ValueError("a tool table changed after the labels were fixed")
-    rows, deciles = [], []
-    for calling, status in record["status"].items():
-        if status != "usable":
-            rows.append(dict(calling=calling, status=status))
-            continue
-        path = stage1 / f"hc_sites.{calling}.tsv"
-        if sha256(path) != record["sites_sha256"][calling]:
-            raise ValueError(f"{path} changed after stage 1")
-        sites = pd.read_csv(path, sep="\t")
-        scores = tool_scores("RAD21", calling, sites)[0] | {"BS_A20": sites.strength.to_numpy()}
-        usable = record["usable_deciles"][calling]
-        keep = (sites.eligible & sites.stratum.isin(usable)).to_numpy()
-        label, strata = sites.label.to_numpy(bool)[keep], sites.stratum.to_numpy()[keep]
-        scores = {n: s[keep] for n, s in scores.items()}
-        rows += [dict(calling=calling, status=status, sites=len(label), **r)
-                 for r in hc_compare(label, scores, sites.block.to_numpy()[keep], strata, usable)]
-        for name, score in scores.items():
-            for d in usable:
-                here = strata == d
-                ap, p = me.average_precision(label[here], score[here]), label[here].mean()
-                deciles.append(dict(calling=calling, score=name, decile=d + 1, n=int(here.sum()), prevalence=p, AP=ap,
-                                    AP_minus_prevalence=ap - p, unscored=int(np.isneginf(score[here]).sum())))
-    f.save(rows, out / "hc_scores.tsv")
-    f.save(pd.DataFrame(deciles), out / "hc_scores_per_decile.tsv")
-
-
 # ── Command line ─────────────────────────────────────────────────────────────
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, help="new folder")
     parser.add_argument("--workers", type=int, default=3)
-    stage = parser.add_mutually_exclusive_group()
-    stage.add_argument("--hc-digests", action="store_true", help="Part B stage 0, needs --hc-approved-by")
-    stage.add_argument("--hc-prevalence", action="store_true", help="Part B stage 1, needs --hc-approved-by")
-    stage.add_argument("--hc-score", metavar="STAGE1_FOLDER", help="Part B stage 2, needs --hc-approved-by")
-    parser.add_argument("--hc-approved-by", help="who approved Part B, and when")
-    parser.add_argument("--hc-call-digests", metavar="FILE", help="call_digests.json of stage 0, for --hc-prevalence")
-    parser.add_argument("--hc-cell-mismatched-null", action="store_true",
-                        help="owner option: HFFc6, IMR90 and GM12878 as null pairs; without it HC is undecided")
-    args = parser.parse_args(argv)
-    if (args.hc_digests or args.hc_prevalence or args.hc_score) and not (args.hc_approved_by or "").strip():
-        parser.error("Part B is a draft and off by default: name the owner's approval with --hc-approved-by")
-    if args.hc_cell_mismatched_null and not args.hc_prevalence:
-        parser.error("--hc-cell-mismatched-null belongs to --hc-prevalence")
-    if bool(args.hc_call_digests) != args.hc_prevalence:
-        parser.error("--hc-prevalence and --hc-call-digests belong together")
-    return args
+    return parser.parse_args(argv)
 
 
 def main(argv=None):
@@ -848,14 +631,7 @@ def main(argv=None):
     if socket.gethostname().startswith("cli-"):
         raise SystemExit("compute nodes only")
     out = new_folder(args.out)
-    if args.hc_digests:
-        hc_digests(out)
-    elif args.hc_prevalence:
-        hc_prevalence(out, args.hc_approved_by, args.hc_cell_mismatched_null, args.hc_call_digests)
-    elif args.hc_score:
-        hc_score(out, args.hc_score)
-    else:
-        part_a(out, args.workers)
+    part_a(out, args.workers)
     code = os.environ.get("SNAP_CODE_PROVENANCE")
     (out / "provenance.json").write_text(json.dumps(dict(
         arguments=vars(args), code=json.loads(Path(code).read_text()) if code else None,

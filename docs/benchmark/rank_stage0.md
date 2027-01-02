@@ -1,8 +1,8 @@
 # Stage 0 of the ranking plan
 
 Code: `scripts/benchmark/rank_ceiling.py`, driver `rank_ceiling.sh`, tests `test/benchmark_harness/test_rank_ceiling.py`.
-Status: written, revised after the Wave 49 review, syntax-checked, never run. Part B is a **draft** and off by
-default; the owner has not approved it.
+Status: written, revised after the Wave 49 and 51 reviews, syntax-checked, never run. Part B is a **draft without
+code**; the owner has not approved it.
 
 ## Part A: diagnostics on A1
 
@@ -82,10 +82,11 @@ Skip `freeze` when the folder of that commit exists. Three cores for at most 95 
 estimate 0.5–1.5 core-hours, unmeasured. The job checks the copy against its manifest (changed, added or linked files stop it),
 runs the tests and stops at the first failure.
 
-## Part B: HC, a held-out change endpoint (draft 2, not approved)
+## Part B: HC, a held-out change endpoint (draft 2, not approved, not implemented)
 
-**HC is off, and it stays undecided as long as no matched null exists.** A matched null is at least two untreated HCT116 replicate
-pairs of the same protocol and 300M cis contacts, sharing no library with calling or scoring. None is available: UT bio1 and bio2
+The code was taken out of `rank_ceiling.py`. Commit `4b4a1cf41a02` holds the last version, never run.
+
+**HC stays undecided as long as no matched null exists.** A matched null is at least two untreated HCT116 replicate pairs of the same protocol and 300M cis contacts, sharing no library with calling or scoring. None is available: UT bio1 and bio2
 are used for calling and scoring, and bio5 and bio6 have 8.1M and 8.8M contacts. Splitting reads of one library measures technical
 noise only and is no substitute.
 
@@ -106,16 +107,19 @@ that was not used for calling?
 | Score | mean over usable deciles of (AP − p)/(1 − p), with AP − p per decile. No call is a miss |
 | Comparison | each tool minus BS_A of the calling map; 5 Mb blocks, 95% percentile intervals, studentised max-t limits over the tools, and the number of finite draws (at least 95%) |
 
-Three separate runs, each needing `--hc-approved-by`:
+Planned as three separate runs:
 
-1. `--hc-digests` writes the SHA-256 of all tool tables.
-2. `--hc-prevalence --hc-call-digests FILE` writes labels, prevalence and usable deciles, then stops. It gets the digests only and
-   opens no tool file.
-3. `--hc-score STAGE1` refuses tables that differ from the digests.
+1. Write the SHA-256 of all tool tables, and stage the site coordinates, blocks and strengths.
+2. Write labels, prevalence and usable deciles from the staged files, then stop.
+3. Score, and refuse tables that differ from the digests.
+
+Known gaps of the removed version, to close before any use: step 2 still read the cooltools insulation table in the `calls`
+folder, computed unused ChIP labels and accepted any digest file. Its leave-one-pair-out test could not tell recomputed rates
+from copied ones.
 
 ### Option that needs the owner's approval: cell-mismatched null
 
-`--hc-cell-mismatched-null` uses HFFc6, IMR90 and GM12878 bio3/bio5 as null pairs. It is a sensitivity analysis, not a replacement
+This option would use HFFc6, IMR90 and GM12878 bio3/bio5 as null pairs. It is a sensitivity analysis, not a replacement
 for a matched null, and its result must be labelled as such. Expected bias:
 
 - Sites are HCT116 boundaries. Many are weak or absent in the other cells, and their contact decay, noise and copy number differ.
@@ -127,7 +131,7 @@ for a matched null, and its result must be labelled as such. Expected bias:
 - The error can differ between strength deciles, which can favour or penalise a score that follows strength.
 - Fixed HCT116 sites avoid the earlier draft's error: selecting boundaries on one replicate of the null pair itself inflated its
   change by regression to the mean and lowered prevalence.
-- `prevalence_without_<pair>` repeats the labels without each null pair. Agreement between them shows robustness to the choice of
+- Labels are repeated without each null pair. Agreement between the prevalences shows robustness to the choice of
   pair, not absence of bias.
 
 Further limits:
@@ -138,4 +142,4 @@ Further limits:
 4. Calls and held-out labels come from different libraries of one experiment. This shows reproducibility, not independence from
    cell line or treatment. Quadrants of 60 and 200 kb are not implemented.
 
-The option needs two more `prepare_pair` runs (IMR90, GM12878), so it needs its own job and estimate.
+The cell-mismatched option needs two more `prepare_pair` runs (IMR90, GM12878), so it needs its own job and estimate.
