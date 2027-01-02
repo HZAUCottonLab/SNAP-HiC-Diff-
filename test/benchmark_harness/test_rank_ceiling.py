@@ -1,5 +1,8 @@
 """Stage 0 of the ranking plan, on synthetic values only."""
 import json
+from pathlib import Path
+import shutil
+import subprocess
 
 import numpy as np
 import pandas as pd
@@ -22,6 +25,23 @@ def test_loss_split_by_hand():
     assert row["ties"] == pytest.approx((1 - 1 / 2) / 3)
     assert row["order"] == pytest.approx((1 - 2 / 3) / 3)
     assert row["AP"] + row["missing"] + row["order"] + row["ties"] == pytest.approx(1)
+
+
+def test_equal_labels_in_a_tie_cost_nothing():
+    row = r.loss_split(np.array([0, 1, 1], bool), np.array([2., 1, 1]))
+    assert row["AP"] == pytest.approx(2 / 3) and row["ties"] == pytest.approx(0)
+    assert row["order"] == pytest.approx(1 / 3) and row["missing"] == pytest.approx(0)
+    # one tie with two positives and one negative: split 2/2, grouped 2/3
+    row = r.loss_split(np.array([1, 0, 1], bool), np.zeros(3))
+    assert row["ties"] == pytest.approx(1 / 3) and row["order"] == pytest.approx(0)
+    rng = np.random.default_rng(11)
+    for _ in range(300):
+        n = rng.integers(3, 30)
+        truth, score = rng.random(n) < .5, np.where(rng.random(n) < .3, -np.inf, rng.integers(0, 4, n))
+        truth[0] = True
+        row = r.loss_split(truth, score)
+        assert min(row["missing"], row["order"], row["ties"]) > -1e-12
+        assert row["AP"] + row["missing"] + row["order"] + row["ties"] == pytest.approx(1)
 
 
 def test_ties_do_not_depend_on_row_order():
@@ -47,6 +67,22 @@ def test_replay_stops_on_a_small_difference(monkeypatch):
         r.replay("RAD21", "call_rep1", truth, scores, good | {"TADCompare": good["TADCompare"] + 1e-8})
     with pytest.raises(ValueError, match="sites"):
         r.replay("RAD21", "call_rep1", truth[:3], scores, good)
+
+
+def test_intervals_match_the_archived_method(monkeypatch):
+    """Same draws and limits as the figure code that wrote the archive, and a small difference stops the run."""
+    rng = np.random.default_rng(12)
+    truth, blocks = rng.random(300) < .4, np.repeat(np.arange(30), 10)
+    scores = {tool: np.where(rng.random(300) < .4, -np.inf, rng.normal(size=300)) for tool in r.f.TOOLS}
+    draws = r.u2.block_draws
+    monkeypatch.setattr(r.u2, "block_draws", lambda n, iterations=None: draws(n, 60))
+    archive = pd.DataFrame(r.f.ap_intervals(truth, scores, blocks)).assign(split="call_rep1")
+    strength = {name: rng.normal(size=300) for name in r.FLOORS}
+    table = r.compare(truth, scores | strength, scores | strength, blocks, np.repeat(np.arange(10), 30))
+    r.check_intervals("call_rep1", table, archive)
+    archive.loc[archive.reference.eq("absolute") & archive.tool.eq("TADCompare"), "ci_high"] += 1e-8
+    with pytest.raises(ValueError, match="ci_high differs"):
+        r.check_intervals("call_rep1", table, archive)
 
 
 # ── Replicates ───────────────────────────────────────────────────────────────
@@ -96,14 +132,24 @@ def test_windows_cover_twenty_kb_and_keep_missing():
     assert r.best(fine, base, 4_000).tolist() == [7, 17, 12]        # centres up to +20 kb
 
 
-def maps(rng, n20=150, damp=1., noise=0.):
-    """One 3 Mb chromosome with a strength minimum every 10 bins at 20 kb and dense ten-scale values."""
+def maps(rng, n20=150):
+    """One chromosome with a strength minimum every 10 bins at 20 kb and dense ten-scale values."""
     n10 = n20 * 5
     bs = np.full(n20, np.nan)
-    bs[5::10] = damp * np.linspace(.1, 1.5, len(bs[5::10]))
-    is10 = rng.normal(0, .1, (n10, len(ebmg.SCALES))) + noise
-    return {"bs": {"chr1": bs}, "is": {"chr1": rng.normal(size=n20)}, "is10": {"chr1": is10},
-            "bs10": {"chr1": rng.normal(.2, .1, n10)}}
+    bs[5::10] = np.linspace(.1, 1.5, len(bs[5::10]))
+    return {"bs": {"chr1": bs}, "is": {"chr1": rng.normal(size=n20)},
+            "is10": {"chr1": rng.normal(0, .1, (n10, len(ebmg.SCALES)))}, "bs10": {"chr1": rng.normal(.2, .1, n10)}}
+
+
+def sites_of(n20):
+    return pd.DataFrame({"chrom": "chr1", "point_bp": np.arange(n20) * 20_000 + 10_000})
+
+
+def edited(side, first, last, change):
+    """A copy with changed insulation in 4 kb bins [first, last) and the strength that follows from it."""
+    values = side["is10"]["chr1"].copy()
+    values[first:last] += change
+    return side | {"is10": {"chr1": values}, "bs10": {"chr1": ebmg.boundary_strength_track(values)[0]}}
 
 
 def test_missing_minimum_of_b_is_named_not_hidden():
@@ -117,32 +163,79 @@ def test_missing_minimum_of_b_is_named_not_hidden():
     assert all(not np.isnan(s).any() for s in scores.values())
 
 
+def test_strength_of_the_other_replicate_is_looked_up_there():
+    rng = np.random.default_rng(13)
+    a, other = maps(rng), maps(rng)
+    shifted = np.full(150, np.nan)
+    shifted[6::10] = 2.                             # every minimum of the other replicate sits one bin further right
+    other["bs"] = {"chr1": shifted}
+    base = sites_of(150).iloc[5::10]
+    scores = r.static_scores(a, other, base)
+    assert (scores["BS_A20_other_direct"] == -np.inf).all() and (scores["BS_A20_other_max"] == 2).all()
+    np.testing.assert_array_equal(scores["BS_A20_direct"], a["bs"]["chr1"][5::10])
+
+
+def test_a_treated_candidate_never_reaches_the_untreated_control():
+    base = pd.DataFrame({"chrom": "chr1", "start": [0, 200_000], "point_bp": [10_000, 210_000]})
+    treated = pd.DataFrame({"chrom": "chr1", "point_bp": [10_000, 210_000], "bs_a": [.3, .4], "bs_b": [9., 9.]})
+    null = pd.DataFrame({"chrom": "chr1", "point_bp": [10_000], "bs_a": [.5], "bs_b": [.6]})
+    for split, expected in (("call_rep1", .5), ("call_rep2", .6)):      # bio1 is A of the null table, bio2 is B
+        pair, twin = r.table_strength("RAD21", split, treated, null, base)
+        for name in pair:
+            assert pair[name].tolist() == [.3, .4] and twin[name].tolist() == [expected, -np.inf]
+
+
 # ── Candidate 1 ──────────────────────────────────────────────────────────────
 
-def test_candidate_is_zero_without_change_and_sees_one(monkeypatch):
-    rng = np.random.default_rng(2)
-    a, other = maps(rng), maps(rng)
-    pair, null = r.candidate1(a, a, other)
-    assert np.nanmax(pair["chr1"]) == 0 and np.nanmax(null["chr1"]) > 0
-    changed = {k: {c: v.copy() for c, v in track.items()} for k, track in a.items()}
-    changed["is10"]["chr1"][300:303] += 3
-    pair, again = r.candidate1(a, changed, other)
-    assert 295 <= np.nanargmax(pair["chr1"]) <= 307
-    np.testing.assert_array_equal(again["chr1"], null["chr1"])      # the treated map cannot move the null
+def test_candidate_is_zero_without_change_and_sees_one():
+    rng, base = np.random.default_rng(2), sites_of(400)
+    a, other = maps(rng, 400), maps(rng, 400)
+    pair, null = r.candidate1(a, a, other, base)
+    assert set(pair) == set(null) == {"candidate1_max", "candidate1_pooled_max"}
+    for name in pair:
+        assert pair[name].max() == 0 and null[name].max() > 0
+    changed, again = r.candidate1(a, edited(a, 500, 503, 3.), other, base)
+    for name in pair:
+        assert 99 <= changed[name].argmax() <= 101                      # 4 kb bins 500-502 lie in 20 kb bin 100
+        np.testing.assert_array_equal(again[name], null[name])          # the treated map cannot move the null
 
 
-def test_candidate_variance_is_held_out():
-    """Changing the null map on one half must leave the scale of that same half untouched."""
-    rng = np.random.default_rng(3)
-    a, b, other = maps(rng), maps(rng), maps(rng)
-    before, _ = r.candidate1(a, b, other)
-    louder = {k: {c: v.copy() for c, v in track.items()} for k, track in other.items()}
-    louder["is10"]["chr1"][460:] += rng.normal(0, 2, louder["is10"]["chr1"][460:].shape)
-    after, _ = r.candidate1(a, b, louder)
-    np.testing.assert_allclose(after["chr1"][375:], before["chr1"][375:])   # second half is scaled by the first
-    assert np.nanmedian(after["chr1"][:375]) < np.nanmedian(before["chr1"][:375])
-    groups = r.held_out_groups({"chr1": 3, "chr2": 2})
-    assert groups.tolist() == [0, 0, 0, 1, 1]
+def test_candidate_variance_is_held_out_up_to_the_midpoint():
+    """A louder null map from the very midpoint on must not reach the calibration of that same half."""
+    rng, base = np.random.default_rng(3), sites_of(400)
+    a, b, other = (maps(rng, 400) for _ in range(3))
+    before, _ = r.candidate1(a, b, other, base)
+    louder = edited(other, 1000, 2000, rng.normal(0, 2, (1000, len(ebmg.SCALES))))
+    after, _ = r.candidate1(a, b, louder, base)
+    for name in before:
+        np.testing.assert_array_equal(after[name][200:], before[name][200:])
+        inner = slice(20, 200)
+        assert np.median(after[name][inner]) < np.median(before[name][inner])
+
+
+def test_one_calibration_covers_the_search_window_of_a_site():
+    """The best bin of site 199 lies past the midpoint, but the site belongs to the first half."""
+    rng, base = np.random.default_rng(10), sites_of(400)
+    a, other = maps(rng, 400), maps(rng, 400)
+    b = edited(a, 1001, 1002, 5.)
+    before, _ = r.candidate1(a, b, other, base)
+    louder = edited(other, 0, 600, rng.normal(0, 2, (600, len(ebmg.SCALES))))      # trains the second half only
+    after, _ = r.candidate1(a, b, louder, base)
+    for name in before:
+        assert before[name][199] > 10 * np.median(before[name][20:180] + 1e-9)
+        assert after[name][199] == before[name][199] and after[name][200] < before[name][200]
+
+
+def test_variance_folds_share_no_support():
+    (own1, seen1, train1), (own2, seen2, train2) = r.held_out({"chr2": 2000})
+    assert (own1 ^ own2).all()
+    for seen, train in ((seen1, train1), (seen2, train2)):
+        distance = np.abs(np.subtract.outer(np.flatnonzero(seen), np.flatnonzero(train))).min()
+        assert distance > 2 * r.C1_SUPPORT and train.sum() > 600
+    assert r.C1_SUPPORT == 76 + 75
+    masks = r.held_out({"chr1": 3, "chr2": 2})
+    assert [m[0].tolist() for m in masks] == [[True] * 3 + [False] * 2, [False] * 3 + [True] * 2]
+    assert all((own == ~train).all() and (own == seen).all() for own, seen, train in masks)
 
 
 # ── Cross-fitting ────────────────────────────────────────────────────────────
@@ -185,6 +278,11 @@ def test_add_rankers_joins_replicates_by_chromosome(monkeypatch):
     nora = folds["Nora", "call_rep1"]
     assert nora["null"]["ridge_static"] is nora["scores"]["ridge_static"]
     assert set(nora["scores"]) == {"ridge_change", "ridge_change_static", "ridge_static"}
+    first = {name: score.copy() for name, score in nora["scores"].items()}
+    nora["truth"] = ~nora["truth"]                  # Nora labels train nothing
+    r.add_rankers(folds)
+    for name, score in first.items():
+        np.testing.assert_array_equal(nora["scores"][name], score)
 
 
 # ── Within-decile check ──────────────────────────────────────────────────────
@@ -211,6 +309,30 @@ def test_static_scores_never_pass_the_decile_check():
         r.compare(truth, scores, {}, np.repeat(np.arange(80), 50), strata, iterations=2)
 
 
+def test_untreated_strength_cannot_pass_even_with_a_gap():
+    rng = np.random.default_rng(14)
+    truth, n = rng.random(2000) < .5, 2000
+    scores = {name: rng.normal(size=n) for name in r.FLOORS} | {"bs_a_4kb_table_max": truth + 0., "change": truth + 0.}
+    null = scores | {"bs_a_4kb_table_max": rng.normal(size=n), "change": rng.normal(size=n)}
+    table = r.compare(truth, scores, null, np.repeat(np.arange(40), 50), np.arange(n) % 10, iterations=60)
+    verdict = r.decile_check(table).set_index("score")
+    assert verdict.passes["change"] and not verdict.passes["bs_a_4kb_table_max"]
+
+
+def test_lost_draws_block_a_pass():
+    """One positive in one decile: about a third of the draws lose it, and those draws must not vanish silently."""
+    rng, n = np.random.default_rng(15), 2000
+    strata = np.arange(n) % 10
+    truth = (rng.random(n) < .5) & (strata != 0)
+    truth[10] = True
+    scores = {name: rng.normal(size=n) for name in r.FLOORS} | {"change": truth + 0.}
+    null = scores | {"change": rng.normal(size=n)}
+    table = r.compare(truth, scores, null, np.repeat(np.arange(40), 50), strata, iterations=200)
+    row = r.decile_check(table).set_index("score").loc["change"]
+    assert row["minus_BS_A20_direct"] and row["finite_share"] < .8
+    assert not row["enough_draws"] and not row["passes"]
+
+
 def test_normalised_ap_and_empty_strata():
     truth = np.array([1, 0, 1, 0], bool)
     assert r.normalised(truth, np.zeros(4)) == pytest.approx(0)
@@ -235,11 +357,14 @@ def test_claims_name_the_definition_before_judging():
 
 def test_hc_is_off_by_default(capsys):
     assert not r.parse(["--out", "x"]).hc_prevalence and r.parse(["--out", "x"]).hc_score is None
-    for extra in (["--hc-prevalence"], ["--hc-score", "s"], ["--hc-prevalence", "--hc-approved-by", " "],
-                  ["--hc-cell-mismatched-null"], ["--hc-prevalence", "--hc-score", "s", "--hc-approved-by", "x"]):
+    for extra in (["--hc-prevalence"], ["--hc-score", "s"], ["--hc-digests"], ["--hc-call-digests", "d"],
+                  ["--hc-prevalence", "--hc-call-digests", "d", "--hc-approved-by", " "],
+                  ["--hc-prevalence", "--hc-approved-by", "owner"], ["--hc-cell-mismatched-null"],
+                   ["--hc-prevalence", "--hc-score", "s", "--hc-approved-by", "x"]):
         with pytest.raises(SystemExit):
             r.parse(["--out", "x", *extra])
-    assert r.parse(["--out", "x", "--hc-prevalence", "--hc-approved-by", "owner"]).hc_prevalence
+    args = r.parse(["--out", "x", "--hc-prevalence", "--hc-call-digests", "d", "--hc-approved-by", "owner"])
+    assert args.hc_prevalence and not args.hc_cell_mismatched_null
 
 
 def test_hc_cut_weights_pairs_equally_or_stays_undecided():
@@ -299,8 +424,12 @@ def hc_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "universe", lambda *a: (base, None, np.repeat(np.arange(60), 50).astype(str)))
     monkeypatch.setattr(r, "read20", lambda path, s: {"bs": {"chr1": strength}})
     monkeypatch.setattr(r, "hc_change", lambda folder, s, uris: opened.append((str(folder), uris)) or {"chr1": change})
-    null = pd.DataFrame({"chrom": "chr1", "point_bp": base.point_bp, "strength": strength, "change": rng.random(n)})
-    monkeypatch.setattr(r, "hc_null_pair", lambda *a: null)
+    spare = {name: rng.uniform(-1, 1, n) for name in r.HC_NULL}
+    spare["IMR90"][2] = np.nan
+    monkeypatch.setattr(r, "hc_null_pair", lambda name, out, s: {"chr1": spare[name]})
+    digests = tmp_path / "digests"
+    digests.mkdir()
+    r.hc_digests(digests)
     return tmp_path, opened, change
 
 
@@ -308,18 +437,22 @@ def test_hc_stage_one_reads_no_score(hc_inputs, monkeypatch):
     tmp_path, opened, _ = hc_inputs
 
     def refuse(*args, **kwargs):
-        raise AssertionError("stage 1 read a tool score")
-    for owner, name in ((r.f, "calls_for"), (r.schema, "read_table"), (r.u2, "boundary_scores"), (r, "tool_scores")):
+        raise AssertionError("stage 1 touched a tool table")
+    (tmp_path / "calls.tsv").rename(tmp_path / "out_of_reach.tsv")
+    for owner, name in ((r.f, "cell"), (r, "hc_call_hashes"), (r.f, "calls_for"), (r.schema, "read_table"),
+                        (r.u2, "boundary_scores"), (r, "tool_scores")):
         monkeypatch.setattr(owner, name, refuse)
     out = tmp_path / "stage1"
     out.mkdir()
-    r.hc_prevalence(out, "owner", True)
+    r.hc_prevalence(out, "owner", True, tmp_path / "digests/call_digests.json")
     record = json.loads((out / "hc_record.json").read_text())
     assert record["status"] == {"call_rep1": "usable", "call_rep2": "usable"}
     assert ["call_rep2" in opened[0][0], "call_rep1" in opened[1][0]] == [True, True]      # the other replicate's pair
     assert all("bio2" in uri for uri in opened[0][1])
     table = pd.read_csv(out / "hc_prevalence.tsv", sep="\t")
     assert len(table) == 20 and table.usable.all() and table.no_contrast.sum() == 2
+    assert table.eligible.sum() == 2 * 2998         # the bin missing in one null pair is dropped for every map
+    assert np.allclose(table[[f"prevalence_without_{name}" for name in r.HC_NULL]].mean(), .5, atol=.02)
     assert not (out / "hc_scores.tsv").exists()
 
 
@@ -327,7 +460,7 @@ def test_hc_without_a_matched_null_opens_no_matrix(hc_inputs):
     tmp_path, opened, _ = hc_inputs
     out = tmp_path / "strict"
     out.mkdir()
-    r.hc_prevalence(out, "owner", False)
+    r.hc_prevalence(out, "owner", False, tmp_path / "digests/call_digests.json")
     assert set(json.loads((out / "hc_record.json").read_text())["status"].values()) == {"undecided"}
     assert not opened and not (out / "hc_prevalence.tsv").exists()
 
@@ -341,7 +474,7 @@ def test_hc_stage_two_keeps_misses_and_refuses_changes(hc_inputs, monkeypatch):
     monkeypatch.setattr(r.u2, "block_draws", lambda n, iterations=None: draws(n, 50))
     stage1, out = tmp_path / "stage1", tmp_path / "stage2"
     stage1.mkdir(), out.mkdir()
-    r.hc_prevalence(stage1, "owner", True)
+    r.hc_prevalence(stage1, "owner", True, tmp_path / "digests/call_digests.json")
     with pytest.raises(ValueError, match="not a finished"):
         r.hc_score(out, stage1)
     (stage1 / "COMPLETE").touch()
@@ -375,3 +508,40 @@ def test_sealed_and_existing_folders_are_refused(tmp_path):
     assert r.new_folder(tmp_path / "new/a").is_dir()
     with pytest.raises(FileExistsError):
         r.new_folder(tmp_path / "new/a")
+
+
+@pytest.fixture
+def frozen(tmp_path):
+    """A hand-made frozen copy around the real driver; needs no git."""
+    source = Path(r.__file__).with_name("rank_ceiling.sh")
+    root = tmp_path / "frozen"
+    target = root / "code/scripts/benchmark"
+    target.mkdir(parents=True)
+    shutil.copy(source, target)
+    (target / "other.py").write_text("x = 1\n")
+    files = sorted(p.relative_to(root / "code") for p in (root / "code").rglob("*") if p.is_file())
+    (root / "code.sha256").write_text("".join(f"{r.sha256(root / 'code' / p)}  ./{p}\n" for p in files))
+    (root / "code_provenance.json").write_text(json.dumps(
+        {"commit": "0" * 40, "manifest_sha256": r.sha256(root / "code.sha256")}) + "\n")
+    return target, lambda: subprocess.run(["bash", str(target / "rank_ceiling.sh"), "verify"], capture_output=True, text=True)
+
+
+def test_frozen_copy_is_checked(frozen):
+    target, verify = frozen
+    assert verify().returncode == 0
+    (target / "link.py").symlink_to(target / "other.py")
+    assert verify().returncode == 3 and "link was added" in verify().stderr
+
+
+@pytest.mark.parametrize("name, text", [("other.py", "x = 2\n"), ("extra.py", ""), ("../../../code.sha256", "")])
+def test_changed_or_extra_file_stops(frozen, name, text):
+    target, verify = frozen
+    (target / name).write_text(text)
+    assert verify().returncode == 3
+
+
+def test_freeze_needs_the_approved_commit():
+    driver = Path(r.__file__).with_name("rank_ceiling.sh")
+    for args in ([], ["--dry-run"], ["HEAD"], ["4771b5a"]):
+        run = subprocess.run(["bash", str(driver), "freeze", *args], capture_output=True, text=True)
+        assert run.returncode == 2 and "approved commit" in run.stderr

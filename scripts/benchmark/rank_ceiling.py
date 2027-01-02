@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
@@ -57,6 +56,8 @@ STATIC_CLAIMS = {"BS_A20_direct": (.6924, .6888, .5435), "BS_A20_max": (.6924, .
 C1_STRATA = (0.0, 0.05, 0.1, 0.2, 0.4)
 C1_MIN_SCALES = 8
 C1_MIN_NULL_BINS = 200
+# Bins on either side that one contrast value depends on: both flanks of the widest box, then the widest insulation window.
+C1_SUPPORT = 2 * ebmg.detrend_half_bins(ebmg.SCALES[-1]) + ebmg.SCALES[-1] // ebmg.RESOLUTION
 # Ranker, fixed before any run.
 RIDGE_C = 1.0
 
@@ -171,21 +172,19 @@ def archived_ap(ds, split):
 
 
 def loss_split(truth, scores):
-    """1 - AP as missing + order + ties, each exact.
+    """1 - AP as missing + order + ties, each exact and never negative.
 
-    missing: unscored positives, all finite positives ranked first. ties: positives first inside each finite tie. The -inf
-    group stays one tie throughout, so it only counts as missing.
+    missing: unscored positives, all finite positives ranked first. ties: each finite tie split into its positives, still tied
+    with each other, and then its negatives. The -inf group stays one tie throughout, so it only counts as missing.
     """
     truth, scores = np.asarray(truth, bool), np.asarray(scores, float)
     found = np.isfinite(scores)
     n, positives, k = len(truth), truth.sum(), (truth & found).sum()
     best = k / positives + (1 - k / positives) * positives / n
     untied = np.full(n, -np.inf)
-    order = np.lexsort((~truth, -scores))
-    untied[order] = -np.arange(n, dtype=float)
-    untied[~found] = -np.inf
-    strict, ap = me.average_precision(truth, untied), me.average_precision(truth, scores)
-    return dict(AP=ap, missing=1 - best, order=best - strict, ties=strict - ap,
+    untied[found] = 2 * np.unique(scores[found], return_inverse=True)[1] + truth[found]
+    split, ap = me.average_precision(truth, untied), me.average_precision(truth, scores)
+    return dict(AP=ap, missing=1 - best, order=best - split, ties=split - ap,
                 finite_scores=int(found.sum()), finite_positives=int(k))
 
 
@@ -250,18 +249,29 @@ def per_chrom(function, *tracks):
     return {chrom: function(*(t[chrom] for t in tracks)) for chrom in tracks[0]}
 
 
-def static_scores(a, other, calls, base):
-    """Scores that never see the treated map. The delta-BS table is the exception named in the docs: its candidate
-    positions include boundaries of B, its bs_a values do not."""
+def static_scores(a, other, base):
+    """Scores that never see the treated map."""
     average = per_chrom(lambda x, y: (x + y) / 2, *(per_chrom(np.nan_to_num, s["bs"]) for s in (a, other)))
-    table = calls.assign(score=calls.bs_a).dropna(subset=["score"])
     return {"BS_A20_direct": direct(a["bs"], base, BIN), "BS_A20_max": best(a["bs"], base, BIN),
             "BS_A20_other_direct": direct(other["bs"], base, BIN), "BS_A20_other_max": best(other["bs"], base, BIN),
             "BS_A20_avg_direct": direct(average, base, BIN), "BS_A20_avg_max": best(average, base, BIN),
-            "bs_a_4kb_table_direct": u2.boundary_scores(base, table, ebmg.RESOLUTION // 2),
-            "bs_a_4kb_table_max": u2.boundary_scores(base, table, tolerance()),
             "BS_A10_direct": direct(a["bs10"], base, ebmg.RESOLUTION),
             "BS_A10_max": best(a["bs10"], base, ebmg.RESOLUTION)}
+
+
+def table_strength(ds, split, calls, null_calls, base):
+    """Calling-map strength at the candidates of the delta-BS table, for the pair and for UT vs UT.
+
+    Candidates include boundaries of B, so the twin takes them from the null table, never from the treated one. The null table
+    has bio1 as A and bio2 as B.
+    """
+    column = "bs_a" if expected_samples(ds, split)[0] == expected_samples(ds, "null")[0] else "bs_b"
+    result = []
+    for table, name in ((calls, "bs_a"), (null_calls, column)):
+        table = table.assign(score=table[name]).dropna(subset=["score"])
+        result.append({"bs_a_4kb_table_direct": u2.boundary_scores(base, table, ebmg.RESOLUTION // 2),
+                       "bs_a_4kb_table_max": u2.boundary_scores(base, table, tolerance())})
+    return result
 
 
 def change_scores(a, b, base):
@@ -293,12 +303,20 @@ def contrasts(a, b):
                                     for i, scale in enumerate(ebmg.SCALES)]) for chrom in a["is10"]}
 
 
-def held_out_groups(lengths):
-    """Variance folds: chromosomes, or the two halves when there is only one chromosome."""
-    if len(lengths) > 1:
-        return np.repeat(np.arange(len(lengths)), list(lengths.values()))
-    n, = lengths.values()
-    return (np.arange(n) >= n // 2).astype(int)
+def held_out(lengths):
+    """(own, searched, training) bin masks per variance fold: chromosomes, or the two halves of a single chromosome.
+
+    ``searched`` adds the bins that the +/-20 kb search of an own site can reach. In one chromosome the training bins stay
+    far enough away that neither their flanks nor the contacts behind their insulation overlap those of a searched bin.
+    """
+    sizes = list(lengths.values())
+    if len(sizes) > 1:
+        group = np.repeat(np.arange(len(sizes)), sizes)
+        return [(group == g, group == g, group != g) for g in range(len(sizes))]
+    bins, middle, reach = np.arange(sizes[0]), sizes[0] // 2, REACH[ebmg.RESOLUTION]
+    gap = reach + 2 * C1_SUPPORT
+    return [(bins < middle, bins < middle + reach, bins >= middle + gap),
+            (bins >= middle, bins >= middle - reach, bins < middle - gap)]
 
 
 def combine(change, spread):
@@ -308,23 +326,29 @@ def combine(change, spread):
     return np.where(count >= C1_MIN_SCALES, np.nansum(unit, axis=1) / np.maximum(count, 1), np.nan)
 
 
-def candidate1(a, b, other):
-    """Shrunken multi-scale contrast of (A, B) and of its own null (A, other), as two tracks.
+def candidate1(a, b, other, base):
+    """Shrunken multi-scale contrast at each site for (A, B) and for its own null (A, other).
 
-    The null variance comes from the untreated pair on the other chromosomes. No label, no g_bnd and no A-only term enters.
+    The null variance comes from the untreated pair on held-out bins, and one calibration covers the whole search window of a
+    site. ``candidate1_pooled_max`` is the control with one variance for all strengths. No label and no g_bnd enters.
     """
     chroms = list(a["is10"])
     lengths = {c: len(a["is10"][c]) for c in chroms}
+    starts = dict(zip(chroms, np.cumsum([0, *lengths.values()])))
     change, strata = {}, {}
     for name, side in (("pair", b), ("null", other)):
         parts = contrasts(a, side)
         change[name] = np.concatenate([parts[c] for c in chroms])
         mean = np.concatenate([(a["bs10"][c] + side["bs10"][c]) / 2 for c in chroms])
         strata[name] = np.where(np.isnan(mean), -1, np.searchsorted(C1_STRATA, mean, side="right"))
-    groups = held_out_groups(lengths)
-    result = {name: np.full(len(groups), np.nan) for name in change}
-    for group in np.unique(groups):
-        train, test = groups != group, groups == group
+    at = base.chrom.map(starts).to_numpy(int) + base.point_bp.to_numpy() // ebmg.RESOLUTION
+    names = ("candidate1_max", "candidate1_pooled_max")
+    result = {pair: {name: np.full(len(base), -np.inf) for name in names} for pair in change}
+    cuts = list(starts.values())[1:]
+    for own, searched, train in held_out(lengths):
+        sites = np.flatnonzero(own[at])
+        if not len(sites):
+            continue
         spread = MAD * np.nanmedian(np.abs(change["null"][train]), axis=0)
         if not (spread > 0).all():
             raise ValueError("a scale without null spread")
@@ -332,14 +356,16 @@ def candidate1(a, b, other):
         overall = (MAD * np.nanmedian(np.abs(null))) ** 2
         variance = np.full(len(C1_STRATA) + 2, overall)          # index -1: strength unknown
         for stratum in range(len(C1_STRATA) + 1):
-            own = null[(level == stratum) & np.isfinite(null)]
-            if len(own) >= C1_MIN_NULL_BINS:
-                variance[stratum] = (MAD * np.median(np.abs(own))) ** 2
-        for name in change:
-            value = combine(change[name][test], spread)
-            result[name][test] = np.abs(value) / np.sqrt((variance[strata[name][test]] + overall) / 2)
-    cuts = np.cumsum(list(lengths.values()))[:-1]
-    return tuple(dict(zip(chroms, np.split(result[name], cuts))) for name in ("pair", "null"))
+            part = null[(level == stratum) & np.isfinite(null)]
+            if len(part) >= C1_MIN_NULL_BINS:
+                variance[stratum] = (MAD * np.median(np.abs(part))) ** 2
+        for pair in change:
+            value = np.abs(combine(change[pair][searched], spread))
+            for name, scale in zip(names, ((variance[strata[pair][searched]] + overall) / 2, overall)):
+                track = np.full(len(own), np.nan)
+                track[searched] = value / np.sqrt(scale)
+                result[pair][name][sites] = best(dict(zip(chroms, np.split(track, cuts))), base.iloc[sites], ebmg.RESOLUTION)
+    return result["pair"], result["null"]
 
 
 # ── Cross-fitted ranker ──────────────────────────────────────────────────────
@@ -406,6 +432,9 @@ def within_deciles(truth, scores, strata, wanted=range(DECILES)):
 
 METRICS = {"AP": lambda truth, scores, strata: me.average_precision(truth, scores), "decile_nAP": within_deciles}
 FLOORS = ("BS_A20_direct", "BS_A20_other_direct")
+STATIC = ("BS_A20_direct", "BS_A20_max", "BS_A20_other_direct", "BS_A20_other_max", "BS_A20_avg_direct", "BS_A20_avg_max",
+          "bs_a_4kb_table_direct", "bs_a_4kb_table_max", "BS_A10_direct", "BS_A10_max", "ridge_static")
+MIN_FINITE_DRAWS = .95          # share of draws in which every decile kept both classes
 
 
 def compare(truth, scores, null, blocks, strata, iterations=None):
@@ -430,18 +459,34 @@ def compare(truth, scores, null, blocks, strata, iterations=None):
             series = {"absolute": own[name], "UT_vs_UT": twin[name], "minus_UT_vs_UT": own[name] - twin[name]}
             series |= {f"minus_{ref}": own[name] - own[ref] for ref in (*FLOORS, f.BS) if ref in own}
             result += [dict(score=name, metric=metric, quantity=q, **u2._interval(v[0], v[1:]),
-                            finite_draws=int(np.isfinite(v[1:]).sum()), n_blocks=len(names)) for q, v in series.items()]
+                            finite_draws=int(np.isfinite(v[1:]).sum()), draws=len(v) - 1, n_blocks=len(names))
+                       for q, v in series.items()]
     return pd.DataFrame(result)
 
 
 def decile_check(table):
     """A score passes only if it beats BOTH untreated-strength floors and its own UT-vs-UT twin within deciles.
 
-    A static score is its own twin, so its gap is 0 and it cannot pass whatever its AP.
+    Each gap needs a finite estimate and enough finite draws. A score of untreated strength alone can never pass.
     """
-    own = table[table.metric.eq("decile_nAP")].set_index(["score", "quantity"])["ci_low"].unstack()
+    own = table[table.metric.eq("decile_nAP")]
+    own = own.assign(finite_share=own.finite_draws / own.draws).set_index(["score", "quantity"])
     gates = [*(f"minus_{x}" for x in FLOORS), "minus_UT_vs_UT"]
-    return own[gates].gt(0).assign(passes=own[gates].gt(0).all(axis=1)).reset_index()
+    low, value, share = (own[c].unstack()[gates] for c in ("ci_low", "value", "finite_share"))
+    above = low.gt(0) & np.isfinite(value)
+    enough, static = share.min(axis=1).ge(MIN_FINITE_DRAWS), low.index.isin(STATIC)
+    return above.assign(finite_share=share.min(axis=1), enough_draws=enough, static=static,
+                        passes=above.all(axis=1) & enough & ~static).reset_index()
+
+
+def check_intervals(split, table, reference):
+    """Archived human intervals use the same draws, so they must come back as well."""
+    own = table[table.metric.eq("AP") & table.quantity.eq("absolute")].set_index("score")
+    old = reference[reference.reference.eq("absolute") & reference.split.eq(split)].set_index("tool")
+    for column in ("ci_low", "ci_high"):
+        gap = (own.loc[list(f.TOOLS), column] - old.loc[list(f.TOOLS), column]).abs()
+        if not gap.le(REPLAY_ATOL).all():
+            raise ValueError(f"{split}: {column} differs from the archive by up to {gap.max()}")
 
 
 # ── Part A ───────────────────────────────────────────────────────────────────
@@ -464,12 +509,12 @@ def load_dataset(ds):
         a, b = (maps[s] for s in expected_samples(ds, split))
         other = maps[other_untreated(ds, split)]
         tools, calls = tool_scores(ds, split, base)
-        null_tools, _ = tool_scores(ds, "null", base)
-        static = static_scores(a, other, calls, base)
-        scores = tools | static | change_scores(a, b, base)
-        null = null_tools | static | change_scores(a, other, base)
-        for target, track in zip((scores, null), candidate1(a, b, other)):
-            target["candidate1_max"] = best(track, base, ebmg.RESOLUTION)
+        null_tools, null_calls = tool_scores(ds, "null", base)
+        static = static_scores(a, other, base)
+        table, null_table = table_strength(ds, split, calls, null_calls, base)
+        candidate, null_candidate = candidate1(a, b, other, base)
+        scores = tools | static | table | change_scores(a, b, base) | candidate
+        null = null_tools | static | null_table | change_scores(a, other, base) | null_candidate
         strata, edges = decile_codes(static["BS_A20_direct"])
         result[ds, split] = dict(
             base=base, truth=truth, blocks=blocks, scores=scores, null=null, strata=strata, edges=edges,
@@ -567,6 +612,10 @@ def part_a(out, workers=3):
     parts = [(ds, split, table) for (ds, split), table in tables.items()]
     f.save(pd.concat([t.assign(dataset=ds, split=split) for ds, split, t in parts]), out / "intervals.tsv")
     f.save(pd.concat([decile_check(t).assign(dataset=ds, split=split) for ds, split, t in parts]), out / "decile_check.tsv")
+    archived = pd.read_csv(f.INDEX / "figures_v1/main/grouped_AP.tsv", sep="\t")
+    for ds, split, table in parts:              # Nora has no archived interval of this kind
+        if ds == "RAD21":
+            check_intervals(split, table, archived)
 
 
 # ── Part B: draft endpoint HC, off by default ────────────────────────────────
@@ -625,26 +674,17 @@ def hc_change(folder, sizes, sources):
 
 
 def hc_null_pair(name, out, sizes):
-    """(chrom, point_bp, strength, |dBC|) at the boundaries of the first replicate of an external untreated pair."""
+    """BC change per bin between the two replicates of an external untreated pair."""
     from benchmark import cis_depth
-    from benchmark.runner import tool_environment
     uris = [f"{f.PEAKS / file}::/resolutions/4000" for _, file in HC_NULL[name]]
     folder = HFFC6 if name == "HFFc6" else out / "null" / name
     if name != "HFFc6":
         cis_depth.prepare_pair(*uris, folder, chroms=list(sizes), target=HC_TARGET, seed=HC_SEED)
-    change = hc_change(folder, sizes, uris)
-    table = out / f"null.{name}.insulation.tsv"
-    subprocess.run(["cooltools", "insulation", f"{folder}/A.mcool::resolutions/{BIN}", str(WINDOW), "-o", str(table)],
-                   check=True, env=tool_environment())
-    frame = pd.read_csv(table, sep="\t")
-    frame = frame[frame[f"is_boundary_{WINDOW}"].astype(bool) & frame.chrom.isin(sizes)].reset_index(drop=True)
-    frame["point_bp"] = frame.start + BIN // 2
-    return frame[["chrom", "point_bp"]].assign(strength=frame[f"boundary_strength_{WINDOW}"],
-                                               change=np.abs(window(change, frame, BIN, 0)[:, 0]))
+    return hc_change(folder, sizes, uris)
 
 
 def hc_call_hashes():
-    """Bytes only: the tool tables are fixed before a held-out matrix is opened, and no score is parsed."""
+    """SHA-256 of every tool table. Only the digest step and the scoring step may call this, never the prevalence step."""
     return {str(f.cell("RAD21", split, tool)): sha256(f.cell("RAD21", split, tool)) for split in HC_FOLDS for tool in f.TOOLS}
 
 
@@ -657,11 +697,17 @@ def hc_check_libraries(calling, null_names):
         ata.check_holdout(own | scoring, ata.library_ids([sample for sample, _ in HC_NULL[name]]))
 
 
-def hc_prevalence(out, approved_by, cell_mismatched_null):
-    """Stage 1: labels, prevalence and usable deciles. Reads no tool score, then stops."""
+def hc_digests(out):
+    """Stage 0: fix the tool tables. A run of its own, so that stage 1 never has to open them."""
+    (out / "call_digests.json").write_text(json.dumps(hc_call_hashes(), indent=2) + "\n")
+
+
+def hc_prevalence(out, approved_by, cell_mismatched_null, digests):
+    """Stage 1: labels, prevalence and usable deciles. Opens no tool file, not even for a hash, then stops."""
     sizes, null_names = f.sizes_for("RAD21"), tuple(HC_NULL) if cell_mismatched_null else ()
-    record = dict(endpoint="HC draft 1", approved_by=approved_by, cell_mismatched_null=bool(cell_mismatched_null),
-                  null_pairs=null_names, call_sha256=hc_call_hashes(), status={}, usable_deciles={}, sites_sha256={})
+    record = dict(endpoint="HC draft 2", approved_by=approved_by, cell_mismatched_null=bool(cell_mismatched_null),
+                  null_pairs=null_names, call_sha256=json.loads(Path(digests).read_text()),
+                  status={}, usable_deciles={}, sites_sha256={})
     for calling in HC_FOLDS:
         check_manifest(json.loads((hc_folder(calling) / "manifest.json").read_text()), "RAD21", calling)
         hc_check_libraries(calling, null_names)
@@ -674,22 +720,29 @@ def hc_prevalence(out, approved_by, cell_mismatched_null):
         for calling, held in HC_FOLDS.items():
             base, _, blocks = universe("RAD21", calling, sizes)
             strength = direct(read20(table20("RAD21", calling, "A"), sizes)["bs"], base, BIN)
-            strata, edges = decile_codes(strength)
+            strata, _ = decile_codes(strength)
             manifest = json.loads((hc_folder(held) / "manifest.json").read_text())
             sources = [manifest["inputs"][side]["uri"] for side in "AB"]
             change = window(hc_change(hc_folder(held) / "matched", sizes, sources), base, BIN, 0)[:, 0]
-            level = {name: np.searchsorted(edges, t.strength, side="right") for name, t in null.items()}
-            cuts = [hc_cut({name: t.change[level[name] == d].to_numpy() for name, t in null.items()}) for d in range(DECILES)]
+            spare = {name: np.abs(window(track, base, BIN, 0)[:, 0]) for name, track in null.items()}
+            common = np.logical_and.reduce([np.isfinite(v) for v in (change, *spare.values())])
+            no_contrast = ~np.isfinite(change)
+            change = np.where(common, change, np.nan)           # every map is judged on the same bins
+
+            def cut_offs(names):
+                return [hc_cut({name: spare[name][common & (strata == d)] for name in names}) for d in range(DECILES)]
+            cuts = cut_offs(spare)
             label, eligible, usable = hc_label(change, strata, cuts)
+            left_out = {name: hc_label(change, strata, cut_offs([n for n in spare if n != name]))[:2] for name in spare}
             record["status"][calling], record["usable_deciles"][calling] = hc_status(cuts, usable), usable
             for d in range(DECILES):
                 here = strata == d
                 n, k = int((eligible & here).sum()), int((label & here).sum())
                 rows.append(dict(calling=calling, held_out=held, decile=d + 1, sites=int(here.sum()),
-                                 no_contrast=int((here & ~np.isfinite(change)).sum()), eligible=n, positives=k,
+                                 no_contrast=int((here & no_contrast).sum()), eligible=n, positives=k,
                                  prevalence=k / n if n else np.nan, cut=cuts[d], usable=d in usable,
-                                 **{f"null_{name}": int((np.isfinite(t.change) & (level[name] == d)).sum())
-                                    for name, t in null.items()}))
+                                 **{f"prevalence_without_{name}": lab[ok & here].mean() if (ok & here).any() else np.nan
+                                    for name, (lab, ok) in left_out.items()}))
             path = out / f"hc_sites.{calling}.tsv"
             f.save(base[["chrom", "point_bp"]].assign(block=blocks, strength=strength, stratum=strata, change=change,
                                                       eligible=eligible, label=label), path)
@@ -724,9 +777,11 @@ def hc_compare(label, scores, blocks, strata, usable, iterations=None):
     for name, v in values.items():
         gap = v - values["BS_A20"]
         joint = limits.get(name, (np.nan, np.nan))
-        result.append(dict(score=name, quantity="absolute", **u2._interval(v[0], v[1:])))
+        finite = dict(finite_draws=int(np.isfinite(gap[1:]).sum()), draws=len(gap) - 1)
+        finite["enough_draws"] = finite["finite_draws"] >= MIN_FINITE_DRAWS * finite["draws"]
+        result.append(dict(score=name, quantity="absolute", **u2._interval(v[0], v[1:]), **finite))
         result.append(dict(score=name, quantity="minus_BS_A20", **u2._interval(gap[0], gap[1:]),
-                           joint_low=joint[0], joint_high=joint[1]))
+                           joint_low=joint[0], joint_high=joint[1], **finite))
     return result
 
 
@@ -771,16 +826,20 @@ def parse(argv=None):
     parser.add_argument("--out", required=True, help="new folder")
     parser.add_argument("--workers", type=int, default=3)
     stage = parser.add_mutually_exclusive_group()
+    stage.add_argument("--hc-digests", action="store_true", help="Part B stage 0, needs --hc-approved-by")
     stage.add_argument("--hc-prevalence", action="store_true", help="Part B stage 1, needs --hc-approved-by")
     stage.add_argument("--hc-score", metavar="STAGE1_FOLDER", help="Part B stage 2, needs --hc-approved-by")
     parser.add_argument("--hc-approved-by", help="who approved Part B, and when")
+    parser.add_argument("--hc-call-digests", metavar="FILE", help="call_digests.json of stage 0, for --hc-prevalence")
     parser.add_argument("--hc-cell-mismatched-null", action="store_true",
-                        help="use HFFc6, IMR90 and GM12878 as null pairs; without it HC is undecided")
+                        help="owner option: HFFc6, IMR90 and GM12878 as null pairs; without it HC is undecided")
     args = parser.parse_args(argv)
-    if (args.hc_prevalence or args.hc_score) and not (args.hc_approved_by or "").strip():
+    if (args.hc_digests or args.hc_prevalence or args.hc_score) and not (args.hc_approved_by or "").strip():
         parser.error("Part B is a draft and off by default: name the owner's approval with --hc-approved-by")
     if args.hc_cell_mismatched_null and not args.hc_prevalence:
         parser.error("--hc-cell-mismatched-null belongs to --hc-prevalence")
+    if bool(args.hc_call_digests) != args.hc_prevalence:
+        parser.error("--hc-prevalence and --hc-call-digests belong together")
     return args
 
 
@@ -789,8 +848,10 @@ def main(argv=None):
     if socket.gethostname().startswith("cli-"):
         raise SystemExit("compute nodes only")
     out = new_folder(args.out)
-    if args.hc_prevalence:
-        hc_prevalence(out, args.hc_approved_by, args.hc_cell_mismatched_null)
+    if args.hc_digests:
+        hc_digests(out)
+    elif args.hc_prevalence:
+        hc_prevalence(out, args.hc_approved_by, args.hc_cell_mismatched_null, args.hc_call_digests)
     elif args.hc_score:
         hc_score(out, args.hc_score)
     else:
