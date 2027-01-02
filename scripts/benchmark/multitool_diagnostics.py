@@ -81,7 +81,9 @@ def ice_and_expected(frame, oe, uri4, side):
             centres = group.point_bp.to_numpy() // res
             if res == 20000:
                 expected = oe.expected[oe.expected.region1 == chrom].set_index("dist").reindex(range(21))
-                values = expected[["count.avg", "balanced.avg"]].to_numpy()
+                # cooltools 0.7.1 divides count.avg by n_total even after masking.
+                raw = expected["count.sum"] / expected["n_valid"]
+                values = np.column_stack([raw, expected["balanced.avg"]])
                 parts.append(pd.DataFrame([window_stats(w, c, values, oe.ignore) for c in centres], index=group.index))
             else:
                 parts.append(pd.DataFrame({"weight": w[centres]}, index=group.index))

@@ -193,7 +193,9 @@ def test_nora_e4_exact_selection(tmp_path):
                               operating_point="default", universe="tool_evaluable"))
     path = tmp_path / "nora.tsv"
     f.save(pd.concat([frame.assign(flank_bp=20000), frame.assign(tier="G3_raw_zero"),
-                      frame.assign(split="null"), frame.iloc[::-1]]), path)
+                      frame.assign(split="null"), frame.assign(track="native_4kb"),
+                      frame.assign(operating_point="matched"), frame.assign(universe="common"),
+                      frame.iloc[::-1]]), path)
     assert f.nora_values(path).to_dict() == dict(zip(f.TOOLS, frame.obs_exp))
     f.save(frame.iloc[1:], tmp_path / "partial.tsv")
     with pytest.raises(ValueError, match="incomplete Nora"):
@@ -246,7 +248,8 @@ def test_ice_expected_and_chromosome_summary(monkeypatch):
             return pd.DataFrame({"weight": w})
 
     expected = pd.DataFrame({"region1": np.repeat(["chr1", "chr2"], 21), "dist": np.tile(np.arange(21), 2),
-                             "count.avg": 3., "balanced.avg": .5})
+                             "count.sum": 12., "n_valid": 4, "n_total": 6,
+                             "count.avg": 2., "balanced.avg": .5})
     oe = SimpleNamespace(clr=Matrix(), expected=expected, ignore=2)
     frame = pd.DataFrame(dict(chrom=["chr2", "chr1", "chr2"], point_bp=[210000, 10000, 10000],
                               split="null", tool="delta", matrix_split="null", role="same_pair", direction="loss"))
@@ -265,12 +268,70 @@ def test_ice_expected_and_chromosome_summary(monkeypatch):
     assert frame.A_20000_nan.tolist() == [True, False, False]
     assert frame.A_20000_low.tolist() == [False, False, True]
     assert frame.A_20000_valid_pairs.tolist() == [190 - 18, 0, 0]
-    assert frame.A_20000_expected_counts[0] == 172 * 3
+    assert frame.A_20000_expected_counts[0] == 172 * 3  # 12/4 valid, versus 12/6 total
+    assert frame.A_20000_balanced_expected[0] == 172 * .5
     assert np.isnan(frame.A_20000_expected_counts[1])
     summary = f.posthoc.is_summary(frame, {})
     row = summary[(summary.direction == "all") & (summary.chrom == "chr2")].iloc[0]
     assert row.n == 2 and row.fraction == pytest.approx(2/3)
     assert row.A_20000_nan == row.A_20000_expected_counts_n == 1
+    assert row.A_20000_expected_counts_mean == 172 * 3
+
+
+def test_rad21_matched_pair_roles(tmp_path, monkeypatch):
+    import cooler
+    from types import SimpleNamespace
+    from benchmark import ata_evaluator as ata, gap_evaluator as gap
+
+    empty = pd.DataFrame({"chrom": []})
+    (tmp_path / "evaluation_gn").mkdir()
+    empty.to_csv(tmp_path / "evaluation_gn/fasta_N_runs.tsv", sep="\t", index=False)
+    monkeypatch.setattr(gap, "ucsc_gap", lambda path: empty)
+    monkeypatch.setattr(gap, "ucsc_centromeres", lambda path: empty)
+    monkeypatch.setattr(f.schema, "read_bed", lambda path: empty)
+    monkeypatch.setattr(cooler, "Cooler", lambda uri: SimpleNamespace(chromnames=["chr1"]))
+    monkeypatch.setattr(ata, "ObservedExpected", lambda uri: uri)
+    masks, matrices = [], []
+
+    def gap_tiers(*args, uri_a, uri_b, **kwargs):
+        masks.append((uri_a, uri_b))
+        return {"G1_4_union": {"chr1": np.array([0])}}
+
+    def check_uris(frame, uri20, uri4, side):
+        pair, = frame.matrix_split.unique()
+        matrices.append((pair, side))
+        base = tmp_path / "runs" / pair / "main/matched" / f"{side}.mcool"
+        assert (uri20, uri4) == (f"{base}::resolutions/20000", f"{base}::resolutions/4000")
+
+    monkeypatch.setattr(gap, "gap_tiers", gap_tiers)
+    monkeypatch.setattr(f.posthoc, "ice_and_expected", check_uris)
+    selected = {}
+    for split in ("call_rep1", "call_rep2", "null"):
+        sites = pd.DataFrame([dict(chrom="chr1", point_bp=10000, direction="loss", rank=1,
+                                   score=1., source=split, bc_a=1., bc_b=1.)])
+        selected[split] = {tool: sites for tool in f.posthoc.IS_TOOLS}
+        if split != "null":
+            selected[split]["TADCompare"] = sites
+    results = f.posthoc.rad21(selected, tmp_path, tmp_path, {"chr1": 20000})
+    folders = [tmp_path / "runs" / pair / "main/matched" for pair in selected]
+    assert sorted(masks) == sorted((f"{p}/A.mcool::resolutions/4000", f"{p}/B.mcool::resolutions/4000")
+                                  for p in folders)
+    assert sorted(matrices) == sorted((pair, side) for pair in selected for side in "AB")
+    treatment = {("call_rep1", "call_rep1", "calling"), ("call_rep1", "call_rep2", "scoring"),
+                 ("call_rep2", "call_rep2", "calling"), ("call_rep2", "call_rep1", "scoring")}
+    expected = treatment | {("null", "null", "same_pair")}
+    rows = results["IS_sites"]
+    for tool in f.posthoc.IS_TOOLS:
+        roles = [(r.split, r.matrix_split, r.role) for r in rows.itertuples() if r.tool == tool]
+        assert sorted(roles) == sorted(expected)
+    tad = results["TADCompare"]
+    assert {(r.split, r.mask_split, r.role) for r in tad.itertuples()} == treatment
+    for r in tad.itertuples():
+        assert r.scoring_split == {"call_rep1": "call_rep2", "call_rep2": "call_rep1"}[r.split]
+    for table, key in [(rows, "matrix_split"), (tad, "mask_split")]:
+        for r in table.itertuples():
+            assert r.source == r.split
+            assert r.matched_folder == tmp_path / "runs" / getattr(r, key) / "main/matched"
 
 
 def test_redraw_archived_null_with_low_count(tmp_path, monkeypatch):
