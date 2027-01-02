@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ[var] = "1"
@@ -15,7 +16,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 import numpy as np
 import pandas as pd
 
-from benchmark import ata_evaluator as ata, metrics_evaluator as me, schema
+from benchmark import metrics_evaluator as me, schema
 from benchmark import v31_u2_mouse as u2
 from benchmark.contract import load_contract
 from benchmark.resampling import block_labels, bootstrap_mean
@@ -191,6 +192,7 @@ def panel_stats(loci, sizes, plotted):
 
 
 def archive_tiles(record, sizes):
+    from benchmark import ata_evaluator as ata
     scale = ROOT / record["source"]
     path = ROOT / record["pileup.npz"]
     if path != scale.with_name(scale.name.removesuffix(".scale.tsv") + ".pileup.npz"):
@@ -304,6 +306,8 @@ def draw_page(ds, split, tiles, rows, out, pdf):
                     ax.set_xlabel(f"E−bg {number(s['value'])}  [{number(s['ci_low'])}, {number(s['ci_high'])}]",
                                   fontsize=8, labelpad=2)
                 ax.set_title(text, fontsize=8.5, pad=3)
+                if s["n_plotted"] == 0:
+                    ax.text(.5, .5, "missing", transform=ax.transAxes, ha="center", va="center")
                 if s["insufficient"]:
                     ax.text(.5, .04, "insufficient n", transform=ax.transAxes, ha="center", fontsize=8,
                             color="#972b13", bbox=dict(facecolor="white", edgecolor="none", alpha=.93, pad=1))
@@ -314,6 +318,10 @@ def draw_page(ds, split, tiles, rows, out, pdf):
     footer = ("A and B are untreated replicates. No matching or E3 interval." if descriptive else
               "A untreated, B depleted. E−bg is the directional matched effect with a 95% block CI. "
               "Insufficient n if plotted or matched < 20.")
+    note = "Calls with unresolved direction are not shown."
+    if ds == "RAD21" and not descriptive:
+        note += "   TADCompare: most plotted windows lack finite E. Fewer than 20 sites per direction have matched effects."
+    fig.text(.5, .024, note, ha="center", fontsize=10)
     fig.text(.5, .012, "20 kb bins · ±200 kb · grey = missing · clip = fraction of finite pixels outside scale.   " + footer,
              ha="center", fontsize=10)
     pdf.savefig(fig)
@@ -410,6 +418,7 @@ def matrix_uri(ds, split, side, resolution):
 
 def descriptive_null(ds, out):
     """The two matrices also made the calls. No holdout E3, tests or background fit."""
+    from benchmark import ata_evaluator as ata
     pair = [ata.ObservedExpected(matrix_uri(ds, "null", side, 20000)) for side in "AB"]
     tiles = {}
     for t in TOOLS:
@@ -476,10 +485,14 @@ def main():
     parser.add_argument("--optional-null-and-gap", action="store_true", help="separate job, reads matched matrices")
     args = parser.parse_args()
     out = INDEX / "figures_v1" / ("optional" if args.optional_null_and_gap else "main")
-    os.environ["MPLCONFIGDIR"] = str(out.parent / (out.name + "_mpl"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=out.name + "_tmp_", dir=out.parent))
+    os.environ["TMPDIR"] = str(scratch)
+    os.environ["MPLCONFIGDIR"] = str(scratch / "mpl")
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                    "test/benchmark_harness/test_multitool_figures.py"], cwd=REPO, check=True)
+                    "--basetemp", str(scratch / "pytest"), "test/benchmark_harness/test_multitool_figures.py"],
+                   cwd=REPO, check=True)
     out.mkdir(parents=True, exist_ok=False)
     (optional if args.optional_null_and_gap else figures)(out)
     (out / "COMPLETE").write_text("Tests and job completed.\n")
